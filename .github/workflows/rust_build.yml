@@ -1,10 +1,14 @@
 ---
 name: "Linux Build and Test"
-# Trigger the workflow on push to master or pull request
 "on":
   pull_request:
-    paths:
-      - '**.rs'
+  push:
+    branches:
+      - master
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 env:
   SCCACHE_GHA_ENABLED: "true"
@@ -17,19 +21,26 @@ concurrency:
   cancel-in-progress: true
 jobs:
   rust_build:
+    name: Kanidm CI (${{ matrix.toolchain }})
     runs-on: ubuntu-latest
-    continue-on-error: true
+    continue-on-error: ${{ matrix.experimental }}
     strategy:
+      fail-fast: false
       matrix:
-        rust_version: ["stable", "nightly"]
+        include:
+          - toolchain: stable
+            experimental: false
+          - toolchain: nightly
+            experimental: true
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
-          toolchain: ${{ matrix.rust_version }}
+          toolchain: ${{ matrix.toolchain }}
+          components: rustfmt
       - name: Setup sccache
-        uses: mozilla-actions/sccache-action@v0.0.11
+        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
       - name: Install dependencies
         run: |
           sudo apt-get update && \
@@ -38,10 +49,20 @@ jobs:
             libudev-dev \
             libssl-dev \
             libsystemd-dev \
+            clang \
+            lld \
             ripgrep
 
-      - name: "Run cargo test"
-        run: cargo test
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Test the workspace
+        run: cargo test --locked --workspace --exclude kanidmd_testkit
+
+      - name: Run server integration tests
+        env:
+          RUST_LOG: info
+        run: cargo test --locked -p kanidmd_testkit --test integration_test -- --test-threads=1
 
       - name: "Build the workspace"
         run: cargo build --locked --workspace

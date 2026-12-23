@@ -1,35 +1,16 @@
-# Security Policy
+# Security policy for the downstream fork
 
-Thanks for taking the time to engage with the project! We believe in the concept of
-[coordinated disclosure](https://en.wikipedia.org/wiki/Coordinated_vulnerability_disclosure) and currently expect a 60
-day grace period for resolution of any outstanding issues.
+Report suspected vulnerabilities in `andrewreid/kanidm` through the fork's [private vulnerability reporting form].
+Include the affected versions or commits, the observed impact, and sanitised evidence that a maintainer can verify.
+Keep credentials, personal data, and embargoed details out of public issues and pull requests.
 
-## AI Usage in Vulnerability Reports
+A human must verify the report before submission. For material AI assistance, identify the tool, its role, and what
+you independently verified. See the [downstream contribution policy] for handling confidential material.
 
-- Please review our projects
-  [AI usage policy](https://github.com/kanidm/kanidm/blob/master/book/src/developers/ai_llm_policy.md) and avoid LLM
-  outputs in issues.
+The fork maintainer triages reports privately and coordinates disclosure with affected parties. Use the
+[upstream security policy] when reporting directly to Kanidm. If you are unsure whether a finding also affects
+upstream, report it privately to the fork so the maintainer can coordinate.
 
-Importantly, note that while we allow AI/LLM usage to discover vulnerabilities, if you use AI/LLMs to generate the
-security report we will resolve the issue but will not grant you credit or publish the advisory to acknowledge you.
-
-## Reporting a Vulnerability
-
-You can report a security vulnerability in two ways:
-
-- [Report a vulnerability privately using GitHub security advisories][1]
-
-- via email to our core team: [William](mailto:william@blackhats.net.au) and
-  [James](mailto:james+kanidm@terminaloutcomes.com)
-
-If you have found an issue where you're not sure whether it is a "real security bug", please report it as a security
-bug. We can re-triage the issue as a regular issue if it turns out to not have security impacts.
-
-We expect all reports to have been verified by a human before submission. Properly triaging and investigating all issues
-(not just security relevant) takes up time, and we are a volunteer-driven project.
-
-We will endeavour to respond to your request as soon as possible.
-
-We do not offer bounties, but acknowledgement will be made if you like.
-
-[1]: https://github.com/kanidm/kanidm/security/advisories/new
+[private vulnerability reporting form]: https://github.com/andrewreid/kanidm/security/advisories/new
+[downstream contribution policy]: CONTRIBUTING.md
+[upstream security policy]: https://github.com/kanidm/kanidm/security/policy
