@@ -895,6 +895,10 @@ impl QueryServerWriteTransaction<'_> {
             error!(?err, "Unable to update RUV with supplier ranges.");
         })?;
 
+        if allow_schema_rollback {
+            self.be_txn.set_schema_publication_paused(true)?;
+        }
+
         // Refresh complete
         self.set_phase(ServerPhase::Running);
 

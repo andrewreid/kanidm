@@ -126,11 +126,12 @@ An empty array clears the value. Field values are stored independently of the pe
 Direct publication requests to the configured publisher, such as by selecting its HTTPS endpoint in
 the client configuration. The other replicas continue using their installed schema while the publisher is down.
 
-`kanidmd database restore` pauses publication on the restored database. The pause survives restarts and
-replication. To recover only the publisher, keep the other replicas and their newer data. Check their active
-revision and hash with `show-schema-manifest`. Have the restored publisher catch up from a current replica
-through normal replication or an ordinary refresh. Before resuming, verify that its active revision and hash
-match the current replicas. If replicas disagree, resolve the drift before publishing.
+`kanidmd database restore` and an explicit backup refresh pause publication on the restored database. The
+pause survives restarts and ordinary replication. To recover only the publisher, keep the other replicas and
+their newer data. Check their active revision and hash with `show-schema-manifest`. Perform an ordinary
+refresh of the restored publisher from a current replica to recover both the schema and the directory data.
+Before resuming, verify that the publisher's active revision and hash match the current replicas. If replicas
+disagree, resolve the drift before publishing.
 
 Once you have verified the hash, run the local administration command against the running publisher with the
 hash from the current replicas. The daemon checks it against the current database in its write transaction and
@@ -141,6 +142,8 @@ kanidmd resume-schema-publication <verified-hash>
 ```
 
 Use `none` only after verifying that the authoritative directory has no installed manifest.
+Filesystem snapshots and direct database copies do not set the pause. Use the supported database restore or
+backup refresh workflow when replacing the publisher's database.
 
 Back up the domain before changing its schema. Ordinary same-domain refresh requires a supplier that has at least
 the consumer's current revision and all of its active fields. A matching revision must also have the same

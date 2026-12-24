@@ -641,6 +641,33 @@ async fn test_repl_domain_schema_manifest_restored_publisher_pauses_until_verifi
         3
     );
     transaction.commit().unwrap();
+
+    // A whole-domain rollback can use a replica as the backup supplier. The
+    // publisher must be paused even when it receives the backup over replication.
+    let mut transaction = restored.write(ct).await.unwrap();
+    assert!(!transaction
+        .get_be_txn()
+        .schema_publication_paused()
+        .unwrap());
+    transaction
+        .consumer_apply_backup_refresh(peer.supplier_provide_refresh().unwrap())
+        .unwrap();
+    transaction.commit().unwrap();
+
+    let mut transaction = restored.write(ct).await.unwrap();
+    assert_eq!(
+        transaction.domain_schema_manifest().unwrap(),
+        Some(current.clone())
+    );
+    assert!(transaction
+        .get_be_txn()
+        .schema_publication_paused()
+        .unwrap());
+    assert!(transaction.resume_schema_publication(None).is_err());
+    transaction
+        .resume_schema_publication(Some(current.hash()))
+        .unwrap();
+    transaction.commit().unwrap();
 }
 
 #[qs_pair_test(domain_level = DOMAIN_LEVEL_1_13)]

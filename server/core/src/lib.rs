@@ -207,7 +207,7 @@ mod schema_publisher_tests {
         let schema = Schema::new().unwrap();
         let backend = setup_backend(&config, &schema).unwrap();
         let server = setup_qs(backend, schema, &config).await.unwrap();
-        let edit: serde_json::Value = serde_json::from_str(include_str!(
+        let mut edit: serde_json::Value = serde_json::from_str(include_str!(
             "../../../examples/person-schema-manifest.json"
         ))
         .unwrap();
@@ -218,6 +218,15 @@ mod schema_publisher_tests {
         let mut txn = server.write(duration_from_epoch_now()).await.unwrap();
         txn.internal_modify_uuid(UUID_DOMAIN_INFO, &change).unwrap();
         txn.commit().unwrap();
+        let initial = serde_json::to_value(
+            server
+                .read()
+                .await
+                .unwrap()
+                .supplier_provide_refresh()
+                .unwrap(),
+        )
+        .unwrap();
         drop(server);
 
         let replication_origin = "repl://replica.example.com:8444".parse().unwrap();
@@ -245,8 +254,35 @@ mod schema_publisher_tests {
             .get_schema()
             .get_attributes()
             .contains_key(&Attribute::from("ext_eyecolour")));
-        txn.internal_modify_uuid(UUID_DOMAIN_INFO, &change).unwrap();
+        edit["revision"] = 2.into();
+        edit["expectedHash"] = initial["withschema"]["manifest"]["hash"].clone();
+        edit["personAttributes"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({
+                "name": "ext_office", "syntax": "string"
+            }));
+        let next_change = ModifyList::new_purge_and_set(
+            Attribute::DomainSchemaManifest,
+            Value::new_utf8(edit.to_string()),
+        );
+        txn.internal_modify_uuid(UUID_DOMAIN_INFO, &next_change)
+            .unwrap();
         txn.commit().unwrap();
+        let active = serde_json::to_value(
+            publisher
+                .read()
+                .await
+                .unwrap()
+                .supplier_provide_refresh()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(active["withschema"]["manifest"]["document"]["revision"], 2);
+        assert_eq!(
+            active["withschema"]["manifest"]["document"]["publisher"],
+            config.schema_manifest_publisher.as_ref().unwrap().as_str()
+        );
         drop(publisher);
 
         config.schema_manifest_local_origin = None;
@@ -258,6 +294,62 @@ mod schema_publisher_tests {
             setup_qs(backend, schema, &config).await,
             Err(OperationError::SchemaViolation(_))
         ));
+    }
+
+    #[tokio::test]
+    async fn schema_free_backup_keeps_publication_paused_on_disk_until_confirmed() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = Configuration::new_for_test();
+        config.db_path = Some(dir.path().join("publisher.db"));
+        config.schema_manifest_publisher = Some(config.origin.clone());
+        let schema = Schema::new().unwrap();
+        let backend = setup_backend(&config, &schema).unwrap();
+        let server = setup_qs(backend, schema, &config).await.unwrap();
+        let mut backup = Vec::new();
+        server
+            .read()
+            .await
+            .unwrap()
+            .get_be_txn()
+            .backup(&mut backup, BackupCompression::Gzip)
+            .unwrap();
+        drop(server);
+
+        let schema = Schema::new().unwrap();
+        let backend = setup_backend(&config, &schema).unwrap();
+        let mut txn = backend.write().unwrap();
+        txn.restore(backup.as_slice(), BackupCompression::Gzip)
+            .unwrap();
+        txn.commit().unwrap();
+        drop(backend);
+
+        let schema = Schema::new().unwrap();
+        let backend = setup_backend(&config, &schema).unwrap();
+        let server = setup_qs(backend, schema, &config).await.unwrap();
+        let edit: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../examples/person-schema-manifest.json"
+        ))
+        .unwrap();
+        let change = ModifyList::new_purge_and_set(
+            Attribute::DomainSchemaManifest,
+            Value::new_utf8(edit.to_string()),
+        );
+        let mut txn = server.write(duration_from_epoch_now()).await.unwrap();
+        assert!(matches!(
+            txn.internal_modify_uuid(UUID_DOMAIN_INFO, &change),
+            Err(OperationError::SchemaViolation(_))
+        ));
+        assert!(txn
+            .resume_schema_publication(Some(&"0".repeat(64)))
+            .is_err());
+        txn.resume_schema_publication(None).unwrap();
+        txn.commit().unwrap();
+
+        let mut txn = server.write(duration_from_epoch_now()).await.unwrap();
+        txn.internal_modify_uuid(UUID_DOMAIN_INFO, &change).unwrap();
+        txn.commit().unwrap();
+        let mut txn = server.write(duration_from_epoch_now()).await.unwrap();
+        assert!(txn.resume_schema_publication(None).is_err());
     }
 }
 
