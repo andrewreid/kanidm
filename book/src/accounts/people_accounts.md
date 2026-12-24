@@ -48,6 +48,52 @@ Also
 > Persons may change their own displayname, name and legal name at any time. You MUST NOT use these values as primary
 > keys in external systems. You MUST use the `uuid` attribute present on all entries as an external primary key.
 
+## Optional first and last names in the downstream fork
+
+On a fork domain at level 1.13, a member of `idm_schema_admins` can apply the
+[person schema manifest](https://github.com/andrewreid/kanidm/blob/HEAD/examples/person-schema-manifest.json).
+Run these commands against any replica with the fork build and the appropriate permissions.
+
+```sh
+kanidm system domain apply-schema-manifest examples/person-schema-manifest.json --name admin
+kanidm system domain show-schema-manifest --name admin
+```
+
+`firstName` and `lastName` are optional single-value text attributes. Set them with an authenticated
+`PUT /v1/person/<id>/_attr/firstName` or `PUT /v1/person/<id>/_attr/lastName` and a JSON array containing one
+string. Send an empty array to clear a field. The fields are stored independently of the account's display name.
+People administrators can edit them, and people administrators and members of `idm_people_pii_read` can read and
+search them.
+
+Install the fork build and confirm domain level 1.13 on all replicas before activating a manifest. Each replica
+loads the manifest and creates its indexes before applying entries that depend on them. Activating a revision
+rebuilds directory indexes. The manifest is stored in the domain database. Format 1 permits either or both of the
+two name fields, with the UUIDs shown in
+the example. An edit that changes the manifest uses a higher revision and preserves the existing fields. Replicas
+combine concurrent activations by keeping all active fields and the highest revision, so compare the complete
+manifest when checking convergence.
+
+Back up the domain before changing its schema. Ordinary same-domain refresh requires a supplier that has at least
+the consumer's current revision and all of its active fields. To recover the **entire directory** from an older
+backup, stop writes and shut down every replica. Restore the backup on the authoritative supplier. Start that
+supplier with outbound replication disabled and `allow-pull` entries for the consumers, then verify its restored
+data. Start each consumer with one `pull` entry pointing to the authoritative supplier. Keep all other replication
+links disabled until every replica has been recovered. Use daemon restarts to apply replication configuration
+changes. Use `kanidmd show-replication-certificate` to verify that the restored supplier's current certificate
+matches each consumer's `supplier_cert` and that each consumer's certificate matches the supplier's `consumer_cert`
+for that consumer. Run the local daemon administration command on each existing same-domain consumer using the
+supplier's exact configured replication URL:
+
+```sh
+kanidmd refresh-replication-consumer \
+  --i-want-to-refresh-this-servers-database \
+  --restore-schema-from repl://backup-supplier.example.com:8444
+```
+
+This replaces the entire consumer database, including any writes after the backup. If the command loses its
+connection, inspect the daemon logs and verify the database before retrying. Verify the restored schema and data
+on every replica before restoring the normal configuration and resuming writes.
+
 ## Account Validity
 
 Kanidm supports accounts that are only able to authenticate between a pair of dates and times; the "valid from" and

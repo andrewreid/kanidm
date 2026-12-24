@@ -40,25 +40,68 @@ impl Plugin for Domain {
     #[instrument(level = "debug", name = "domain_pre_modify", skip_all)]
     fn pre_modify(
         qs: &mut QueryServerWriteTransaction,
-        _pre_cand: &[Arc<EntrySealedCommitted>],
+        pre_cand: &[Arc<EntrySealedCommitted>],
         cand: &mut Vec<Entry<EntryInvalid, EntryCommitted>>,
         _me: &ModifyEvent,
     ) -> Result<(), OperationError> {
+        Self::apply_manifest_changes(qs, pre_cand, cand)?;
         Self::modify_inner(qs, cand)
     }
 
     #[instrument(level = "debug", name = "domain_pre_batch_modify", skip_all)]
     fn pre_batch_modify(
         qs: &mut QueryServerWriteTransaction,
-        _pre_cand: &[Arc<EntrySealedCommitted>],
+        pre_cand: &[Arc<EntrySealedCommitted>],
         cand: &mut Vec<Entry<EntryInvalid, EntryCommitted>>,
         _me: &BatchModifyEvent,
     ) -> Result<(), OperationError> {
+        Self::apply_manifest_changes(qs, pre_cand, cand)?;
         Self::modify_inner(qs, cand)
     }
 }
 
 impl Domain {
+    fn apply_manifest_changes(
+        qs: &mut QueryServerWriteTransaction,
+        prev: &[Arc<EntrySealedCommitted>],
+        cand: &mut [EntryInvalidCommitted],
+    ) -> Result<(), OperationError> {
+        use crate::schema::manifest::{DomainSchemaManifest, DOMAIN_SCHEMA_MANIFEST_LEVEL};
+
+        for (prev, next) in prev.iter().zip(cand) {
+            if prev.get_uuid() != UUID_DOMAIN_INFO {
+                continue;
+            }
+            let attr = Attribute::DomainSchemaManifest;
+            if prev.get_ava_set(&attr) == next.get_ava_set(&attr) {
+                // PUT purges and sets the value even when its content is identical.
+                // Keep the old change ID so a retry does not create a replicated edit.
+                next.preserve_unchanged_ava(prev, &attr);
+                continue;
+            }
+            if qs.get_domain_version() < DOMAIN_SCHEMA_MANIFEST_LEVEL {
+                return Err(DomainSchemaManifest::invalid("requires domain level 1.13"));
+            }
+            let manifest = next
+                .get_ava_single_utf8(&attr)
+                .ok_or_else(|| {
+                    DomainSchemaManifest::invalid("an installed manifest cannot be removed")
+                })
+                .and_then(DomainSchemaManifest::parse)?;
+            let previous = prev
+                .get_ava_single_utf8(&attr)
+                .map(DomainSchemaManifest::parse)
+                .transpose()?;
+            if let Some(previous) = previous.as_ref() {
+                manifest.validate_edit(previous)?;
+            }
+            next.set_ava(&attr, once(Value::new_utf8(manifest.to_json()?)));
+            // The transaction reload validates the extension against the compiled core.
+            qs.force_schema_reload();
+        }
+        Ok(())
+    }
+
     /// Generates the cookie key for the domain.
     fn modify_inner<T: Clone + std::fmt::Debug>(
         qs: &mut QueryServerWriteTransaction,

@@ -14,11 +14,16 @@ use rustls::{
     server::{ServerConfig, WebPkiClientVerifier},
     RootCertStore,
 };
-use std::{collections::VecDeque, net::SocketAddr, sync::Arc, time::Duration};
+use std::{
+    collections::{BTreeMap, VecDeque},
+    net::SocketAddr,
+    sync::Arc,
+    time::Duration,
+};
 use tokio::{
     io::AsyncWriteExt,
     net::{TcpListener, TcpStream},
-    sync::{broadcast, mpsc, oneshot, Mutex, MutexGuard},
+    sync::{broadcast, mpsc, oneshot, Mutex, MutexGuard, RwLock},
     task::JoinHandle,
     time::{interval, sleep, timeout},
 };
@@ -39,14 +44,78 @@ pub(crate) enum ReplCtrl {
         respond: oneshot::Sender<bool>,
     },
     RefreshConsumer {
-        respond: oneshot::Sender<mpsc::Receiver<()>>,
+        accepted: oneshot::Sender<oneshot::Receiver<()>>,
+        restore_schema_from: Option<Url>,
     },
 }
 
 #[derive(Debug, Clone)]
 enum ReplConsumerCtrl {
     Stop,
-    Refresh(Arc<Mutex<(bool, mpsc::Sender<()>)>>),
+    Refresh {
+        coordination: Arc<Mutex<RefreshCoordination>>,
+        restore_schema_from: Option<Url>,
+    },
+}
+
+#[derive(Debug)]
+struct RefreshCoordination {
+    accepted: Option<oneshot::Sender<oneshot::Receiver<()>>>,
+    completed: Option<oneshot::Sender<()>>,
+}
+
+impl RefreshCoordination {
+    fn new(accepted: oneshot::Sender<oneshot::Receiver<()>>) -> Self {
+        Self {
+            accepted: Some(accepted),
+            completed: None,
+        }
+    }
+
+    fn can_attempt(&self) -> bool {
+        self.accepted
+            .as_ref()
+            .is_some_and(|accepted| !accepted.is_closed())
+            || self
+                .completed
+                .as_ref()
+                .is_some_and(|completed| !completed.is_closed())
+    }
+
+    // A successful send takes ownership of reporting the transaction outcome.
+    // Closing the receiver before this send cancels the pending operation.
+    fn accept(&mut self) -> bool {
+        if let Some(accepted) = self.accepted.take() {
+            let (completed, outcome) = oneshot::channel();
+            if accepted.send(outcome).is_ok() {
+                self.completed = Some(completed);
+            }
+        }
+        self.completed
+            .as_ref()
+            .is_some_and(|completed| !completed.is_closed())
+    }
+
+    fn finish(&mut self) {
+        if let Some(completed) = self.completed.take() {
+            if completed.send(()).is_err() {
+                warn!("Unable to signal to caller that refresh has completed.");
+            }
+        }
+    }
+}
+
+fn is_isolated_recovery_supplier(nodes: &BTreeMap<Url, RepNodeConfig>, supplier: &Url) -> bool {
+    let mut suppliers = nodes.iter().filter(|(_, node)| {
+        matches!(
+            node,
+            RepNodeConfig::Pull { .. } | RepNodeConfig::MutualPull { .. }
+        )
+    });
+    matches!(
+        (suppliers.next(), suppliers.next()),
+        (Some((origin, RepNodeConfig::Pull { .. })), None) if origin == supplier
+    )
 }
 
 pub(crate) struct ReplicationServerHandles {
@@ -188,21 +257,21 @@ async fn repl_consumer_disconnect_supplier(
     fields(eventid = Uuid::new_v4().to_string(), server_name = %server_name.to_str())
 )]
 async fn repl_run_consumer_refresh(
-    refresh_coord: Arc<Mutex<(bool, mpsc::Sender<()>)>>,
+    refresh_coord: Arc<Mutex<RefreshCoordination>>,
     server_name: &ServerName<'static>,
     sock_addrs: &[SocketAddr],
     tls_connector: &TlsConnector,
     idms: &IdmServer,
     consumer_conn_settings: &ConsumerConnSettings,
+    allow_schema_rollback: bool,
 ) -> Result<Option<SocketAddr>, ()> {
     // Take the refresh lock. Note that every replication consumer *should* end up here
     // behind this lock, but only one can proceed. This is what we want!
 
     let refresh_coord_guard = refresh_coord.lock().await;
 
-    // Simple case - task is already done.
-    if refresh_coord_guard.0 {
-        trace!("Refresh already completed by another task, return.");
+    if !refresh_coord_guard.can_attempt() {
+        trace!("Refresh request has finished or was cancelled.");
         return Ok(None);
     }
 
@@ -222,6 +291,7 @@ async fn repl_run_consumer_refresh(
         refresh_coord_guard,
         idms,
         consumer_conn_settings,
+        allow_schema_rollback,
     )
     .await;
 
@@ -234,9 +304,10 @@ async fn repl_run_consumer_refresh(
 async fn repl_run_consumer_refresh_inner(
     addr: SocketAddr,
     supplier_conn: &mut Framed<TlsStream<TcpStream>, codec::ConsumerCodec>,
-    mut refresh_coord_guard: MutexGuard<'_, (bool, mpsc::Sender<()>)>,
+    mut refresh_coord_guard: MutexGuard<'_, RefreshCoordination>,
     idms: &IdmServer,
     consumer_conn_settings: &ConsumerConnSettings,
+    allow_schema_rollback: bool,
 ) -> Result<Option<SocketAddr>, ()> {
     // If we fail at any point, just RETURN because this leaves the next task to attempt, or
     // the channel drops and that tells the caller this failed.
@@ -286,26 +357,30 @@ async fn repl_run_consumer_refresh_inner(
         }
     };
 
-    // Now apply the refresh if possible
-    {
-        // Scope the transaction.
-        let ct = duration_from_epoch_now();
-        idms.proxy_write(ct)
-            .await
-            .and_then(|mut write_txn| {
-                write_txn
-                    .qs_write
-                    .consumer_apply_refresh(refresh)
-                    .and_then(|cs| write_txn.commit().map(|()| cs))
-            })
-            .map_err(|err| error!(?err, "Consumer was not able to apply refresh."))?;
+    // Exclude request snapshots and incremental applies while replacing their
+    // underlying database. Take this guard before taking a database ticket.
+    let mut generation = consumer_conn_settings.generation.write().await;
+    let mut write_txn = idms
+        .proxy_write(duration_from_epoch_now())
+        .await
+        .map_err(|err| error!(?err, "Consumer was not able to start refresh."))?;
+    if !refresh_coord_guard.accept() {
+        trace!("Refresh request was cancelled before applying changes.");
+        return Ok(None);
     }
 
-    // Now mark the refresh as complete AND indicate it to the channel.
-    refresh_coord_guard.0 = true;
-    if refresh_coord_guard.1.send(()).await.is_err() {
-        warn!("Unable to signal to caller that refresh has completed.");
-    }
+    let applied = if allow_schema_rollback {
+        write_txn.qs_write.consumer_apply_backup_refresh(refresh)
+    } else {
+        write_txn.qs_write.consumer_apply_refresh(refresh)
+    };
+    // Keep the completion sender in the coordination state on failure so an
+    // ordinary refresh can still try another supplier and report its outcome.
+    applied
+        .and_then(|()| write_txn.commit())
+        .map_err(|err| error!(?err, "Consumer was not able to apply refresh."))?;
+    *generation = generation.wrapping_add(1);
+    refresh_coord_guard.finish();
 
     // Here the coord guard will drop and every other task proceeds.
 
@@ -359,13 +434,14 @@ async fn repl_run_consumer_inner(
     task_tx: &mut broadcast::Sender<ReplConsumerCtrl>,
 ) -> Option<SocketAddr> {
     // Perform incremental.
-    let consumer_ruv_range = {
+    let (generation, consumer_ruv_range) = {
+        let generation = consumer_conn_settings.generation.read().await;
         let consumer_state = idms
             .proxy_read()
             .await
             .and_then(|mut read_txn| read_txn.qs_read.consumer_get_state());
         match consumer_state {
-            Ok(ruv_range) => ruv_range,
+            Ok(ruv_range) => (*generation, ruv_range),
             Err(err) => {
                 error!(
                     ?err,
@@ -421,6 +497,13 @@ async fn repl_run_consumer_inner(
 
     // Now apply the changes if possible
     let consumer_state = {
+        let Some(_generation_guard) = consumer_conn_settings
+            .incremental_apply_guard(generation)
+            .await
+        else {
+            debug!("Discarding an incremental response requested before a successful refresh.");
+            return None;
+        };
         let ct = duration_from_epoch_now();
         match idms.proxy_write(ct).await.and_then(|mut write_txn| {
             write_txn
@@ -446,24 +529,27 @@ async fn repl_run_consumer_inner(
             if automatic_refresh {
                 warn!("Consumer is out of date and must be refreshed. This will happen *now*.");
 
-                let (tx, mut rx) = mpsc::channel(1);
-
-                let refresh_coord = Arc::new(Mutex::new((false, tx)));
+                let (tx, rx) = oneshot::channel();
+                let refresh_coord = Arc::new(Mutex::new(RefreshCoordination::new(tx)));
 
                 if task_tx
-                    .send(ReplConsumerCtrl::Refresh(refresh_coord))
+                    .send(ReplConsumerCtrl::Refresh {
+                        coordination: refresh_coord,
+                        restore_schema_from: None,
+                    })
                     .is_err()
                 {
                     error!("Unable to begin replication consumer refresh, tasks are unable to be notified.");
                 } else {
                     tokio::spawn(async move {
-                        match rx.recv().await {
-                            Some(()) => {
-                                info!("replication consumer refresh complete!")
-                            }
-                            None => {
-                                warn!("refresh task was lost with no response!")
-                            }
+                        let completed = match rx.await {
+                            Ok(outcome) => outcome.await.is_ok(),
+                            Err(_) => false,
+                        };
+                        if completed {
+                            info!("replication consumer refresh complete!");
+                        } else {
+                            warn!("refresh task was lost with no response!");
                         }
                     });
                 }
@@ -482,6 +568,139 @@ struct ConsumerConnSettings {
     max_frame_bytes: usize,
     task_poll_interval: Duration,
     replica_connect_timeout: Duration,
+    generation: Arc<RwLock<u64>>,
+}
+
+impl ConsumerConnSettings {
+    async fn incremental_apply_guard(
+        &self,
+        generation: u64,
+    ) -> Option<tokio::sync::RwLockReadGuard<'_, u64>> {
+        let guard = self.generation.read().await;
+        (*guard == generation).then_some(guard)
+    }
+}
+
+#[cfg(test)]
+mod recovery_tests {
+    use super::*;
+    use crate::admin::{await_replication_refresh, AdminTaskResponse};
+    use crypto_glue::traits::DecodePem;
+
+    #[tokio::test]
+    async fn timed_out_refresh_cannot_start_later() {
+        let (accepted, pending) = oneshot::channel();
+        let mut refresh = RefreshCoordination::new(accepted);
+        assert!(matches!(
+            await_replication_refresh(pending, Duration::ZERO).await,
+            AdminTaskResponse::Error
+        ));
+        assert!(!refresh.can_attempt());
+        assert!(!refresh.accept());
+    }
+
+    #[tokio::test]
+    async fn accepted_refresh_reports_actual_outcome_after_start_timeout() {
+        let (accepted, pending) = oneshot::channel();
+        let mut refresh = RefreshCoordination::new(accepted);
+        assert!(refresh.accept());
+        let (response, ()) =
+            tokio::join!(await_replication_refresh(pending, Duration::ZERO), async {
+                sleep(Duration::from_millis(5)).await;
+                refresh.finish();
+            });
+        assert!(matches!(response, AdminTaskResponse::Success));
+    }
+
+    #[tokio::test]
+    async fn accepted_refresh_can_try_another_supplier() {
+        let (accepted, pending) = oneshot::channel();
+        let coordination = Arc::new(Mutex::new(RefreshCoordination::new(accepted)));
+        let first = coordination.clone();
+        assert!(first.lock().await.accept());
+        drop(first);
+        let mut second = coordination.lock().await;
+        assert!(second.can_attempt());
+        assert!(second.accept());
+        second.finish();
+        assert!(matches!(
+            await_replication_refresh(pending, Duration::ZERO).await,
+            AdminTaskResponse::Success
+        ));
+    }
+
+    #[tokio::test]
+    async fn accepted_refresh_reports_failure_if_no_supplier_finishes() {
+        let (accepted, pending) = oneshot::channel();
+        let mut refresh = RefreshCoordination::new(accepted);
+        assert!(refresh.accept());
+        drop(refresh);
+        assert!(matches!(
+            await_replication_refresh(pending, Duration::ZERO).await,
+            AdminTaskResponse::Error
+        ));
+    }
+
+    #[test]
+    fn recovery_requires_one_way_pull_from_the_selected_supplier() {
+        let supplier = Url::parse("repl://supplier.example.com").unwrap();
+        let peer = Url::parse("repl://peer.example.com").unwrap();
+        let certificate = Certificate::from_pem(include_bytes!(
+            "../../../../pykanidm/tests/badssl_trusted_ca.pem"
+        ))
+        .unwrap();
+        let pull = RepNodeConfig::Pull {
+            supplier_cert: certificate.clone(),
+            automatic_refresh: false,
+        };
+
+        let mut nodes = BTreeMap::new();
+        assert!(!is_isolated_recovery_supplier(&nodes, &supplier));
+        nodes.insert(
+            supplier.clone(),
+            RepNodeConfig::MutualPull {
+                partner_cert: certificate.clone(),
+                automatic_refresh: false,
+            },
+        );
+        assert!(!is_isolated_recovery_supplier(&nodes, &supplier));
+        nodes.insert(
+            supplier.clone(),
+            RepNodeConfig::AllowPull {
+                consumer_cert: certificate,
+            },
+        );
+        assert!(!is_isolated_recovery_supplier(&nodes, &supplier));
+        nodes.insert(supplier.clone(), pull.clone());
+        assert!(is_isolated_recovery_supplier(&nodes, &supplier));
+        assert!(!is_isolated_recovery_supplier(&nodes, &peer));
+        nodes.insert(peer, pull);
+        assert!(!is_isolated_recovery_supplier(&nodes, &supplier));
+    }
+
+    #[tokio::test]
+    async fn incremental_requested_before_refresh_is_discarded() {
+        let settings = ConsumerConnSettings {
+            max_frame_bytes: 0,
+            task_poll_interval: Duration::ZERO,
+            replica_connect_timeout: Duration::ZERO,
+            generation: Arc::new(RwLock::new(0)),
+        };
+        let requested_generation = *settings.generation.read().await;
+        assert!(settings
+            .incremental_apply_guard(requested_generation)
+            .await
+            .is_some());
+        *settings.generation.write().await += 1;
+        assert!(settings
+            .incremental_apply_guard(requested_generation)
+            .await
+            .is_none());
+        assert!(settings
+            .incremental_apply_guard(requested_generation + 1)
+            .await
+            .is_some());
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -594,32 +813,34 @@ async fn repl_task(
             }
         };
 
-        if sorted_socket_addrs.is_empty() {
-            warn!(
-                "No replication addresses available, delaying replication operation for '{origin}'"
-            );
-            repl_interval.tick().await;
-            continue;
-        }
-
         tokio::select! {
             Ok(task) = task_rx.recv() => {
                 match task {
                     ReplConsumerCtrl::Stop => break,
-                    ReplConsumerCtrl::Refresh ( refresh_coord ) => {
+                    ReplConsumerCtrl::Refresh { coordination, restore_schema_from } => {
+                        if let Some(supplier) = &restore_schema_from {
+                            if supplier != &origin {
+                                continue;
+                            }
+                            warn!(%supplier, "operator selected backup supplier for schema recovery");
+                        }
                         last_working_address = (repl_run_consumer_refresh(
-                            refresh_coord,
+                            coordination,
                             &server_name,
                             &sorted_socket_addrs,
                             &tls_connector,
                             &idms,
-                            &consumer_conn_settings
+                            &consumer_conn_settings,
+                            restore_schema_from.is_some(),
                         )
                         .await).unwrap_or_default();
                     }
                 }
             }
             _ = repl_interval.tick() => {
+                if sorted_socket_addrs.is_empty() {
+                    continue;
+                }
                 // Interval passed, attempt a replication run.
                 repl_run_consumer(
                     &server_name,
@@ -734,6 +955,7 @@ async fn repl_acceptor(
         max_frame_bytes,
         task_poll_interval: repl_config.get_task_poll_interval(),
         replica_connect_timeout,
+        generation: Arc::new(RwLock::new(0)),
     };
 
     // Setup a broadcast to control our tasks.
@@ -1022,28 +1244,25 @@ async fn repl_acceptor(
                             continue 'event;
                         }
                         ReplCtrl::RefreshConsumer {
-                            respond
+                            accepted,
+                            restore_schema_from,
                         } => {
-                            // Indicate to consumer tasks that they should do a refresh.
-                            let (tx, rx) = mpsc::channel(1);
+                            if let Some(supplier) = &restore_schema_from {
+                                if !is_isolated_recovery_supplier(&replication_node_map, supplier) {
+                                    error!(%supplier, "schema recovery requires the selected supplier to be the only outbound link, configured as pull");
+                                    continue 'event_inner;
+                                }
+                            }
 
-                            let refresh_coord = Arc::new(
-                                Mutex::new(
-                                (
-                                    false, tx
-                                )
-                                )
-                            );
+                            let refresh_coord = Arc::new(Mutex::new(RefreshCoordination::new(accepted)));
 
-                            if task_tx.send(ReplConsumerCtrl::Refresh(refresh_coord)).is_err() {
+                            if task_tx.send(ReplConsumerCtrl::Refresh {
+                                coordination: refresh_coord,
+                                restore_schema_from,
+                            }).is_err() {
                                 error!("Unable to begin replication consumer refresh, tasks are unable to be notified.");
                             }
 
-                            if respond.send(rx).is_err() {
-                                warn!("Replication consumer refresh was requested, but requester disconnected");
-                            } else {
-                                trace!("Sent refresh comms channel to requester");
-                            }
                             continue 'event_inner
                         }
                     }

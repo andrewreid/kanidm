@@ -247,6 +247,13 @@ impl QueryServer {
             )?;
         }
 
+        // Existing domains at the current level also need the downstream policies.
+        if write_txn.get_domain_version() >= crate::schema::manifest::DOMAIN_SCHEMA_MANIFEST_LEVEL {
+            for entry in migration_data::dl_1_13::directory_schema_access_profiles() {
+                write_txn.internal_migrate_or_create(entry)?;
+            }
+        }
+
         // We are ready to run
         write_txn.set_phase(ServerPhase::Running);
 

@@ -2,12 +2,10 @@ use super::proto::*;
 use crate::{
     plugins::Plugins,
     prelude::*,
+    schema::manifest::{DomainSchemaManifest, DOMAIN_SCHEMA_MANIFEST_LEVEL},
     server::{ChangeFlag, ServerPhase},
 };
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    sync::Arc,
-};
+use std::{collections::BTreeSet, sync::Arc};
 
 impl QueryServerWriteTransaction<'_> {
     // Apply the state changes if they are valid.
@@ -15,6 +13,7 @@ impl QueryServerWriteTransaction<'_> {
     fn consumer_incremental_apply_entries(
         &mut self,
         ctx_entries: Vec<ReplIncrementalEntryV1>,
+        merged_manifest_json: Option<&str>,
     ) -> Result<bool, OperationError> {
         // trace!(?ctx_entries);
 
@@ -143,6 +142,14 @@ impl QueryServerWriteTransaction<'_> {
             .into_iter()
             .chain(proceed_update)
             .collect::<Vec<_>>();
+
+        if let Some(json) = merged_manifest_json {
+            let (domain, _) = all_updates
+                .iter_mut()
+                .find(|(entry, _)| entry.get_uuid() == UUID_DOMAIN_INFO)
+                .ok_or(OperationError::InvalidEntryState)?;
+            domain.set_merged_schema_manifest(json, self.get_cid())?;
+        }
 
         // ⚠️  This hook is probably not what you want to use for checking entries are consistent.
         //
@@ -345,37 +352,29 @@ impl QueryServerWriteTransaction<'_> {
                 error!("This supplier's content must be refreshed to proceed. If you have configured automatic refresh, this will occur shortly.");
                 Ok(ConsumerState::Ok)
             }
-            ReplIncrementalContext::V1 {
-                domain_version,
-                domain_patch_level,
-                domain_uuid,
-                ranges,
-                schema_entries,
-                meta_entries,
-                entries,
-            } => self.consumer_apply_changes_v1(
-                domain_version,
-                domain_patch_level,
-                domain_uuid,
-                &ranges,
-                schema_entries,
-                meta_entries,
-                entries,
-            ),
+            ReplIncrementalContext::V1(data) => self.consumer_apply_changes_data(data, None),
+            ReplIncrementalContext::WithSchema { manifest, data } => {
+                self.consumer_apply_changes_data(data, Some(&manifest))
+            }
         }
     }
 
     #[instrument(level = "debug", skip_all)]
-    fn consumer_apply_changes_v1(
+    fn consumer_apply_changes_data(
         &mut self,
-        ctx_domain_version: DomainVersion,
-        ctx_domain_patch_level: u32,
-        ctx_domain_uuid: Uuid,
-        ctx_ranges: &BTreeMap<Uuid, ReplAnchoredCidRange>,
-        ctx_schema_entries: Vec<ReplIncrementalEntryV1>,
-        ctx_meta_entries: Vec<ReplIncrementalEntryV1>,
-        ctx_entries: Vec<ReplIncrementalEntryV1>,
+        data: ReplIncrementalData,
+        required_manifest: Option<&DomainSchemaManifest>,
     ) -> Result<ConsumerState, OperationError> {
+        let ReplIncrementalData {
+            domain_version: ctx_domain_version,
+            domain_patch_level: ctx_domain_patch_level,
+            domain_uuid: ctx_domain_uuid,
+            ref ranges,
+            schema_entries: ctx_schema_entries,
+            meta_entries: ctx_meta_entries,
+            entries: ctx_entries,
+        } = data;
+        let ctx_ranges = ranges;
         if ctx_domain_version < DOMAIN_MINIMUM_REPLICATION_LEVEL {
             error!("Unable to proceed with consumer incremental - incoming domain level is lower than our minimum supported level. {} < {}", ctx_domain_version, DOMAIN_MINIMUM_REPLICATION_LEVEL);
             return Err(OperationError::ReplDomainLevelUnsatisfiable);
@@ -402,6 +401,56 @@ impl QueryServerWriteTransaction<'_> {
             error!("Unable to proceed with consumer incremental - incoming domain uuid does not match our database uuid. You must investigate this situation. {:?} != {:?}", db_uuid, ctx_domain_uuid);
             return Err(OperationError::ReplDomainUuidMismatch);
         }
+
+        let previous_manifest = self.domain_schema_manifest()?;
+        let mut supplied_manifest = None;
+        for entry in &ctx_meta_entries {
+            if let Some(manifest) = entry.schema_manifest_update()? {
+                if Some(&manifest) != required_manifest
+                    || supplied_manifest.replace(manifest).is_some()
+                {
+                    return Err(DomainSchemaManifest::invalid(
+                        "replication domain metadata disagrees with the advertised schema",
+                    ));
+                }
+            }
+        }
+        let merged_manifest = match required_manifest {
+            Some(required) => {
+                required.validate()?;
+                self.consumer_require_schema_manifest_level(ctx_domain_version)?;
+                if supplied_manifest.is_none()
+                    && !previous_manifest
+                        .as_ref()
+                        .is_some_and(|local| local.covers(required))
+                {
+                    return Err(OperationError::InvalidSchemaState(
+                        "replication batch did not supply the required schema metadata".to_string(),
+                    ));
+                }
+                Some(match previous_manifest.clone() {
+                    Some(local) => local.merge(required),
+                    None => required.clone(),
+                })
+            }
+            None => previous_manifest.clone(),
+        };
+        if ctx_entries
+            .iter()
+            .any(|entry| entry.has_undeclared_name_fields(required_manifest))
+        {
+            return Err(DomainSchemaManifest::invalid(
+                "replication batch contains name fields outside its advertised schema",
+            ));
+        }
+        let merged_manifest_json = if supplied_manifest.is_some() {
+            merged_manifest
+                .as_ref()
+                .map(DomainSchemaManifest::to_json)
+                .transpose()?
+        } else {
+            None
+        };
 
         // Preflight checks of the incoming RUV to ensure it's in a good state.
         let txn_cid = *self.get_cid();
@@ -430,7 +479,7 @@ impl QueryServerWriteTransaction<'_> {
             debug!("Applying {} schema entries", ctx_schema_entries.len());
             // Apply the schema entries first.
             let schema_changed = self
-                .consumer_incremental_apply_entries(ctx_schema_entries)
+                .consumer_incremental_apply_entries(ctx_schema_entries, None)
                 .inspect_err(|err| {
                     error!(?err, "Failed to apply incremental schema entries");
                 })?;
@@ -450,7 +499,7 @@ impl QueryServerWriteTransaction<'_> {
         debug!("Applying {} meta entries", ctx_meta_entries.len());
         // Apply meta entries now.
         let meta_changed = self
-            .consumer_incremental_apply_entries(ctx_meta_entries)
+            .consumer_incremental_apply_entries(ctx_meta_entries, merged_manifest_json.as_deref())
             .inspect_err(|err| {
                 error!(?err, "Failed to apply incremental meta entries");
             })?;
@@ -465,9 +514,12 @@ impl QueryServerWriteTransaction<'_> {
             })?;
         }
 
+        // Load the merged domain schema before processing any dependent person updates.
+        self.consumer_load_schema_manifest(merged_manifest.as_ref(), previous_manifest.as_ref())?;
+
         debug!("Applying {} context entries", ctx_entries.len());
         // Update all other entries now.
-        self.consumer_incremental_apply_entries(ctx_entries)
+        self.consumer_incremental_apply_entries(ctx_entries, None)
             .inspect_err(|err| {
                 error!(?err, "Failed to apply incremental meta entries");
             })?;
@@ -503,25 +555,69 @@ impl QueryServerWriteTransaction<'_> {
         &mut self,
         ctx: ReplRefreshContext,
     ) -> Result<(), OperationError> {
+        self.consumer_apply_refresh_inner(ctx, false)
+    }
+
+    /// Schema rollback is reserved for the operator's explicitly selected backup supplier.
+    pub fn consumer_apply_backup_refresh(
+        &mut self,
+        ctx: ReplRefreshContext,
+    ) -> Result<(), OperationError> {
+        self.consumer_apply_refresh_inner(ctx, true)
+    }
+
+    fn consumer_apply_refresh_inner(
+        &mut self,
+        ctx: ReplRefreshContext,
+        allow_schema_rollback: bool,
+    ) -> Result<(), OperationError> {
         match ctx {
-            ReplRefreshContext::V1 {
-                domain_version,
-                domain_devel,
-                domain_uuid,
-                ranges,
-                schema_entries,
-                meta_entries,
-                entries,
-            } => self.consumer_apply_refresh_v1(
-                domain_version,
-                domain_devel,
-                domain_uuid,
-                &ranges,
-                schema_entries,
-                meta_entries,
-                entries,
-            ),
+            ReplRefreshContext::V1(data) => {
+                self.consumer_apply_refresh_data(data, None, allow_schema_rollback)
+            }
+            ReplRefreshContext::WithSchema { manifest, data } => {
+                manifest.validate()?;
+                self.consumer_apply_refresh_data(data, Some(&manifest), allow_schema_rollback)
+            }
         }
+    }
+
+    fn consumer_load_schema_manifest(
+        &mut self,
+        expected: Option<&DomainSchemaManifest>,
+        previous: Option<&DomainSchemaManifest>,
+    ) -> Result<(), OperationError> {
+        let incoming = self.domain_schema_manifest()?;
+        if incoming.as_ref() != expected {
+            return Err(OperationError::InvalidSchemaState(
+                "replication batch requires a different manifest than the domain metadata supplies"
+                    .to_string(),
+            ));
+        }
+        if expected.is_some() && expected != previous {
+            self.reload_schema()?;
+            self.be_txn.create_idxs()?;
+            self.changed_flags.insert(ChangeFlag::SCHEMA);
+        }
+        Ok(())
+    }
+
+    fn consumer_require_schema_manifest_level(
+        &self,
+        supplier_level: DomainVersion,
+    ) -> Result<(), OperationError> {
+        let local_level = self.get_domain_version();
+        if local_level < DOMAIN_SCHEMA_MANIFEST_LEVEL
+            || supplier_level < DOMAIN_SCHEMA_MANIFEST_LEVEL
+        {
+            error!(
+                ?local_level,
+                ?supplier_level,
+                "Raise all replicas to domain level 1.13 before activating a schema manifest."
+            );
+            return Err(OperationError::ReplDomainLevelUnsatisfiable);
+        }
+        Ok(())
     }
 
     fn consumer_refresh_create_entries(
@@ -580,16 +676,22 @@ impl QueryServerWriteTransaction<'_> {
     }
 
     #[instrument(level = "info", skip_all)]
-    fn consumer_apply_refresh_v1(
+    fn consumer_apply_refresh_data(
         &mut self,
-        ctx_domain_version: DomainVersion,
-        ctx_domain_devel: bool,
-        ctx_domain_uuid: Uuid,
-        ctx_ranges: &BTreeMap<Uuid, ReplAnchoredCidRange>,
-        ctx_schema_entries: Vec<ReplEntryV1>,
-        ctx_meta_entries: Vec<ReplEntryV1>,
-        ctx_entries: Vec<ReplEntryV1>,
+        data: ReplRefreshData,
+        required_manifest: Option<&DomainSchemaManifest>,
+        allow_schema_rollback: bool,
     ) -> Result<(), OperationError> {
+        let ReplRefreshData {
+            domain_version: ctx_domain_version,
+            domain_devel: ctx_domain_devel,
+            domain_uuid: ctx_domain_uuid,
+            ref ranges,
+            schema_entries: ctx_schema_entries,
+            meta_entries: ctx_meta_entries,
+            entries: ctx_entries,
+        } = data;
+        let ctx_ranges = ranges;
         // Can we apply the domain version validly?
         // if domain_version >= min_support ...
         let current_devel_flag = option_env!("KANIDM_PRE_RELEASE").is_some();
@@ -612,6 +714,24 @@ impl QueryServerWriteTransaction<'_> {
                 ctx_domain_version
             );
         };
+
+        let same_domain = self.get_domain_uuid() == ctx_domain_uuid;
+        if allow_schema_rollback && !same_domain {
+            return Err(OperationError::ReplDomainUuidMismatch);
+        }
+        if !allow_schema_rollback && same_domain {
+            if let Some(previous) = self.domain_schema_manifest()? {
+                if !required_manifest.is_some_and(|incoming| incoming.covers(&previous)) {
+                    return Err(OperationError::InvalidSchemaState(
+                        "refresh supplier is missing this domain's active schema; use explicit backup recovery to replace it"
+                            .to_string(),
+                    ));
+                }
+            }
+        }
+        if required_manifest.is_some() {
+            self.consumer_require_schema_manifest_level(ctx_domain_version)?;
+        }
 
         // == ⚠️  Below this point we begin to make changes! ==
         self.set_phase_bootstrap();
@@ -684,6 +804,10 @@ impl QueryServerWriteTransaction<'_> {
         self.reload_domain_info().inspect_err(|err| {
             error!(?err, "Failed to reload domain info");
         })?;
+
+        // A refresh has discarded the previous schema and entries, so the manifest
+        // must be loaded from the new domain metadata even on an established replica.
+        self.consumer_load_schema_manifest(required_manifest, None)?;
 
         // Mark that everything changed so that post commit hooks function as expected.
         self.changed_flags.insert(

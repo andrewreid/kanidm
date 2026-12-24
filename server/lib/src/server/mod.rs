@@ -28,6 +28,7 @@ use crate::{
     prelude::*,
     repl::{cid::Cid, proto::ReplRuvRange, ruv::ReplicationUpdateVectorTransaction},
     schema::{
+        manifest::{DomainSchemaManifest, DOMAIN_SCHEMA_MANIFEST_LEVEL},
         Schema, SchemaAttribute, SchemaClass, SchemaReadTransaction, SchemaTransaction,
         SchemaWriteTransaction,
     },
@@ -824,6 +825,9 @@ pub(crate) mod sealed {
             match schema.get_attributes().get(attr) {
                 Some(schema_a) => {
                     match schema_a.syntax {
+                    SyntaxType::Utf8String if *attr == Attribute::DomainSchemaManifest => {
+                        DomainSchemaManifest::normalise_json(value).map(Value::new_utf8)
+                    }
                     SyntaxType::Utf8String => Ok(Value::new_utf8(value.to_string())),
                     SyntaxType::Utf8StringInsensitiveN => Ok(Value::new_iutf8n(value)),
                     SyntaxType::Utf8StringInsensitive => Ok(Value::new_iutf8(value)),
@@ -1482,6 +1486,19 @@ pub(crate) mod sealed {
                     .map(|s| s.into_bytes())
                     .collect();
                 Ok(v)
+            }
+        }
+
+        fn domain_schema_manifest(
+            &mut self,
+        ) -> Result<Option<DomainSchemaManifest>, OperationError> {
+            match self.internal_search_uuid(UUID_DOMAIN_INFO) {
+                Ok(entry) => entry
+                    .get_ava_single_utf8(Attribute::DomainSchemaManifest)
+                    .map(DomainSchemaManifest::parse)
+                    .transpose(),
+                Err(OperationError::NoMatchingEntries) => Ok(None),
+                Err(err) => Err(err),
             }
         }
 
@@ -2494,6 +2511,12 @@ impl<'a> QueryServerWriteTransaction<'a> {
             }
         }
 
+        if self.get_domain_version() >= DOMAIN_SCHEMA_MANIFEST_LEVEL {
+            if let Some(manifest) = self.domain_schema_manifest()? {
+                manifest.apply(&mut self.schema)?;
+            }
+        }
+
         // Now use this to reload the backend idxmeta
         trace!("Reloading idxmeta ...");
         self.be_txn
@@ -3047,7 +3070,7 @@ impl<'a> QueryServerWriteTransaction<'a> {
         self.be_txn.reindex(immediate)
     }
 
-    fn force_schema_reload(&mut self) {
+    pub(crate) fn force_schema_reload(&mut self) {
         self.changed_flags.insert(ChangeFlag::SCHEMA);
     }
 

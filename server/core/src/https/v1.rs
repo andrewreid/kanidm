@@ -311,6 +311,7 @@ pub async fn json_rest_event_get_attr(
     client_auth_info: ClientAuthInfo,
 ) -> Result<Json<Option<Vec<String>>>, WebError> {
     let filter = Filter::join_parts_and(filter, filter_all!(f_id(id)));
+    let attr = Attribute::from(attr).to_string();
     let attrs = Some(vec![attr.clone()]);
     state
         .qe_r_ref

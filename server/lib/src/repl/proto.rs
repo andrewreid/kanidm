@@ -6,7 +6,7 @@ use crate::{
     be::dbvalue::DbValueSetV2,
     entry::Eattrs,
     prelude::*,
-    schema::{SchemaReadTransaction, SchemaTransaction},
+    schema::{manifest::DomainSchemaManifest, SchemaReadTransaction, SchemaTransaction},
     valueset,
 };
 use serde::{Deserialize, Serialize};
@@ -265,6 +265,45 @@ pub struct ReplIncrementalEntryV1 {
 }
 
 impl ReplIncrementalEntryV1 {
+    pub(super) fn schema_manifest_update(
+        &self,
+    ) -> Result<Option<DomainSchemaManifest>, OperationError> {
+        if self.uuid != UUID_DOMAIN_INFO {
+            return Ok(None);
+        }
+        let ReplStateV1::Live { attrs, .. } = &self.st else {
+            return Err(OperationError::InvalidEntryState);
+        };
+        match attrs.get(&Attribute::DomainSchemaManifest) {
+            None => Ok(None),
+            Some(ReplAttrStateV1 {
+                attr: Some(DbValueSetV2::Utf8(values)),
+                ..
+            }) => {
+                let [json] = values.as_slice() else {
+                    return Err(OperationError::InvalidEntryState);
+                };
+                DomainSchemaManifest::parse(json).map(Some)
+            }
+            Some(_) => Err(OperationError::InvalidEntryState),
+        }
+    }
+
+    pub(super) fn has_undeclared_name_fields(
+        &self,
+        manifest: Option<&DomainSchemaManifest>,
+    ) -> bool {
+        let ReplStateV1::Live { attrs, .. } = &self.st else {
+            return false;
+        };
+        [Attribute::FirstName, Attribute::LastName]
+            .iter()
+            .any(|attr| {
+                attrs.contains_key(attr)
+                    && !manifest.is_some_and(|manifest| manifest.contains(attr))
+            })
+    }
+
     pub fn new(
         entry: &EntrySealedCommitted,
         schema: &SchemaReadTransaction,
@@ -382,17 +421,23 @@ impl ReplIncrementalEntryV1 {
 #[derive(Serialize, Deserialize, Debug, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum ReplRefreshContext {
-    V1 {
-        domain_version: DomainVersion,
-        domain_devel: bool,
-        domain_uuid: Uuid,
-        // We need to send the current state of the ranges to populate into
-        // the ranges so that lookups and ranges work properly.
-        ranges: BTreeMap<Uuid, ReplAnchoredCidRange>,
-        schema_entries: Vec<ReplEntryV1>,
-        meta_entries: Vec<ReplEntryV1>,
-        entries: Vec<ReplEntryV1>,
+    V1(ReplRefreshData),
+    WithSchema {
+        manifest: DomainSchemaManifest,
+        data: ReplRefreshData,
     },
+}
+
+#[derive(Serialize, Deserialize, Debug, PartialEq, Eq)]
+pub struct ReplRefreshData {
+    pub(super) domain_version: DomainVersion,
+    pub(super) domain_devel: bool,
+    pub(super) domain_uuid: Uuid,
+    // The consumer rebuilds its ranges from the supplier's anchored ranges.
+    pub(super) ranges: BTreeMap<Uuid, ReplAnchoredCidRange>,
+    pub(super) schema_entries: Vec<ReplEntryV1>,
+    pub(super) meta_entries: Vec<ReplEntryV1>,
+    pub(super) entries: Vec<ReplEntryV1>,
 }
 
 #[derive(Serialize, Deserialize, Debug, PartialEq, Eq)]
@@ -402,18 +447,22 @@ pub enum ReplIncrementalContext {
     NoChangesAvailable,
     RefreshRequired,
     UnwillingToSupply,
-    V1 {
-        domain_version: DomainVersion,
-        #[serde(default)]
-        domain_patch_level: u32,
-        domain_uuid: Uuid,
-        // We need to send the current state of the ranges to populate into
-        // the ranges so that lookups and ranges work properly, and the
-        // consumer ends with the same state as we have (or at least merges)
-        // it with this.
-        ranges: BTreeMap<Uuid, ReplAnchoredCidRange>,
-        schema_entries: Vec<ReplIncrementalEntryV1>,
-        meta_entries: Vec<ReplIncrementalEntryV1>,
-        entries: Vec<ReplIncrementalEntryV1>,
+    V1(ReplIncrementalData),
+    // An older consumer must reject a batch that requires an extension schema.
+    WithSchema {
+        manifest: DomainSchemaManifest,
+        data: ReplIncrementalData,
     },
+}
+
+#[derive(Serialize, Deserialize, Debug, PartialEq, Eq)]
+pub struct ReplIncrementalData {
+    pub(super) domain_version: DomainVersion,
+    #[serde(default)]
+    pub(super) domain_patch_level: u32,
+    pub(super) domain_uuid: Uuid,
+    pub(super) ranges: BTreeMap<Uuid, ReplAnchoredCidRange>,
+    pub(super) schema_entries: Vec<ReplIncrementalEntryV1>,
+    pub(super) meta_entries: Vec<ReplIncrementalEntryV1>,
+    pub(super) entries: Vec<ReplIncrementalEntryV1>,
 }

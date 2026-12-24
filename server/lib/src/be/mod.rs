@@ -1734,7 +1734,7 @@ impl<'a> BackendWriteTransaction<'a> {
         Ok(missing)
     }
 
-    fn create_idxs(&mut self) -> Result<(), OperationError> {
+    pub(crate) fn create_idxs(&mut self) -> Result<(), OperationError> {
         // Create name2uuid and uuid2name
         trace!("Creating index -> name2uuid");
         self.idlayer.create_name2uuid()?;

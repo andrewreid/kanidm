@@ -698,6 +698,71 @@ pub static IDM_ACP_OAUTH2_MANAGE_BASIC: LazyLock<BuiltinAcp> = LazyLock::new(|| 
     ..Default::default()
 });
 
+pub(super) fn schema_manifest_access_profiles() -> [BuiltinAcp; 3] {
+    let person_scope = BuiltinAcpTarget::Filter(ProtoFilter::And(vec![
+        match_class_filter!(EntryClass::Person),
+        FILTER_ANDNOT_TOMBSTONE_OR_RECYCLED.clone(),
+    ]));
+    [
+        BuiltinAcp {
+            classes: vec![
+                EntryClass::Object,
+                EntryClass::AccessControlProfile,
+                EntryClass::AccessControlSearch,
+                EntryClass::AccessControlModify,
+            ],
+            name: "idm_acp_schema_manifest_manage",
+            uuid: uuid!("00000000-0000-0000-0000-9a2542639601"),
+            description: "Manage the domain directory schema manifest.",
+            receiver: BuiltinAcpReceiver::Group(vec![UUID_IDM_SCHEMA_ADMINS]),
+            target: BuiltinAcpTarget::Filter(ProtoFilter::Eq(
+                Attribute::Uuid.to_string(),
+                STR_UUID_DOMAIN_INFO.to_string(),
+            )),
+            search_attrs: vec![
+                Attribute::Class,
+                Attribute::Uuid,
+                Attribute::DomainSchemaManifest,
+            ],
+            modify_removed_attrs: vec![Attribute::DomainSchemaManifest],
+            modify_present_attrs: vec![Attribute::DomainSchemaManifest],
+            ..Default::default()
+        },
+        BuiltinAcp {
+            classes: vec![
+                EntryClass::Object,
+                EntryClass::AccessControlProfile,
+                EntryClass::AccessControlSearch,
+            ],
+            name: "idm_acp_person_name_extensions_read",
+            uuid: uuid!("00000000-0000-0000-0000-9a2542639602"),
+            description: "Read and search the optional first and last names of persons.",
+            receiver: BuiltinAcpReceiver::Group(vec![
+                UUID_IDM_PEOPLE_ADMINS,
+                UUID_IDM_PEOPLE_PII_READ,
+            ]),
+            target: person_scope.clone(),
+            search_attrs: vec![Attribute::FirstName, Attribute::LastName],
+            ..Default::default()
+        },
+        BuiltinAcp {
+            classes: vec![
+                EntryClass::Object,
+                EntryClass::AccessControlProfile,
+                EntryClass::AccessControlModify,
+            ],
+            name: "idm_acp_person_name_extensions_manage",
+            uuid: uuid!("00000000-0000-0000-0000-9a2542639603"),
+            description: "Edit the optional first and last names of persons.",
+            receiver: BuiltinAcpReceiver::Group(vec![UUID_IDM_PEOPLE_ADMINS]),
+            target: person_scope,
+            modify_removed_attrs: vec![Attribute::FirstName, Attribute::LastName],
+            modify_present_attrs: vec![Attribute::FirstName, Attribute::LastName],
+            ..Default::default()
+        },
+    ]
+}
+
 pub static IDM_ACP_DOMAIN_ADMIN_DL9: LazyLock<BuiltinAcp> = LazyLock::new(|| BuiltinAcp {
     classes: vec![
         EntryClass::Object,

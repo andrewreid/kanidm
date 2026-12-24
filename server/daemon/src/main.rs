@@ -983,16 +983,27 @@ async fn kanidm_main(config: Configuration, opt: KanidmdParser) -> ExitCode {
             )
             .await;
         }
-        KanidmdOpt::RefreshReplicationConsumer { proceed } => {
+        KanidmdOpt::RefreshReplicationConsumer {
+            proceed,
+            restore_schema_from,
+        } => {
             info!("Running refresh replication consumer ...");
             if !proceed {
                 error!("Unwilling to proceed. Check --help.");
             } else {
-                return submit_admin_req_human(
-                    config.adminbindpath.as_str(),
-                    AdminTaskRequest::RefreshReplicationConsumer,
-                )
-                .await;
+                let request = match restore_schema_from {
+                    Some(supplier) => match supplier.parse() {
+                        Ok(supplier) => {
+                            AdminTaskRequest::RestoreReplicationConsumerSchema { supplier }
+                        }
+                        Err(err) => {
+                            error!(?err, "Invalid replication supplier URL.");
+                            return ExitCode::FAILURE;
+                        }
+                    },
+                    None => AdminTaskRequest::RefreshReplicationConsumer,
+                };
+                return submit_admin_req_human(config.adminbindpath.as_str(), request).await;
             }
         }
         KanidmdOpt::RecoverAccount { name } => {

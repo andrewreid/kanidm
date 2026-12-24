@@ -1088,6 +1088,25 @@ impl Entry<EntryIncremental, EntryNew> {
 }
 
 impl Entry<EntryIncremental, EntryCommitted> {
+    pub(crate) fn set_merged_schema_manifest(
+        &mut self,
+        json: &str,
+        cid: &Cid,
+    ) -> Result<(), OperationError> {
+        let attr = Attribute::DomainSchemaManifest;
+        if !matches!(
+            self.valid.ecstate.current(),
+            crate::repl::entry::State::Live { .. }
+        ) {
+            return Err(OperationError::InvalidEntryState);
+        }
+        if self.get_ava_single_utf8(&attr) != Some(json) {
+            self.valid.ecstate.change_ava(cid, &attr);
+            self.attrs.insert(attr, ValueSetUtf8::new(json.to_string()));
+        }
+        Ok(())
+    }
+
     pub(crate) fn validate_repl(self, schema: &dyn SchemaTransaction) -> EntryValidCommitted {
         // Unlike the other method of schema validation, we can't return an error
         // here when schema fails - we need to in-place move the entry to a
@@ -3246,6 +3265,17 @@ impl<STATE> Entry<EntryInvalid, STATE>
 where
     STATE: Clone,
 {
+    pub(crate) fn preserve_unchanged_ava(
+        &mut self,
+        previous: &EntrySealedCommitted,
+        attr: &Attribute,
+    ) {
+        debug_assert_eq!(self.get_ava_set(attr), previous.get_ava_set(attr));
+        self.valid
+            .ecstate
+            .restore_ava(previous.get_changestate(), attr);
+    }
+
     // This should always work? It's only on validate that we'll build
     // a list of syntax violations ...
     // If this already exists, we silently drop the event. This is because
