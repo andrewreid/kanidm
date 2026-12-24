@@ -1,0 +1,146 @@
+/**
+ * Run a disposable kanidmd for the web client, with an empty database and a synthetic
+ * administrator. Its origin is the address of the client, so that the request origin check sees
+ * what it would see in production.
+ */
+
+import { spawn, type ChildProcess } from "node:child_process";
+import { once } from "node:events";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { request } from "node:https";
+import { connect } from "node:net";
+import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+import {
+  CA_FILE,
+  CERT_FILE,
+  CLIENT_ORIGIN,
+  KEY_FILE,
+  LOGIN_FILE,
+  SERVER_ORIGIN,
+  SERVER_PORT,
+  STATE_DIR,
+  type Login,
+} from "./settings.ts";
+
+const REPOSITORY = join(import.meta.dirname, "..", "..", "..");
+const CONFIG_FILE = join(STATE_DIR, "server.toml");
+const USERNAME = "idm_admin";
+
+const CONFIG = `
+version = "2"
+bindaddress = "127.0.0.1:${SERVER_PORT}"
+# Relative to the working directory, because the length of a socket path is limited.
+adminbindpath = "./admin.sock"
+domain = "localhost"
+origin = "${CLIENT_ORIGIN}"
+db_path = "${join(STATE_DIR, "kanidm.db")}"
+migration_path = "${join(STATE_DIR, "migrations.d")}"
+tls_chain = "${CERT_FILE}"
+tls_key = "${KEY_FILE}"
+`;
+
+// kanidmd reads settings from KANIDM_* variables. Those of the user belong to another server.
+const env = Object.fromEntries(
+  Object.entries(process.env).filter(([name]) => !name.startsWith("KANIDM_")),
+);
+
+function cargo(args: string[], stdout: "inherit" | "pipe"): ChildProcess {
+  const manifest = ["--manifest-path", join(REPOSITORY, "Cargo.toml")];
+  return spawn(
+    "cargo",
+    ["run", "--quiet", "--locked", ...manifest, "-p", "daemon", "--bin", "kanidmd", "--", ...args],
+    { cwd: STATE_DIR, env, stdio: ["ignore", stdout, "inherit"] },
+  );
+}
+
+/** Run a kanidmd command to completion, and return its output. */
+async function kanidmd(...args: string[]): Promise<string> {
+  const child = cargo([...args, "-c", CONFIG_FILE], "pipe");
+  let output = "";
+  child.stdout?.setEncoding("utf8").on("data", (data: string) => (output += data));
+  const [code] = await once(child, "close");
+  if (code !== 0) {
+    throw new Error(`"kanidmd ${args.join(" ")}" failed`);
+  }
+  return output;
+}
+
+async function isRunning(ca: string): Promise<boolean> {
+  try {
+    const status = request(`${SERVER_ORIGIN}/status`, { ca }).end();
+    const [response] = await once(status, "response");
+    response.resume();
+    return response.statusCode === 200;
+  } catch {
+    return false;
+  }
+}
+
+/** Is anything listening on the server's port? */
+async function isPortInUse(): Promise<boolean> {
+  const socket = connect(SERVER_PORT, "127.0.0.1");
+  try {
+    await once(socket, "connect");
+    return true;
+  } catch {
+    return false;
+  } finally {
+    socket.destroy();
+  }
+}
+
+async function resetPassword(): Promise<Login> {
+  const output = await kanidmd("scripting", "recover-account", USERNAME);
+  for (const line of output.split("\n")) {
+    if (line.startsWith("{")) {
+      const result: unknown = JSON.parse(line);
+      if (typeof result === "object" && result && "output" in result) {
+        return { username: USERNAME, password: String(result.output) };
+      }
+    }
+  }
+  throw new Error("kanidmd did not return a password");
+}
+
+async function run(): Promise<void> {
+  await mkdir(join(STATE_DIR, "migrations.d"), { recursive: true, mode: 0o700 });
+  await writeFile(CONFIG_FILE, CONFIG);
+
+  console.log("Building kanidmd. This can take several minutes the first time.");
+  await kanidmd("cert-generate");
+  const ca = await readFile(CA_FILE, "utf8");
+
+  const server = cargo(["server", "-c", CONFIG_FILE], "inherit");
+  const stopped = once(server, "close");
+  for (const signal of ["SIGINT", "SIGTERM"] as const) {
+    process.on(signal, () => server.kill("SIGTERM"));
+  }
+
+  try {
+    while (!(await isRunning(ca))) {
+      if (server.exitCode !== null || server.signalCode !== null) {
+        throw new Error("kanidmd did not start");
+      }
+      await sleep(250);
+    }
+    await writeFile(LOGIN_FILE, JSON.stringify(await resetPassword(), null, 2), { mode: 0o600 });
+    console.log(`Ready. The administrator's name and password are in ${LOGIN_FILE}`);
+  } catch (error) {
+    server.kill("SIGTERM");
+    throw error;
+  } finally {
+    await stopped;
+  }
+}
+
+// Check this first, because another instance would be using the same directory.
+if (await isPortInUse()) {
+  throw new Error(`Port ${SERVER_PORT} is already in use`);
+}
+await rm(STATE_DIR, { recursive: true, force: true });
+try {
+  await run();
+} finally {
+  await rm(STATE_DIR, { recursive: true, force: true });
+}
