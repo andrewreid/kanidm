@@ -64,7 +64,7 @@ be used:
 - Host names: `australia.idm.example.com`, `newzealand.idm.example.com`
 
 This allows us to have named regional instances such as `https://australia.idm.example.com` which still works with
-WebAuthn and cookies which are transferable between instances.
+WebAuthn. Each host name has its own login session, as the session cookie is only sent to the host that issued it.
 
 It is critical no other hosts are registered under `idm.example.com`.
 
@@ -362,4 +362,5 @@ You could have multiple instances of Kanidm configured with replication, with a 
 You could then make regional instances accessible from different host names (eg: `au.idm.example.com` and
 `nz.idm.example.com`).
 
-This allows credentials and cookies to be freely transferred between hosts that are part of a single environment.
+This allows credentials to be used with all hosts that are part of a single environment. Users log in to each host name
+separately, as the session cookie is only sent to the host that issued it.

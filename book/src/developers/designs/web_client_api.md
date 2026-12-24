@@ -139,19 +139,33 @@ client certificate.
 For `/v1` and `/scim/v1` the check covers all methods, because some existing `GET` endpoints change state. These include
 `/v1/logout` and the credential update endpoints.
 
+Until cutover, the check also covers the current UI: every method other than `GET` and `HEAD` under `/ui`, and all
+methods of `/ui/logout`. Other pages must stay reachable from emailed links, OAuth2 clients and external login
+providers. `/ui/enrol` and `/ui/update_credentials` begin a credential change when they are opened, so they are also
+covered. A rejected `GET` to either goes to the profile page, which changes nothing and links to both. The existing
+OAuth2 protocol endpoints do not accept cookies and are not covered.
+
+Some routes set or clear the session cookie even when the request carries no credentials, which is what a browser sends
+when `SameSite` withholds the cookies. For `/v1/auth`, `/v1/logout`, `/ui/logout` and the login steps under
+`/ui/login/`, a browser header that is present must therefore be valid whether or not the request carries ambient
+credentials. Another site can then neither log a browser in nor log it out.
+
 Exceptions:
 
 - Requests using an `Authorization` header are not affected. This covers the CLI and API integrations.
 - `/v1/auth` begins without a session, and `kanidm_client` keeps a cookie store. For this endpoint, rule 3 allows
   requests with neither header. A header that is present must still be valid, which prevents another site from logging a
   user in to an account of its choosing.
+- `kanidm_client` also keeps the in-progress login cookie after a login ends, and can then make a request without a
+  token. Outside of `/ui`, when both headers are missing, that cookie alone does not cause a rejection. Only `/v1/auth`
+  uses it there.
 - Non-browser users of TLS client certificates also send neither header. Requests that carry a certificate but no Kanidm
   cookie are therefore allowed when both headers are missing. A header that is present must still be valid.
 - `/oauth2/authorise` and `/oauth2/callback` are designed for cross-site navigation. They must not make a change on
   arrival unless the request is bound to a valid server-issued transaction.
 
-The comparison uses the configured origin, never the `Host` header. A rejection returns `403`, makes no change, and logs
-the operation ID and path without cookies or tokens.
+A header with more than one value is not valid. The comparison uses the configured origin, never the `Host` header. A
+rejection returns `403`, makes no change, and logs the operation ID and path without cookies or tokens.
 
 ### Session cookie
 
@@ -201,7 +215,7 @@ Public. Returns only what the login page needs.
 }
 ```
 
-The image is served without authentication from `GET /v1/site/image`.
+The image is served without authentication from `GET /v1/site/image`. It returns `404` when `has_image` is `false`.
 
 ### `GET /v1/session`
 
@@ -242,14 +256,22 @@ request extraction is not sufficient by itself. A revoked session must not be re
 `AuthenticatedSessionMetadata` does not currently expose the display name or expiry times. Extend it from the validated
 token instead of parsing the token again in the handler.
 
-API tokens are not interactive sessions and receive `401`. A backend failure is an error and must not be reported as
-`anonymous`.
+API tokens are not interactive sessions and receive `401`. A token that is no longer valid, of either type, is reported
+as `expired` or `anonymous`. A revoked session is reported as `expired`. A backend failure is an error and must not be
+reported as `anonymous`.
 
 ### `POST /v1/logout`
 
 Ends the session and clears the bearer, in-progress login, OAuth2 request and credential update cookies. It clears them
 even when the session has already expired, matching the current UI. It returns `200` with a `null` body and is safe to
 repeat.
+
+Sessions are recorded shortly after they are issued. Logging out before then also ends the session, and the later record
+does not restore it.
+
+The cookies are cleared whether or not the request included them. The JSON API and the current UI use the same name for
+their in-progress login cookies but a different domain and path, so both are cleared. One function does this for the
+JSON API and the current UI.
 
 `GET /v1/logout` remains because `kanidm_client` uses it, and gains the same cookie clearing.
 
@@ -259,7 +281,8 @@ When a login or reauthentication was started with `"issue": "cookie"`:
 
 - `AuthState::Success` contains an empty string instead of the token. This keeps the existing response shape.
 - The bearer cookie is persistent and uses the attributes above. One shared function sets it everywhere.
-- The in-progress login cookie is cleared with the same domain and path used to set it.
+- The in-progress login cookie is cleared with the same domain and path used to set it. The JSON API's cookie is
+  host-only with the path `/v1`, which is now stated explicitly and not left to the browser's default.
 
 Token mode is unchanged. No caller in this repository uses cookie mode through the JSON API.
 
