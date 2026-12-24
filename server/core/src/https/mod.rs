@@ -299,7 +299,8 @@ pub async fn create_https_server(
         csp_header_no_form_action,
         origin: config.origin,
         domain: config.domain.clone(),
-        secure_cookies: config.integration_test_config.is_none(),
+        // Integration tests use plaintext, unless they configure TLS.
+        secure_cookies: config.integration_test_config.is_none() || config.tls_config.is_some(),
         logging_pipeline,
     };
 
