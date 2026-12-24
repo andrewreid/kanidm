@@ -1,8 +1,10 @@
 {
   "formatVersion": 1,
   "revision": 1,
+  "expectedHash": null,
   "personAttributes": [
-    {"name": "firstName", "uuid": "cc67a2d2-9795-4db0-b72e-09323925e224"},
-    {"name": "lastName", "uuid": "7d506ec8-d22a-493b-ba7c-aa4a12ab9302"}
+    {"name": "ext_eyeColour", "syntax": "string"},
+    {"name": "ext_dogsName", "syntax": "string"},
+    {"name": "ext_favouriteDessert", "syntax": "string"}
   ]
 }

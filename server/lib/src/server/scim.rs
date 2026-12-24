@@ -417,7 +417,7 @@ impl QueryServerWriteTransaction<'_> {
                     Attribute::DomainSchemaManifest.to_string(),
                 ));
             };
-            JsonValue::String(DomainSchemaManifest::normalise_json(&json)?)
+            JsonValue::String(DomainSchemaManifest::normalise_edit(&json)?)
         } else {
             value
         };

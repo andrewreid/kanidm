@@ -5,6 +5,7 @@ mod key_providers;
 pub(crate) mod schema;
 mod system_config;
 
+pub(crate) use self::access::SCOPED_ACP_CREATE_CLASSES;
 use self::{
     access::*, accounts::*, groups::*, key_providers::e_key_provider_internal_dl6, schema::*,
     system_config::*,
@@ -13,10 +14,8 @@ use crate::{constants::UUID_SCHEMA_ATTR_EC_KEY_PRIVATE, prelude::*};
 use kanidm_proto::internal::OperationError;
 use uuid::Uuid;
 
-pub(crate) fn directory_schema_access_profiles() -> impl Iterator<Item = EntryInitNew> {
-    schema_manifest_access_profiles()
-        .into_iter()
-        .map(EntryInitNew::from)
+pub(crate) fn directory_schema_access_profile() -> EntryInitNew {
+    schema_manifest_access_profile().into()
 }
 
 pub fn phase_1_schema_attrs() -> Vec<SchemaAttribute> {
@@ -341,7 +340,7 @@ pub fn phase_7_builtin_access_control_profiles() -> Vec<EntryInitNew> {
         // DL_1_13
         IDM_ACP_SELF_DISPLAY_NAME_WRITE.clone().into(),
     ];
-    profiles.extend(directory_schema_access_profiles());
+    profiles.push(directory_schema_access_profile());
     profiles
 }
 

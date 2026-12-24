@@ -1088,25 +1088,6 @@ impl Entry<EntryIncremental, EntryNew> {
 }
 
 impl Entry<EntryIncremental, EntryCommitted> {
-    pub(crate) fn set_merged_schema_manifest(
-        &mut self,
-        json: &str,
-        cid: &Cid,
-    ) -> Result<(), OperationError> {
-        let attr = Attribute::DomainSchemaManifest;
-        if !matches!(
-            self.valid.ecstate.current(),
-            crate::repl::entry::State::Live { .. }
-        ) {
-            return Err(OperationError::InvalidEntryState);
-        }
-        if self.get_ava_single_utf8(&attr) != Some(json) {
-            self.valid.ecstate.change_ava(cid, &attr);
-            self.attrs.insert(attr, ValueSetUtf8::new(json.to_string()));
-        }
-        Ok(())
-    }
-
     pub(crate) fn validate_repl(self, schema: &dyn SchemaTransaction) -> EntryValidCommitted {
         // Unlike the other method of schema validation, we can't return an error
         // here when schema fails - we need to in-place move the entry to a

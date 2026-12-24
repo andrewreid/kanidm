@@ -134,6 +134,18 @@ pub enum ReplStateV1 {
     },
 }
 
+impl ReplStateV1 {
+    fn has_undeclared_extension_fields(&self, manifest: Option<&DomainSchemaManifest>) -> bool {
+        let Self::Live { attrs, .. } = self else {
+            return false;
+        };
+        attrs.keys().any(|attr| {
+            DomainSchemaManifest::is_extension(attr)
+                && !manifest.is_some_and(|manifest| manifest.contains(attr))
+        })
+    }
+}
+
 #[derive(Serialize, Deserialize, Debug, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 // I think partial entries should be separate? This clearly implies a refresh.
@@ -144,6 +156,13 @@ pub struct ReplEntryV1 {
 }
 
 impl ReplEntryV1 {
+    pub(super) fn has_undeclared_extension_fields(
+        &self,
+        manifest: Option<&DomainSchemaManifest>,
+    ) -> bool {
+        self.st.has_undeclared_extension_fields(manifest)
+    }
+
     pub fn new(entry: &EntrySealedCommitted, schema: &SchemaReadTransaction) -> ReplEntryV1 {
         let cs = entry.get_changestate();
         let uuid = entry.get_uuid();
@@ -289,19 +308,11 @@ impl ReplIncrementalEntryV1 {
         }
     }
 
-    pub(super) fn has_undeclared_name_fields(
+    pub(super) fn has_undeclared_extension_fields(
         &self,
         manifest: Option<&DomainSchemaManifest>,
     ) -> bool {
-        let ReplStateV1::Live { attrs, .. } = &self.st else {
-            return false;
-        };
-        [Attribute::FirstName, Attribute::LastName]
-            .iter()
-            .any(|attr| {
-                attrs.contains_key(attr)
-                    && !manifest.is_some_and(|manifest| manifest.contains(attr))
-            })
+        self.st.has_undeclared_extension_fields(manifest)
     }
 
     pub fn new(
@@ -445,6 +456,10 @@ pub struct ReplRefreshData {
 pub enum ReplIncrementalContext {
     DomainMismatch,
     NoChangesAvailable,
+    SchemaStatus {
+        revision: u32,
+        hash: String,
+    },
     RefreshRequired,
     UnwillingToSupply,
     V1(ReplIncrementalData),

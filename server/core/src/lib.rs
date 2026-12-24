@@ -68,6 +68,7 @@ use std::{
     fmt::{Display, Formatter},
     path::{Path, PathBuf},
     sync::{Arc, LazyLock},
+    time::Duration,
 };
 use tokio::{sync::broadcast, task};
 use tokio_rustls::TlsAcceptor;
@@ -116,7 +117,7 @@ async fn setup_qs_idms(
 ) -> Result<(QueryServer, IdmServer, IdmServerDelayed, IdmServerAudit), OperationError> {
     let curtime = duration_from_epoch_now();
     // Create a query_server implementation
-    let query_server = QueryServer::new(be, schema, config.domain.clone(), curtime)?;
+    let query_server = configured_query_server(be, schema, config, curtime)?;
 
     // TODO #62: Should the IDM parts be broken out to the IdmServer?
     // What's important about this initial setup here is that it also triggers
@@ -150,7 +151,7 @@ async fn setup_qs(
 ) -> Result<QueryServer, OperationError> {
     let curtime = duration_from_epoch_now();
     // Create a query_server implementation
-    let query_server = QueryServer::new(be, schema, config.domain.clone(), curtime)?;
+    let query_server = configured_query_server(be, schema, config, curtime)?;
 
     // TODO #62: Should the IDM parts be broken out to the IdmServer?
     // What's important about this initial setup here is that it also triggers
@@ -165,6 +166,22 @@ async fn setup_qs(
         .await?;
 
     Ok(query_server)
+}
+
+fn configured_query_server(
+    be: Backend,
+    schema: Schema,
+    config: &Configuration,
+    curtime: Duration,
+) -> Result<QueryServer, OperationError> {
+    let local_origin = config
+        .repl_config
+        .as_ref()
+        .map_or(&config.origin, |replication| &replication.origin);
+    QueryServer::new(be, schema, config.domain.clone(), curtime).map(|server| {
+        server
+            .with_schema_manifest_publisher(config.schema_manifest_publisher.clone(), local_origin)
+    })
 }
 
 macro_rules! dbscan_setup_be {
@@ -665,7 +682,7 @@ pub async fn verify_server_core(config: &Configuration) {
         }
     };
 
-    let server = match QueryServer::new(be, schema_mem, config.domain.clone(), curtime) {
+    let server = match configured_query_server(be, schema_mem, config, curtime) {
         Ok(qs) => qs,
         Err(err) => {
             error!(?err, "Failed to setup query server");

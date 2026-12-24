@@ -298,7 +298,13 @@ impl QueryServerReadTransaction<'_> {
 
         if ranges.is_empty() {
             debug!("No Changes Available");
-            return Ok(ReplIncrementalContext::NoChangesAvailable);
+            return Ok(match self.domain_schema_manifest()? {
+                Some(manifest) => ReplIncrementalContext::SchemaStatus {
+                    revision: manifest.revision(),
+                    hash: manifest.hash().to_string(),
+                },
+                None => ReplIncrementalContext::NoChangesAvailable,
+            });
         }
 
         // From the set of change id's, fetch those entries.

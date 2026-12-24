@@ -191,6 +191,8 @@ pub struct QueryServer {
     dyngroup_cache: Arc<CowCell<DynGroupCache>>,
     cid_max: Arc<CowCell<Cid>>,
     key_providers: Arc<KeyProviders>,
+    schema_manifest_publisher: Option<url::Url>,
+    can_publish_schema_manifest: bool,
 }
 
 pub struct QueryServerReadTransaction<'a> {
@@ -243,6 +245,8 @@ pub struct QueryServerWriteTransaction<'a> {
     pub(crate) schema: SchemaWriteTransaction<'a>,
     accesscontrols: AccessControlsWriteTransaction<'a>,
     key_providers: KeyProvidersWriteTransaction<'a>,
+    schema_manifest_publisher: Option<&'a url::Url>,
+    can_publish_schema_manifest: bool,
     // We store a set of flags that indicate we need a reload of
     // schema or acp, which is tested by checking the classes of the
     // changing content.
@@ -826,7 +830,7 @@ pub(crate) mod sealed {
                 Some(schema_a) => {
                     match schema_a.syntax {
                     SyntaxType::Utf8String if *attr == Attribute::DomainSchemaManifest => {
-                        DomainSchemaManifest::normalise_json(value).map(Value::new_utf8)
+                        DomainSchemaManifest::normalise_edit(value).map(Value::new_utf8)
                     }
                     SyntaxType::Utf8String => Ok(Value::new_utf8(value.to_string())),
                     SyntaxType::Utf8StringInsensitiveN => Ok(Value::new_iutf8n(value)),
@@ -2119,7 +2123,19 @@ impl QueryServer {
             dyngroup_cache,
             cid_max,
             key_providers,
+            schema_manifest_publisher: None,
+            can_publish_schema_manifest: false,
         })
+    }
+
+    pub fn with_schema_manifest_publisher(
+        mut self,
+        publisher: Option<url::Url>,
+        local_origin: &url::Url,
+    ) -> Self {
+        self.can_publish_schema_manifest = publisher.as_ref() == Some(local_origin);
+        self.schema_manifest_publisher = publisher;
+        self
     }
 
     pub fn try_quiesce(&self) {
@@ -2317,6 +2333,8 @@ impl QueryServer {
             resolve_filter_cache_write: self.resolve_filter_cache.write(),
             dyngroup_cache: self.dyngroup_cache.write(),
             key_providers: self.key_providers.write(),
+            schema_manifest_publisher: self.schema_manifest_publisher.as_ref(),
+            can_publish_schema_manifest: self.can_publish_schema_manifest,
             txn_name_to_uuid: Default::default(),
         })
     }
@@ -2355,6 +2373,21 @@ impl QueryServer {
 }
 
 impl<'a> QueryServerWriteTransaction<'a> {
+    pub(crate) fn schema_manifest_publication_origin(&self) -> Result<&url::Url, OperationError> {
+        if !self.can_publish_schema_manifest {
+            return Err(OperationError::AccessDenied);
+        }
+        self.schema_manifest_publisher
+            .ok_or(OperationError::AccessDenied)
+    }
+
+    pub(crate) fn validate_schema_manifest_publisher(
+        &self,
+        manifest: &DomainSchemaManifest,
+    ) -> Result<(), OperationError> {
+        manifest.validate_publisher(self.schema_manifest_publisher)
+    }
+
     pub(crate) fn get_server_uuid(&self) -> Uuid {
         // Cid has our server id within
         self.cid.s_uuid
@@ -2513,6 +2546,9 @@ impl<'a> QueryServerWriteTransaction<'a> {
 
         if self.get_domain_version() >= DOMAIN_SCHEMA_MANIFEST_LEVEL {
             if let Some(manifest) = self.domain_schema_manifest()? {
+                if self.schema_manifest_publisher.is_some() {
+                    self.validate_schema_manifest_publisher(&manifest)?;
+                }
                 manifest.apply(&mut self.schema)?;
             }
         }
@@ -3235,6 +3271,8 @@ impl<'a> QueryServerWriteTransaction<'a> {
             resolve_filter_cache_clear,
             mut resolve_filter_cache_write,
             txn_name_to_uuid: _,
+            schema_manifest_publisher: _,
+            can_publish_schema_manifest: _,
         } = self;
         debug_assert!(!committed);
 

@@ -13,7 +13,6 @@ impl QueryServerWriteTransaction<'_> {
     fn consumer_incremental_apply_entries(
         &mut self,
         ctx_entries: Vec<ReplIncrementalEntryV1>,
-        merged_manifest_json: Option<&str>,
     ) -> Result<bool, OperationError> {
         // trace!(?ctx_entries);
 
@@ -142,14 +141,6 @@ impl QueryServerWriteTransaction<'_> {
             .into_iter()
             .chain(proceed_update)
             .collect::<Vec<_>>();
-
-        if let Some(json) = merged_manifest_json {
-            let (domain, _) = all_updates
-                .iter_mut()
-                .find(|(entry, _)| entry.get_uuid() == UUID_DOMAIN_INFO)
-                .ok_or(OperationError::InvalidEntryState)?;
-            domain.set_merged_schema_manifest(json, self.get_cid())?;
-        }
 
         // ⚠️  This hook is probably not what you want to use for checking entries are consistent.
         //
@@ -342,6 +333,22 @@ impl QueryServerWriteTransaction<'_> {
                 debug!("no changes are available");
                 Ok(ConsumerState::Ok)
             }
+            ReplIncrementalContext::SchemaStatus { revision, hash } => {
+                let local = self.domain_schema_manifest()?.ok_or_else(|| {
+                    OperationError::InvalidSchemaState(
+                        "supplier advertised active schema without the required metadata"
+                            .to_string(),
+                    )
+                })?;
+                Self::check_schema_manifest_drift(&local, revision, &hash)?;
+                if local.revision() < revision {
+                    return Err(OperationError::InvalidSchemaState(
+                        "supplier advertised a newer schema without the required metadata"
+                            .to_string(),
+                    ));
+                }
+                Ok(ConsumerState::Ok)
+            }
             ReplIncrementalContext::RefreshRequired => {
                 error!("Unable to proceed with consumer incremental - the supplier has indicated that our RUV is outdated, and replication would introduce data corruption.");
                 error!("This server's content must be refreshed to proceed. If you have configured automatic refresh, this will occur shortly.");
@@ -403,6 +410,11 @@ impl QueryServerWriteTransaction<'_> {
         }
 
         let previous_manifest = self.domain_schema_manifest()?;
+        if let Some(required) = required_manifest {
+            required.validate()?;
+            self.validate_schema_manifest_publisher(required)?;
+            self.consumer_require_schema_manifest_level(ctx_domain_version)?;
+        }
         let mut supplied_manifest = None;
         for entry in &ctx_meta_entries {
             if let Some(manifest) = entry.schema_manifest_update()? {
@@ -415,42 +427,22 @@ impl QueryServerWriteTransaction<'_> {
                 }
             }
         }
-        let merged_manifest = match required_manifest {
-            Some(required) => {
-                required.validate()?;
-                self.consumer_require_schema_manifest_level(ctx_domain_version)?;
-                if supplied_manifest.is_none()
-                    && !previous_manifest
-                        .as_ref()
-                        .is_some_and(|local| local.covers(required))
-                {
-                    return Err(OperationError::InvalidSchemaState(
-                        "replication batch did not supply the required schema metadata".to_string(),
-                    ));
-                }
-                Some(match previous_manifest.clone() {
-                    Some(local) => local.merge(required),
-                    None => required.clone(),
-                })
-            }
-            None => previous_manifest.clone(),
-        };
-        if ctx_entries
-            .iter()
-            .any(|entry| entry.has_undeclared_name_fields(required_manifest))
-        {
-            return Err(DomainSchemaManifest::invalid(
-                "replication batch contains name fields outside its advertised schema",
+        let expected_manifest =
+            Self::incremental_schema_manifest(previous_manifest.as_ref(), required_manifest)?;
+        if expected_manifest != previous_manifest.as_ref() && supplied_manifest.is_none() {
+            return Err(OperationError::InvalidSchemaState(
+                "replication batch did not supply the required schema metadata".to_string(),
             ));
         }
-        let merged_manifest_json = if supplied_manifest.is_some() {
-            merged_manifest
-                .as_ref()
-                .map(DomainSchemaManifest::to_json)
-                .transpose()?
-        } else {
-            None
-        };
+        if ctx_domain_version >= DOMAIN_SCHEMA_MANIFEST_LEVEL
+            && ctx_entries
+                .iter()
+                .any(|entry| entry.has_undeclared_extension_fields(required_manifest))
+        {
+            return Err(DomainSchemaManifest::invalid(
+                "replication batch contains extension fields outside its advertised schema",
+            ));
+        }
 
         // Preflight checks of the incoming RUV to ensure it's in a good state.
         let txn_cid = *self.get_cid();
@@ -479,7 +471,7 @@ impl QueryServerWriteTransaction<'_> {
             debug!("Applying {} schema entries", ctx_schema_entries.len());
             // Apply the schema entries first.
             let schema_changed = self
-                .consumer_incremental_apply_entries(ctx_schema_entries, None)
+                .consumer_incremental_apply_entries(ctx_schema_entries)
                 .inspect_err(|err| {
                     error!(?err, "Failed to apply incremental schema entries");
                 })?;
@@ -499,7 +491,7 @@ impl QueryServerWriteTransaction<'_> {
         debug!("Applying {} meta entries", ctx_meta_entries.len());
         // Apply meta entries now.
         let meta_changed = self
-            .consumer_incremental_apply_entries(ctx_meta_entries, merged_manifest_json.as_deref())
+            .consumer_incremental_apply_entries(ctx_meta_entries)
             .inspect_err(|err| {
                 error!(?err, "Failed to apply incremental meta entries");
             })?;
@@ -514,12 +506,12 @@ impl QueryServerWriteTransaction<'_> {
             })?;
         }
 
-        // Load the merged domain schema before processing any dependent person updates.
-        self.consumer_load_schema_manifest(merged_manifest.as_ref(), previous_manifest.as_ref())?;
+        // Load the published schema before processing any dependent person updates.
+        self.consumer_load_schema_manifest(expected_manifest, previous_manifest.as_ref())?;
 
         debug!("Applying {} context entries", ctx_entries.len());
         // Update all other entries now.
-        self.consumer_incremental_apply_entries(ctx_entries, None)
+        self.consumer_incremental_apply_entries(ctx_entries)
             .inspect_err(|err| {
                 error!(?err, "Failed to apply incremental meta entries");
             })?;
@@ -598,6 +590,46 @@ impl QueryServerWriteTransaction<'_> {
             self.reload_schema()?;
             self.be_txn.create_idxs()?;
             self.changed_flags.insert(ChangeFlag::SCHEMA);
+        }
+        Ok(())
+    }
+
+    fn incremental_schema_manifest<'a>(
+        local: Option<&'a DomainSchemaManifest>,
+        supplier: Option<&'a DomainSchemaManifest>,
+    ) -> Result<Option<&'a DomainSchemaManifest>, OperationError> {
+        let (Some(local), Some(supplier)) = (local, supplier) else {
+            return Ok(local.or(supplier));
+        };
+        Self::check_schema_manifest_drift(local, supplier.revision(), supplier.hash())?;
+        let (older, newer) = if local.revision() <= supplier.revision() {
+            (local, supplier)
+        } else {
+            (supplier, local)
+        };
+        if !newer.covers(older) {
+            return Err(OperationError::InvalidSchemaState(
+                "replication schema revisions have incompatible field definitions".to_string(),
+            ));
+        }
+        Ok(Some(newer))
+    }
+
+    fn check_schema_manifest_drift(
+        local: &DomainSchemaManifest,
+        supplier_revision: u32,
+        supplier_hash: &str,
+    ) -> Result<(), OperationError> {
+        if local.revision() == supplier_revision && local.hash() != supplier_hash {
+            error!(
+                revision = local.revision(),
+                local_hash = local.hash(),
+                supplier_hash,
+                "Schema manifest drift at the same revision."
+            );
+            return Err(OperationError::InvalidSchemaState(
+                "schema manifests at the same revision have different canonical hashes".to_string(),
+            ));
         }
         Ok(())
     }
@@ -721,6 +753,13 @@ impl QueryServerWriteTransaction<'_> {
         }
         if !allow_schema_rollback && same_domain {
             if let Some(previous) = self.domain_schema_manifest()? {
+                if let Some(incoming) = required_manifest {
+                    Self::check_schema_manifest_drift(
+                        &previous,
+                        incoming.revision(),
+                        incoming.hash(),
+                    )?;
+                }
                 if !required_manifest.is_some_and(|incoming| incoming.covers(&previous)) {
                     return Err(OperationError::InvalidSchemaState(
                         "refresh supplier is missing this domain's active schema; use explicit backup recovery to replace it"
@@ -729,8 +768,18 @@ impl QueryServerWriteTransaction<'_> {
                 }
             }
         }
-        if required_manifest.is_some() {
+        if let Some(required) = required_manifest {
+            self.validate_schema_manifest_publisher(required)?;
             self.consumer_require_schema_manifest_level(ctx_domain_version)?;
+        }
+        if ctx_domain_version >= DOMAIN_SCHEMA_MANIFEST_LEVEL
+            && ctx_entries
+                .iter()
+                .any(|entry| entry.has_undeclared_extension_fields(required_manifest))
+        {
+            return Err(DomainSchemaManifest::invalid(
+                "refresh contains extension fields outside its advertised schema",
+            ));
         }
 
         // == ⚠️  Below this point we begin to make changes! ==

@@ -82,18 +82,19 @@ impl Domain {
             if qs.get_domain_version() < DOMAIN_SCHEMA_MANIFEST_LEVEL {
                 return Err(DomainSchemaManifest::invalid("requires domain level 1.13"));
             }
-            let manifest = next
-                .get_ava_single_utf8(&attr)
-                .ok_or_else(|| {
-                    DomainSchemaManifest::invalid("an installed manifest cannot be removed")
-                })
-                .and_then(DomainSchemaManifest::parse)?;
+            let publisher = qs.schema_manifest_publication_origin()?;
+            let edit = next.get_ava_single_utf8(&attr).ok_or_else(|| {
+                DomainSchemaManifest::invalid("an installed manifest cannot be removed")
+            })?;
             let previous = prev
                 .get_ava_single_utf8(&attr)
                 .map(DomainSchemaManifest::parse)
                 .transpose()?;
-            if let Some(previous) = previous.as_ref() {
-                manifest.validate_edit(previous)?;
+            let manifest = DomainSchemaManifest::publish(edit, publisher, previous.as_ref())?;
+            if previous.as_ref() == Some(&manifest) {
+                next.set_ava(&attr, once(Value::new_utf8(manifest.to_json()?)));
+                next.preserve_unchanged_ava(prev, &attr);
+                continue;
             }
             next.set_ava(&attr, once(Value::new_utf8(manifest.to_json()?)));
             // The transaction reload validates the extension against the compiled core.

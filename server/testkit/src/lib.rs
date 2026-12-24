@@ -120,6 +120,9 @@ pub async fn setup_async_test(mut config: Configuration) -> AsyncTestEnvironment
     config.integration_test_config = Some(int_config);
     config.domain = "localhost".to_string();
     config.origin.clone_from(&addr);
+    if config.repl_config.is_none() && config.schema_manifest_publisher.is_none() {
+        config.schema_manifest_publisher = Some(addr.clone());
+    }
 
     let core_handle = match create_server_core(config, false).await {
         Ok(val) => val,
