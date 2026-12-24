@@ -16,7 +16,7 @@
 
 ## Security review
 
-<!-- For security-sensitive changes, summarise the actor, assets, trust boundary, and invariants. Include evidence for allowed and denied behaviour, audit and redaction, and recovery where applicable. Request a component owner and a separate human security reviewer. Keep confidential details in the private record. Omit this section when it does not apply. -->
+<!-- For security-sensitive changes, summarise the actor, assets, trust boundary, and invariants. Include evidence for allowed and denied behaviour, audit and redaction, and recovery where applicable. Record the maintainer's security review of the final diff, and any independent review obtained. Keep confidential details in the private record. Omit this section when it does not apply. -->
 
 ## Checklist
 
