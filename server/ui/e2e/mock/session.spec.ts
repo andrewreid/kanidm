@@ -54,13 +54,29 @@ test("editing is unlocked for a time", async ({ page, api }) => {
   // Changes of the time are not announced.
   await expect(page.locator("[aria-live], [role=status], [role=alert], output")).toHaveCount(0);
 
-  // The server decides when it ends, whatever the time is here.
+  // The server decides when it ends, even if the clock here is ahead.
   await page.clock.runFor("10:00");
-  await expect(timer).toHaveCount(0);
+  await page.evaluate(returnToPage);
   await expect(status).toContainText("Editing unlocked");
+  await expect(timer).toHaveCount(0);
   api.session = json(ALICE);
   await page.evaluate(returnToPage);
   await expect(status).toHaveText("Home");
+});
+
+test("editing is not shown as unlocked if the server cannot confirm it", async ({ page, api }) => {
+  await page.clock.install({ time: "2030-01-01T12:00:00Z" });
+  api.session = json({
+    ...ALICE,
+    privilege: { state: "active", expires_at: "2030-01-01T12:00:30Z" },
+  });
+  await page.goto("/ui/");
+  const status = page.getByRole("banner");
+  await expect(status).toContainText("Editing unlocked");
+  api.session = unreachable;
+  await page.clock.runFor("00:40");
+  await expect(status).toHaveText("Home");
+  await expect(page.getByRole("alert")).toContainText("Can't reach the server");
 });
 
 test("anonymous", async ({ page, api }) => {
@@ -119,12 +135,18 @@ test("sign out", async ({ page }) => {
 
 test("sign out without an answer", async ({ page, api }) => {
   const logout = api.logout;
-  api.logout = unreachable;
+  let requests = 0;
+  api.logout = async (route) => {
+    requests += 1;
+    await unreachable(route);
+  };
   await page.goto("/ui/");
   await signOut(page);
   await expect(page.getByRole("alert")).toContainText("You may still be signed in");
   await expect(page.getByRole("button", { name: "Sign out" })).toBeFocused();
   await expect(heading(page)).toHaveText("Welcome, Alice");
+  // It is never repeated automatically.
+  expect(requests).toBe(1);
 
   api.logout = logout;
   await signOut(page);
@@ -152,6 +174,32 @@ test("sign out that clears the cookies but fails", async ({ page, api }) => {
   await signOut(page);
   await expect(heading(page)).toHaveText("You're signed out");
   await expect(page.getByRole("alert")).toContainText("couldn't confirm that your session ended");
+
+  api.session = json(ALICE);
+  await page.evaluate(returnToPage);
+  await expect(heading(page)).toHaveText("Welcome, Alice");
+  await expect(page.getByRole("alert")).toHaveCount(0);
+});
+
+test("sign out while a TLS client certificate is in use", async ({ page, api }) => {
+  // The certificate still authenticates the user.
+  api.logout = json(null);
+  await page.goto("/ui/");
+  const check = page
+    .waitForResponse("**/v1/logout")
+    .then(() => page.waitForResponse("**/v1/session"));
+  await signOut(page);
+  await check;
+  await expect(heading(page)).toHaveText("Welcome, Alice");
+});
+
+test("session check that fails after signing out", async ({ page, api }) => {
+  api.session = json({ state: "anonymous" });
+  await page.goto("/ui/");
+  await expect(heading(page)).toHaveText("You're signed out");
+  api.session = json("invalidstate", 500);
+  await page.evaluate(returnToPage);
+  await expect(page.getByRole("alert")).toContainText("What you see may be out of date");
 
   api.session = json(ALICE);
   await page.evaluate(returnToPage);

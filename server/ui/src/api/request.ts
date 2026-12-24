@@ -44,23 +44,21 @@ export async function request<Schema extends v.GenericSchema>(
   signal?: AbortSignal,
 ): Promise<v.InferOutput<Schema>> {
   const timeout = AbortSignal.timeout(TIMEOUT_MS);
-  let response: Response;
-  let text: string;
-  try {
-    response = await fetch(path, {
-      method,
-      headers: { Accept: "application/json" },
-      cache: "no-store",
-      credentials: "same-origin",
-      redirect: "error",
-      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
-    });
-    text = await response.text();
-  } catch (cause) {
+  const unreachable = (cause: unknown): never => {
     signal?.throwIfAborted();
     throw new ServerUnreachableError("The server did not answer", { cause });
-  }
+  };
 
+  const response = await fetch(path, {
+    method,
+    headers: { Accept: "application/json" },
+    cache: "no-store",
+    credentials: "same-origin",
+    redirect: "error",
+    signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+  }).catch(unreachable);
+
+  // An error is known from here on, even if the connection is lost before the end of the body.
   // Every response from Kanidm has this, so without it the error came from a proxy.
   const operationId = response.headers.get("X-KANIDM-OPID");
   if (response.status >= 500 && !operationId) {
@@ -70,6 +68,7 @@ export async function request<Schema extends v.GenericSchema>(
     throw new ApiError(response.status, operationId);
   }
 
+  const text = await response.text().catch(unreachable);
   try {
     return v.parse(schema, JSON.parse(text));
   } catch (cause) {

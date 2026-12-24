@@ -28,7 +28,7 @@ export function Sidebar({
   const { t } = useTranslation();
   const { name } = useSite();
   return (
-    <div className="flex h-full flex-col gap-1 overflow-y-auto bg-sidebar px-3 py-3.5 text-sidebar-foreground">
+    <div className="flex h-full flex-col gap-1 overflow-y-auto bg-sidebar [--ring:var(--sidebar-ring)] px-3 py-3.5 text-sidebar-foreground">
       <div className="flex items-center gap-2.5 px-1 pb-3">
         <SmallLogo />
         <span className="min-w-0 flex-1 text-lg font-semibold wrap-anywhere">{name}</span>

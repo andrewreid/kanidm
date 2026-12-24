@@ -49,6 +49,20 @@ describe("request", () => {
     await expect(get()).rejects.toBeInstanceOf(ServerUnreachableError);
   });
 
+  it("reports an error from Kanidm if the connection is lost before the end of the body", async () => {
+    const respondPartly = (status: number) =>
+      vi.stubGlobal("fetch", async () => {
+        const body = new ReadableStream({
+          start: (stream) => stream.error(new TypeError("network error")),
+        });
+        return new Response(body, { status, headers: { "X-KANIDM-OPID": OPERATION_ID } });
+      });
+    respondPartly(500);
+    await expect(get()).rejects.toMatchObject({ status: 500, operationId: OPERATION_ID });
+    respondPartly(200);
+    await expect(get()).rejects.toBeInstanceOf(ServerUnreachableError);
+  });
+
   it("reports a network failure as unreachable", async () => {
     vi.stubGlobal("fetch", async () => Promise.reject(new TypeError("Failed to fetch")));
     await expect(get()).rejects.toBeInstanceOf(ServerUnreachableError);
@@ -57,7 +71,9 @@ describe("request", () => {
   it("does not report a cancelled request as unreachable", async () => {
     const controller = new AbortController();
     vi.stubGlobal("fetch", async (_: string, init: RequestInit) => {
+      expect(init.signal?.aborted).toBe(false);
       controller.abort();
+      expect(init.signal?.aborted).toBe(true);
       init.signal?.throwIfAborted();
     });
     await expect(request("GET", "/v1/test", v.null(), controller.signal)).rejects.toHaveProperty(

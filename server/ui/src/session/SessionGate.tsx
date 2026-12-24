@@ -9,7 +9,7 @@ import { AppLayout } from "@/layout/AppLayout";
 import { PublicLayout } from "@/layout/PublicLayout";
 import { ErrorPage } from "@/pages/ErrorPage";
 import { SignedOutPage } from "@/pages/SignedOutPage";
-import { sessionQuery, signOutMutation } from "./queries";
+import { checkSessionOnReturn, sessionQuery, signOutMutation } from "./queries";
 
 const SessionContext = createContext<AuthenticatedSession | null>(null);
 
@@ -27,8 +27,11 @@ export function useSession(): AuthenticatedSession {
  * keeping the address so that the page returns with the session.
  */
 export function SessionGate({ children }: { children: ReactNode }) {
-  const { data: session, error, refetch } = useQuery(sessionQuery);
-  const signOut = useMutation(signOutMutation(useQueryClient()));
+  const client = useQueryClient();
+  const { data: session, dataUpdatedAt, error, refetch } = useQuery(sessionQuery);
+  const signOut = useMutation(signOutMutation(client));
+
+  useEffect(() => checkSessionOnReturn(client), [client]);
 
   // An earlier failure to sign out does not concern a new account.
   const account = session?.state === "authenticated" ? session.uuid : null;
@@ -52,6 +55,7 @@ export function SessionGate({ children }: { children: ReactNode }) {
   if (session.state !== "authenticated") {
     return (
       <PublicLayout>
+        {error && <CheckError error={error} />}
         {/* If there was no answer, the session has been checked since. */}
         {signOut.error && !(signOut.error instanceof ServerUnreachableError) && (
           <SignOutError error={signOut.error} />
@@ -66,6 +70,7 @@ export function SessionGate({ children }: { children: ReactNode }) {
     <SessionContext key={session.uuid} value={session}>
       <AppLayout
         session={session}
+        checkedAt={dataUpdatedAt}
         isSigningOut={signOut.isPending}
         onSignOut={() => signOut.mutate()}
       >

@@ -8,11 +8,13 @@ import { EditingStatus } from "./EditingStatus";
 import { Sidebar, type SidebarProps } from "./Sidebar";
 
 type Props = Pick<SidebarProps, "session" | "isSigningOut" | "onSignOut"> & {
+  /** When the server last confirmed the session. */
+  checkedAt: number;
   children: ReactNode;
 };
 
 /** For pages that need a session. */
-export function AppLayout({ children, ...sidebar }: Props) {
+export function AppLayout({ checkedAt, children, ...sidebar }: Props) {
   const { t } = useTranslation();
   const title = useMatches({ select: (matches) => matches.at(-1)?.staticData.title });
   return (
@@ -30,7 +32,7 @@ export function AppLayout({ children, ...sidebar }: Props) {
         <header className="flex min-h-15 items-center gap-3 border-b bg-card px-5 py-2">
           <MenuSheet {...sidebar} />
           <p className="min-w-0 flex-1 truncate">{title?.(t)}</p>
-          <EditingStatus privilege={sidebar.session.privilege} />
+          <EditingStatus privilege={sidebar.session.privilege} checkedAt={checkedAt} />
         </header>
         <main
           id="content"
@@ -45,10 +47,11 @@ export function AppLayout({ children, ...sidebar }: Props) {
 }
 
 /** The sidebar on narrow screens. */
-function MenuSheet({ onSignOut, ...sidebar }: Omit<Props, "children">) {
+function MenuSheet({ onSignOut, ...sidebar }: Omit<Props, "checkedAt" | "children">) {
   const { t } = useTranslation();
   const [isOpen, setIsOpen] = useState(false);
-  // The new page takes the focus after following a link. Otherwise it returns to the button.
+  // Following a link moves the focus to the heading of the page, even if it is the current page.
+  // Otherwise it returns to the button.
   const hasNavigated = useRef(false);
 
   return (
@@ -74,7 +77,9 @@ function MenuSheet({ onSignOut, ...sidebar }: Omit<Props, "children">) {
       <SheetContent
         side="left"
         className="data-[side=left]:w-sidebar data-[side=left]:border-r-0"
-        finalFocus={() => !hasNavigated.current}
+        finalFocus={() =>
+          !hasNavigated.current || document.querySelector<HTMLElement>("#content h1")
+        }
       >
         <SheetTitle className="sr-only">{t("app.navigation")}</SheetTitle>
         <Sidebar

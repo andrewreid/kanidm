@@ -1,9 +1,10 @@
 import * as v from "valibot";
-import { request } from "./request";
+import { ApiError, request } from "./request";
 
 /** An RFC 3339 time, as milliseconds since the epoch. */
 const Timestamp = v.pipe(
   v.string(),
+  v.isoTimestamp(),
   v.transform((value) => Date.parse(value)),
   v.number(),
 );
@@ -34,8 +35,16 @@ const Session = v.variant("state", [
 export type Session = v.InferOutput<typeof Session>;
 export type AuthenticatedSession = Extract<Session, { state: "authenticated" }>;
 
-export function getSession(signal: AbortSignal): Promise<Session> {
-  return request("GET", "/v1/session", Session, signal);
+export async function getSession(signal: AbortSignal): Promise<Session> {
+  try {
+    return await request("GET", "/v1/session", Session, signal);
+  } catch (error) {
+    // The browser has a valid credential that is not a session, such as an API token.
+    if (error instanceof ApiError && error.status === 401) {
+      return { state: "anonymous" };
+    }
+    throw error;
+  }
 }
 
 /** End the session. This succeeds if there is none. */

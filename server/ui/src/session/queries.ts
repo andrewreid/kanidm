@@ -2,6 +2,7 @@ import {
   MutationCache,
   QueryCache,
   QueryClient,
+  focusManager,
   mutationOptions,
   queryOptions,
 } from "@tanstack/react-query";
@@ -29,8 +30,7 @@ export const sessionQuery = queryOptions({
   queryKey: SESSION_KEY,
   queryFn: async ({ client, signal }) => {
     const session = await getSession(signal);
-    const previous = client.getQueryData<Session>(SESSION_KEY);
-    if (previous && accountOf(previous) !== accountOf(session)) {
+    if (currentAccount(client) !== accountOf(session)) {
       clearAccountData(client);
     }
     return session;
@@ -39,17 +39,36 @@ export const sessionQuery = queryOptions({
   gcTime: Infinity,
   refetchInterval: ({ state }) => (state.data ? nextCheck(state.data, Date.now()) : false),
   refetchIntervalInBackground: true,
-  refetchOnWindowFocus: "always",
+  // `checkSessionOnReturn` does this instead.
+  refetchOnWindowFocus: false,
 });
+
+/**
+ * Check the session whenever the user returns to the page, as it could have changed in another
+ * tab. This replaces a check that is in progress, which could have the answer from before that.
+ */
+export function checkSessionOnReturn(client: QueryClient): () => void {
+  return focusManager.subscribe((isFocused) => {
+    if (isFocused) {
+      void client.refetchQueries({ queryKey: SESSION_KEY });
+    }
+  });
+}
 
 export function signOutMutation(client: QueryClient) {
   return mutationOptions({
     mutationFn: logout,
-    onSuccess: async () => {
+    onMutate: () => currentAccount(client),
+    onSuccess: async (_data, _variables, account) => {
       // A check that began before signing out would restore the old session.
       await client.cancelQueries({ queryKey: SESSION_KEY });
-      clearAccountData(client);
-      client.setQueryData<Session>(SESSION_KEY, { state: "anonymous" });
+      // Another account can have signed in since, in another tab.
+      if (currentAccount(client) === account) {
+        clearAccountData(client);
+        client.setQueryData<Session>(SESSION_KEY, { state: "anonymous" });
+      }
+      // A TLS client certificate still authenticates the user.
+      void client.invalidateQueries({ queryKey: SESSION_KEY });
     },
     // The server can clear the cookies and still fail to end the session.
     onError: () => client.invalidateQueries({ queryKey: SESSION_KEY }),
@@ -58,6 +77,11 @@ export function signOutMutation(client: QueryClient) {
 
 function accountOf(session: Session): string | null {
   return session.state === "authenticated" ? session.uuid : null;
+}
+
+function currentAccount(client: QueryClient): string | null {
+  const session = client.getQueryData<Session>(SESSION_KEY);
+  return session ? accountOf(session) : null;
 }
 
 /** Remove everything that was read or submitted by the previous account. */

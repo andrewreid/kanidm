@@ -1,5 +1,6 @@
 import { AxeBuilder } from "@axe-core/playwright";
 import type { Page } from "@playwright/test";
+import { CONTENT_SECURITY_POLICY } from "../../dev/settings.ts";
 import { ALICE, SITE, expect, json, test, unreachable } from "./api.ts";
 
 const NARROW = { width: 320, height: 640 };
@@ -8,13 +9,14 @@ const heading = (page: Page) => page.getByRole("heading", { level: 1 });
 const navigation = (page: Page) => page.getByRole("navigation", { name: "Main menu" });
 
 test("the policy is enforced", async ({ page, problems }) => {
-  await page.goto("/ui/");
+  const response = await page.goto("/ui/");
+  expect(await response?.headerValue("Content-Security-Policy")).toBe(CONTENT_SECURITY_POLICY);
   await page.evaluate(() => {
     const style = document.createElement("style");
     style.textContent = "body { color: red }";
     document.body.append(style);
   });
-  await expect.poll(() => problems).toContainEqual(expect.stringContaining("style-src"));
+  await expect.poll(() => problems).toEqual([expect.stringContaining("style-src")]);
   problems.length = 0;
 });
 
@@ -139,6 +141,12 @@ test("navigation on a narrow screen", async ({ page, api }) => {
   await expect(heading(page)).toHaveText("Credentials");
   await expect(heading(page)).toBeFocused();
 
+  // This is already the current page.
+  await button.press("Enter");
+  await page.getByRole("dialog").getByRole("link", { name: "Credentials" }).press("Enter");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(heading(page)).toBeFocused();
+
   // The menu closes, so that the error can be seen.
   api.logout = unreachable;
   await button.press("Enter");
@@ -163,12 +171,19 @@ test("logo", async ({ page, api }) => {
   await expect.poll(width).toBeGreaterThan(0);
 });
 
-test("fonts come from the client", async ({ page }) => {
+test("fonts come from the client", async ({ page, api }) => {
+  // The time that is left uses the monospaced font.
+  const expires_at = new Date(Date.now() + 600_000).toISOString();
+  api.session = json({ ...ALICE, privilege: { state: "active", expires_at } });
   await page.goto("/ui/");
-  await expect(heading(page)).toBeVisible();
-  await expect
-    .poll(() => page.evaluate(() => [...document.fonts].some(({ status }) => status === "loaded")))
-    .toBe(true);
+  await expect(page.getByRole("timer")).toBeVisible();
+  const loaded = () =>
+    page.evaluate(() =>
+      [...document.fonts].filter((font) => font.status === "loaded").map((font) => font.family),
+    );
+  for (const family of ["IBM Plex Sans Variable", "IBM Plex Mono"]) {
+    await expect.poll(loaded).toContainEqual(expect.stringContaining(family));
+  }
 });
 
 for (const colorScheme of ["light", "dark"] as const) {

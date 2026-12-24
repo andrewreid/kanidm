@@ -1,8 +1,20 @@
-import { MutationObserver, type QueryClient } from "@tanstack/react-query";
+import {
+  MutationObserver,
+  QueryObserver,
+  focusManager,
+  type QueryClient,
+} from "@tanstack/react-query";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { ApiError } from "@/api/request";
+import { ApiError, InvalidResponseError } from "@/api/request";
 import type { AuthenticatedSession, Session } from "@/api/session";
-import { createQueryClient, nextCheck, sessionQuery, signOutMutation, siteQuery } from "./queries";
+import {
+  checkSessionOnReturn,
+  createQueryClient,
+  nextCheck,
+  sessionQuery,
+  signOutMutation,
+  siteQuery,
+} from "./queries";
 
 const ALICE = {
   state: "authenticated",
@@ -101,12 +113,55 @@ describe("signing out", () => {
     expect(client.getQueryData(sessionQuery.queryKey)).toEqual({ state: "anonymous" });
   });
 
+  it("does not end the session of another account that signed in since", async () => {
+    const answer = Promise.withResolvers<Response>();
+    handlers["POST /v1/logout"] = () => answer.promise;
+    const signedOut = signOut();
+    handlers["GET /v1/session"] = () => json(ADMIN);
+    await checkSession();
+    answer.resolve(json(null));
+    await signedOut;
+    expect(client.getQueryData(sessionQuery.queryKey)).toMatchObject({ display_name: "Admin" });
+    expect(client.getQueryState(sessionQuery.queryKey)?.isInvalidated).toBe(true);
+  });
+
   it("does not claim success if the server fails", async () => {
     handlers["POST /v1/logout"] = () => json("invalidstate", 500);
     await expect(signOut()).rejects.toBeInstanceOf(ApiError);
     expect(client.getQueryData(sessionQuery.queryKey)).toMatchObject({ display_name: "Alice" });
     expect(client.getQueryState(sessionQuery.queryKey)?.isInvalidated).toBe(true);
   });
+});
+
+it("returning to the page replaces a check that is in progress", async () => {
+  const unsubscribe = [
+    new QueryObserver(client, sessionQuery).subscribe(() => {}),
+    checkSessionOnReturn(client),
+  ];
+  const answer = Promise.withResolvers<Response>();
+  handlers["GET /v1/session"] = () => answer.promise;
+  const check = checkSession().catch(() => null);
+
+  handlers["GET /v1/session"] = () => json(ADMIN);
+  focusManager.setFocused(true);
+  answer.resolve(json(ALICE));
+  await check;
+  await vi.waitFor(() =>
+    expect(client.getQueryData(sessionQuery.queryKey)).toMatchObject({ display_name: "Admin" }),
+  );
+  focusManager.setFocused(undefined);
+  unsubscribe.forEach((stop) => stop());
+});
+
+it("a credential that is not a session is the same as no session", async () => {
+  handlers["GET /v1/session"] = () => json("notauthenticated", 401);
+  expect(await checkSession()).toEqual({ state: "anonymous" });
+  expect(client.getQueryData(["people"])).toBeUndefined();
+});
+
+it.each(["2030", "2030-01-01T10:00:00"])("the time %s is not valid", async (expires_at) => {
+  handlers["GET /v1/session"] = () => json({ ...ALICE, expires_at });
+  await expect(checkSession()).rejects.toBeInstanceOf(InvalidResponseError);
 });
 
 it.each([

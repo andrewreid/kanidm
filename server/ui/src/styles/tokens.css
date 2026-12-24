@@ -27,7 +27,7 @@
   --success-soft: #e2f3ea;
   --border: #d9deea;
   --input: #8a94b2;
-  /* At least 3:1 on every background here, in both themes. */
+  /* At least 3:1 on every background outside of the sidebar, in both themes. */
   --ring: #5f7ee8;
   --overlay: #0c1020a6;
 
@@ -44,6 +44,7 @@
   --sidebar-item-current: #ffffff;
   --sidebar-item-current-foreground: #2a3455;
   --sidebar-muted: #b9c3e0;
+  --sidebar-ring: #a9bdff;
 
   /* The background of pages without a session, the same in both themes. */
   --hero: #2a3455;
