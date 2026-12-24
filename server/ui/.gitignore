@@ -1,0 +1,6 @@
+/dist/
+/test-results/
+/playwright-report/
+*.tsbuildinfo
+# The state of the disposable development server
+/.kanidmd/

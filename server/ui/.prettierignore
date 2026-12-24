@@ -1,0 +1,7 @@
+dist/
+test-results/
+playwright-report/
+.kanidmd/
+pnpm-lock.yaml
+# Checked by "make doc/format"
+*.md
