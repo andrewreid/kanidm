@@ -12,6 +12,8 @@ permissions:
 
 env:
   CARGO_INCREMENTAL: 0
+  # Backtraces keep file and line numbers, and the workspace compiles faster.
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
   CARGO_TERM_COLOR: always
 
 concurrency:
