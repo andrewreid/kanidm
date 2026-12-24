@@ -3052,8 +3052,6 @@ fn auth_session_state_management(
             jar
         };
 
-        trace!(?jar);
-
         let mut res = (jar, Json::from(response)).into_response();
 
         match auth_session_id_tok {

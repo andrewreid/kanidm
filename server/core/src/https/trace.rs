@@ -31,7 +31,8 @@ impl<B> tower_http::trace::MakeSpan<B> for SpanCreator {
             Level::INFO,
             "request",
             method = %request.method(),
-            uri = %request.uri(),
+            // The path only, as a query can contain values that don't belong in a log.
+            uri = %request.uri().path(),
             version = ?request.version(),
             kopid = tracing::field::Empty, // filled in later
             connection_address = tracing::field::Empty, // filled in later
