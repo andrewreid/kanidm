@@ -4227,6 +4227,7 @@ name = "kanidmd_lib_bindings"
 version = "1.13.0-dev"
 dependencies = [
  "kanidm_proto",
+ "time",
  "uuid",
 ]
 

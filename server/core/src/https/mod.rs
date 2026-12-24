@@ -62,6 +62,7 @@ mod v1;
 mod v1_domain;
 mod v1_oauth2;
 mod v1_scim;
+mod v1_session;
 mod views;
 
 struct ServerContext {
@@ -323,6 +324,7 @@ pub async fn create_https_server(
         .merge(v1_scim::route_setup())
         .merge(v1::route_setup(state.clone()))
         .route("/robots.txt", get(generic::robots_txt))
+        .merge(v1_session::route_setup())
         .route(
             views::constants::Urls::WellKnownChangePassword.as_ref(),
             get(generic::redirect_to_update_credentials),

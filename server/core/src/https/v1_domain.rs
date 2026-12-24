@@ -9,6 +9,23 @@ use axum::{
 use kanidm_proto::internal::{ImageType, ImageValue};
 use kanidmd_lib::prelude::*;
 
+#[utoipa::path(
+    get,
+    path = "/v1/site/image",
+    responses(
+        (status = 200, description = "Ok", content(
+            (Vec<u8> = "image/png"),
+            (Vec<u8> = "image/jpeg"),
+            (Vec<u8> = "image/gif"),
+            (Vec<u8> = "image/svg+xml"),
+            (Vec<u8> = "image/webp"),
+        )),
+        (status = 404, description = "No image is set"),
+    ),
+    tag = "site",
+    operation_id = "site_image_get"
+)]
+/// The image of this site, as shown on the login page.
 pub(crate) async fn image_get(DomainInfo(domain_info): DomainInfo) -> Response {
     match domain_info.image() {
         Some(image) => (

@@ -1,3 +1,33 @@
+/// The session endpoints are called by browsers, with a cookie or without any credentials.
+#[test]
+fn session_endpoints() {
+    use utoipa::OpenApi;
+
+    let doc = serde_json::to_value(super::ApiDoc::openapi()).unwrap();
+    assert_eq!(
+        doc["components"]["securitySchemes"]["bearer_cookie"],
+        serde_json::json!({ "type": "apiKey", "in": "cookie", "name": "bearer" })
+    );
+
+    for (path, method) in [
+        ("/v1/session", "get"),
+        ("/v1/logout", "get"),
+        ("/v1/logout", "post"),
+    ] {
+        let operation = &doc["paths"][path][method];
+        assert_eq!(
+            operation["security"],
+            serde_json::json!([{}, { "token_jwt": [] }, { "bearer_cookie": [] }])
+        );
+        assert!(operation["responses"]["200"]["content"]["application/json"].is_object());
+    }
+
+    assert!(doc["paths"]["/v1/site"]["get"].get("security").is_none());
+    let image = &doc["paths"]["/v1/site/image"]["get"]["responses"]["200"]["content"];
+    assert!(image["image/png"].is_object());
+    assert!(image.get("application/octet-stream").is_none());
+}
+
 #[test]
 /// This parses the source code trying to make sure we have API docs for every endpoint we publish.
 ///
