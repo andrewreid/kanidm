@@ -4,31 +4,61 @@ name: Windows Build and Test
 # Trigger the workflow on push to master or pull request
 "on":
   pull_request:
+  # Seeds the cache that PRs restore.
+  push:
+    branches:
+      - master
+    paths-ignore:
+      - '**.md'
+      - 'book/**'
   workflow_dispatch:  # so you can run it manually
-env:
-  SCCACHE_GHA_ENABLED: "true"
-  RUSTC_WRAPPER: "sccache"
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
+  changes:
+    name: Detect docs-only changes
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    outputs:
+      docs_only: ${{ steps.diff.outputs.docs_only }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          # The PR merge commit and its parents.
+          fetch-depth: 2
+      - name: Compare the PR with its base
+        id: diff
+        # Only list paths here that no Rust code embeds or reads. Any git error
+        # leaves docs_only=false, so the full job runs.
+        run: |
+          docs_only=false
+          if git rev-parse --verify --quiet 'HEAD^2' &&
+            git diff --no-renames --quiet 'HEAD^1' HEAD -- . ':(exclude)*.md' ':(exclude)book/'; then
+            docs_only=true
+          fi
+          echo "docs_only=${docs_only}" | tee -a "${GITHUB_OUTPUT}"
+
   windows_build_kanidm:
+    needs: changes
+    # Run unless the PR is known to be docs-only, including when detection fails
+    # or is skipped (push and manual runs).
+    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - name: Install OpenSSL
-        run: |
-          vcpkg integrate install
-          vcpkg install openssl:x64-windows-static-md
       - name: Install Rust
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           toolchain: stable
 
-      - name: Setup sccache
-        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          # PRs restore the caches that master saves.
+          save-if: ${{ github.ref == 'refs/heads/master' }}
       - run: cargo build --locked -p kanidm_client -p kanidm_tools --bin kanidm
       # yamllint disable-line rule:line-length
-      - run: cargo test -p kanidm_client -p kanidm_tools
+      - run: cargo test --locked -p kanidm_client -p kanidm_tools
