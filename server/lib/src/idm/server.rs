@@ -4317,6 +4317,54 @@ mod tests {
         assert_eq!(session.expiry, None);
     }
 
+    /// Logging out must end a session even if it happens before the session is recorded.
+    #[idm_test]
+    async fn test_idm_logout_before_session_recorded(
+        idms: &IdmServer,
+        idms_delayed: &mut IdmServerDelayed,
+    ) {
+        let ct = Duration::from_secs(TEST_CURRENT_TIME);
+        init_testperson_w_password(idms, TEST_PASSWORD)
+            .await
+            .expect("Failed to setup test person");
+        let token = check_testperson_password(idms, TEST_PASSWORD, ct).await;
+
+        // Hold the record of the session.
+        let da = idms_delayed.try_recv().expect("invalid");
+        assert!(matches!(da, DelayedAction::AuthSessionRecord(_)));
+
+        let mut idms_prox_write = idms.proxy_write(ct).await.unwrap();
+        let mut client_auth_info = ClientAuthInfo::from(token.clone());
+        idms_prox_write
+            .pre_validate_client_auth_info(&mut client_auth_info, ct)
+            .expect("Failed to validate token");
+        let ident = idms_prox_write
+            .validate_client_auth_info_to_ident(client_auth_info.clone(), ct)
+            .expect("Session must be valid");
+        let dte = DestroySessionTokenEvent {
+            target: ident.get_uuid(),
+            token_id: ident.get_session_id(),
+            ident,
+        };
+        idms_prox_write
+            .account_logout(&dte, &client_auth_info, ct)
+            .expect("Failed to log out");
+        idms_prox_write.commit().expect("Failed to commit");
+
+        let is_expired = async || {
+            let mut idms_prox_read = idms.proxy_read().await.unwrap();
+            matches!(
+                idms_prox_read.validate_client_auth_info_to_ident(token.clone().into(), ct),
+                Err(OperationError::SessionExpired)
+            )
+        };
+        assert!(is_expired().await);
+
+        // The record arrives, and must not restore the session.
+        assert_eq!(idms.delayed_action(ct, da).await, Ok(true));
+        assert!(is_expired().await);
+    }
+
     #[idm_test]
     async fn test_idm_uat_limits_account_policy(
         idms: &IdmServer,

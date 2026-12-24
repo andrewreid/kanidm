@@ -552,7 +552,7 @@ impl QueryServerWriteV1 {
 
         // We specifically need a uat here to assess the auth type!
         let validate_result =
-            idms_prox_write.validate_client_auth_info_to_ident(client_auth_info, ct);
+            idms_prox_write.validate_client_auth_info_to_ident(client_auth_info.clone(), ct);
 
         let ident = match validate_result {
             Ok(ident) => ident,
@@ -581,7 +581,7 @@ impl QueryServerWriteV1 {
         };
 
         idms_prox_write
-            .account_destroy_session_token(&dte)
+            .account_logout(&dte, &client_auth_info, ct)
             .and_then(|r| idms_prox_write.commit().map(|_| r))
     }
 
