@@ -1,7 +1,8 @@
 import { Link } from "@tanstack/react-router";
-import { HouseIcon, KeyRoundIcon } from "lucide-react";
+import { HouseIcon, KeyIcon } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import type { AuthenticatedSession } from "@/api/session";
+import { navItem } from "./navItem";
 
 interface Props {
   session: AuthenticatedSession;
@@ -19,14 +20,14 @@ export function Navigation({ session, onNavigate }: Props) {
     {
       to: "/credentials",
       label: t("credentials.title"),
-      icon: KeyRoundIcon,
+      icon: KeyIcon,
       visible: session.ui_hints.includes("credentialupdate"),
     },
   ] as const;
 
   return (
     <nav aria-label={t("app.navigation")}>
-      <ul className="flex flex-col gap-1">
+      <ul className="flex flex-col gap-0.5">
         {items
           .filter(({ visible }) => visible)
           .map(({ to, label, icon: Icon }) => (
@@ -35,9 +36,9 @@ export function Navigation({ session, onNavigate }: Props) {
                 to={to}
                 activeOptions={{ exact: to === "/" }}
                 {...(onNavigate && { onClick: onNavigate })}
-                className="flex items-center gap-2 rounded-md px-3 py-2 text-sm outline-none hover:bg-accent hover:text-accent-foreground focus-visible:ring-3 focus-visible:ring-ring/50 aria-[current=page]:bg-accent aria-[current=page]:font-medium aria-[current=page]:text-accent-foreground"
+                className={navItem}
               >
-                <Icon className="size-4" aria-hidden />
+                <Icon className="size-4.5" strokeWidth={1.8} aria-hidden />
                 {label}
               </Link>
             </li>

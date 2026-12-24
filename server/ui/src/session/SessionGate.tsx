@@ -4,7 +4,7 @@ import { useTranslation } from "react-i18next";
 import { ServerUnreachableError } from "@/api/request";
 import type { AuthenticatedSession } from "@/api/session";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
-import { Skeleton } from "@/components/ui/skeleton";
+import { Card } from "@/components/Card";
 import { AppLayout } from "@/layout/AppLayout";
 import { PublicLayout } from "@/layout/PublicLayout";
 import { ErrorPage } from "@/pages/ErrorPage";
@@ -40,10 +40,12 @@ export function SessionGate({ children }: { children: ReactNode }) {
   }, [account, reset]);
 
   if (!session) {
-    return (
+    return error ? (
       <PublicLayout>
-        {error ? <ErrorPage error={error} onRetry={() => void refetch()} /> : <Loading />}
+        <ErrorPage error={error} onRetry={() => void refetch()} />
       </PublicLayout>
+    ) : (
+      <Loading />
     );
   }
 
@@ -67,7 +69,7 @@ export function SessionGate({ children }: { children: ReactNode }) {
         isSigningOut={signOut.isPending}
         onSignOut={() => signOut.mutate()}
       >
-        {error && <ConnectionError />}
+        {error && <CheckError error={error} />}
         {signOut.error && <SignOutError error={signOut.error} />}
         {children}
       </AppLayout>
@@ -75,23 +77,29 @@ export function SessionGate({ children }: { children: ReactNode }) {
   );
 }
 
+/** This stays hidden at first, to avoid a flash of another page when the server answers quickly. */
 function Loading() {
   const { t } = useTranslation();
   return (
-    <div className="flex flex-col gap-4">
-      <output className="sr-only">{t("app.loading")}</output>
-      <Skeleton className="h-8 w-48" />
-      <Skeleton className="h-4 w-full max-w-md" />
+    <div className="animate-in fill-mode-backwards delay-300 duration-200 fade-in">
+      <PublicLayout>
+        <Card className="w-full p-7 text-center text-muted-foreground">
+          <output>{t("app.loading")}</output>
+        </Card>
+      </PublicLayout>
     </div>
   );
 }
 
 /** The session could not be checked, but the server has not said that it ended. */
-function ConnectionError() {
+function CheckError({ error }: { error: Error }) {
   const { t } = useTranslation();
   return (
     <Alert>
-      <AlertTitle>{t("unreachable.stale")}</AlertTitle>
+      <AlertTitle>
+        {error instanceof ServerUnreachableError ? t("unreachable.title") : t("errors.title")}
+      </AlertTitle>
+      <AlertDescription>{t("errors.stale")}</AlertDescription>
     </Alert>
   );
 }
@@ -99,7 +107,7 @@ function ConnectionError() {
 function SignOutError({ error }: { error: Error }) {
   const { t } = useTranslation();
   return (
-    <Alert variant="destructive">
+    <Alert>
       <AlertTitle>{t("signOut.failedTitle")}</AlertTitle>
       <AlertDescription>
         {error instanceof ServerUnreachableError

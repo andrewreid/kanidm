@@ -15,6 +15,16 @@ export const ALICE = {
   privilege: { state: "reauth_required" },
 };
 
+export const SITE = {
+  display_name: "Example",
+  has_image: false,
+  signup_enabled: false,
+  recovery_enabled: false,
+};
+
+const IMAGE =
+  '<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><circle cx="32" cy="32" r="30" fill="#0a7" /></svg>';
+
 type Handler = (route: Route) => Promise<void>;
 
 export function json(body: unknown, status = 200): Handler {
@@ -27,12 +37,7 @@ export const unreachable: Handler = (route) => route.abort("connectionrefused");
 /** The parts of the HTTP API that the client uses. Assign to a member to change its behaviour. */
 export class MockApi {
   session = json(ALICE);
-  site = json({
-    display_name: "Example",
-    has_image: false,
-    signup_enabled: false,
-    recovery_enabled: false,
-  });
+  site = json(SITE);
   logout: Handler = async (route) => {
     this.session = json({ state: "anonymous" });
     await json(null)(route);
@@ -45,6 +50,8 @@ export class MockApi {
           return this.session(route);
         case "GET /v1/site":
           return this.site(route);
+        case "GET /v1/site/image":
+          return route.fulfill({ contentType: "image/svg+xml", body: IMAGE });
         case "POST /v1/logout":
           return this.logout(route);
         default:

@@ -1,15 +1,15 @@
 import { Link } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
-import { Page } from "@/layout/Page";
+import { buttonVariants } from "@/components/ui/button";
+import { Message } from "@/layout/Message";
 
 export function NotFoundPage() {
   const { t } = useTranslation();
   return (
-    <Page title={t("notFound.title")}>
-      <p>{t("notFound.description")}</p>
-      <Link to="/" className="self-start underline underline-offset-4">
+    <Message title={t("notFound.title")} description={<p>{t("notFound.description")}</p>}>
+      <Link to="/" className={buttonVariants()}>
         {t("notFound.home")}
       </Link>
-    </Page>
+    </Message>
   );
 }

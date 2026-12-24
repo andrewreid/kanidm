@@ -1,6 +1,6 @@
 import { AxeBuilder } from "@axe-core/playwright";
 import type { Page } from "@playwright/test";
-import { ALICE, expect, json, test, unreachable } from "./api.ts";
+import { ALICE, SITE, expect, json, test, unreachable } from "./api.ts";
 
 const NARROW = { width: 320, height: 640 };
 
@@ -65,8 +65,9 @@ test("theme", async ({ page }) => {
   const background = () =>
     page.evaluate(() => getComputedStyle(document.body).backgroundColor.replaceAll(" ", ""));
   const choose = async (name: string) => {
-    await page.getByRole("button", { name: "Theme" }).click();
-    await page.getByRole("menuitemradio", { name }).click();
+    const button = page.getByRole("group", { name: "Theme" }).getByRole("button", { name });
+    await button.click();
+    await expect(button).toHaveAttribute("aria-pressed", "true");
   };
 
   await page.emulateMedia({ colorScheme: "light" });
@@ -105,25 +106,23 @@ test("keyboard", async ({ page }) => {
   await page.keyboard.press("Enter");
   await expect(page.getByRole("main")).toBeFocused();
 
-  const account = page.getByRole("button", { name: "Account: Alice" });
-  await account.focus();
+  const signOut = page.getByRole("button", { name: "Sign out" });
+  await signOut.focus();
+  await page.keyboard.press("Shift+Tab");
+  const system = page.getByRole("button", { name: "System" });
+  await expect(system).toBeFocused();
+  await expect(system).toHaveCSS("outline-style", "solid");
+  await page.keyboard.press("Tab");
   await page.keyboard.press("Enter");
-  await expect(page.getByRole("menuitem", { name: "Sign out" })).toBeFocused();
-  await page.keyboard.press("Escape");
-  await expect(account).toBeFocused();
-
-  await page.keyboard.press("Enter");
-  await expect(page.getByRole("menuitem", { name: "Sign out" })).toBeFocused();
-  await page.keyboard.press("Enter");
-  await expect(heading(page)).toHaveText("You are signed out");
+  await expect(heading(page)).toHaveText("You're signed out");
 });
 
-test("navigation on a narrow screen", async ({ page }) => {
+test("navigation on a narrow screen", async ({ page, api }) => {
   await page.setViewportSize(NARROW);
   await page.goto("/ui/");
   await expect(navigation(page)).toBeHidden();
 
-  const button = page.getByRole("button", { name: "Open navigation" });
+  const button = page.getByRole("button", { name: "Open menu" });
   await button.press("Enter");
   await expect(page.getByRole("dialog", { name: "Main menu" })).toBeVisible();
   await page.keyboard.press("Escape");
@@ -131,10 +130,45 @@ test("navigation on a narrow screen", async ({ page }) => {
   await expect(button).toBeFocused();
 
   await button.press("Enter");
+  await page.getByRole("button", { name: "Close menu" }).press("Enter");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+
+  await button.press("Enter");
   await page.getByRole("dialog").getByRole("link", { name: "Credentials" }).press("Enter");
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect(heading(page)).toHaveText("Credentials");
   await expect(heading(page)).toBeFocused();
+
+  // The menu closes, so that the error can be seen.
+  api.logout = unreachable;
+  await button.press("Enter");
+  await page.getByRole("dialog").getByRole("button", { name: "Sign out" }).press("Enter");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(page.getByRole("alert")).toBeVisible();
+  await expect(button).toBeFocused();
+});
+
+test("logo", async ({ page, api }) => {
+  const logo = page.getByRole("main").getByRole("img");
+  const width = () => logo.evaluate((image: HTMLImageElement) => image.naturalWidth);
+  api.session = json({ state: "anonymous" });
+  await page.goto("/ui/");
+  await expect(logo).toHaveAccessibleName("Example");
+  await expect(logo).toHaveAttribute("src", /logo.*\.svg$/);
+  await expect.poll(width).toBeGreaterThan(0);
+
+  api.site = json({ ...SITE, has_image: true });
+  await page.reload();
+  await expect(logo).toHaveAttribute("src", "/v1/site/image");
+  await expect.poll(width).toBeGreaterThan(0);
+});
+
+test("fonts come from the client", async ({ page }) => {
+  await page.goto("/ui/");
+  await expect(heading(page)).toBeVisible();
+  await expect
+    .poll(() => page.evaluate(() => [...document.fonts].some(({ status }) => status === "loaded")))
+    .toBe(true);
 });
 
 for (const colorScheme of ["light", "dark"] as const) {
@@ -160,10 +194,41 @@ for (const colorScheme of ["light", "dark"] as const) {
       await check(page);
     });
 
-    test("menus", async ({ page }) => {
+    test("menu", async ({ page }) => {
+      await page.setViewportSize(NARROW);
       await page.goto("/ui/");
-      await page.getByRole("button", { name: "Account: Alice" }).click();
-      await expect(page.getByRole("menu")).toBeVisible();
+      await page.getByRole("button", { name: "Open menu" }).click();
+      await expect(page.getByRole("dialog")).toBeVisible();
+      // Colours are only final once the menu has faded in.
+      await expect(page.getByRole("dialog")).toHaveCSS("opacity", "1");
+      await check(page);
+    });
+
+    test("editing unlocked", async ({ page, api }) => {
+      const expires_at = new Date(Date.now() + 3_600_000).toISOString();
+      api.session = json({ ...ALICE, privilege: { state: "active", expires_at } });
+      await page.goto("/ui/credentials");
+      await expect(page.getByRole("timer")).toBeVisible();
+      await check(page);
+    });
+
+    test("read-only session", async ({ page, api }) => {
+      api.session = json({ ...ALICE, privilege: { state: "read_only" } });
+      await page.goto("/ui/");
+      await expect(page.getByText("Read-only session")).toBeVisible();
+      await check(page);
+    });
+
+    test("page not found", async ({ page }) => {
+      await page.goto("/ui/missing");
+      await expect(heading(page)).toBeVisible();
+      await check(page);
+    });
+
+    test("server error", async ({ page, api }) => {
+      api.session = json("invalidstate", 500);
+      await page.goto("/ui/");
+      await expect(heading(page)).toBeVisible();
       await check(page);
     });
 
@@ -184,10 +249,8 @@ for (const colorScheme of ["light", "dark"] as const) {
     test("failed to sign out", async ({ page, api }) => {
       api.logout = unreachable;
       await page.goto("/ui/");
-      await page.getByRole("button", { name: "Account: Alice" }).click();
-      await page.getByRole("menuitem", { name: "Sign out" }).click();
+      await page.getByRole("button", { name: "Sign out" }).click();
       await expect(page.getByRole("alert")).toBeVisible();
-      await expect(page.getByRole("menu")).toHaveCount(0);
       await check(page);
     });
   });

@@ -76,17 +76,25 @@ Install the browser once with `pnpm exec playwright install chromium`. Stop `pnp
 | ------------------- | ------------------------------------------------------------------------------------ |
 | `src/api`           | Requests, and models that validate every response                                    |
 | `src/session`       | The current session, signing out, and removing the data of an account                |
-| `src/layout`        | The regions of a page, navigation and menus                                          |
+| `src/layout`        | The sidebar, top bar and messages, and the page used without a session               |
 | `src/pages`         | One component for each page                                                          |
 | `src/components/ui` | [shadcn/ui](https://ui.shadcn.com) components, maintained as part of this repository |
 | `src/messages`      | All text of the interface                                                            |
 | `src/styles`        | `tokens.css` has every theme value                                                   |
+| `src/assets`        | The Kanidm logo, which has [its own licence](src/assets/README.md)                   |
 | `dev`               | The disposable `kanidmd`, and the addresses used in development                      |
 | `e2e`               | Browser tests                                                                        |
 
 `src/components/ui` came from the `base-nova` style of the shadcn/ui registry using `shadcn` 4.24.1, under the
-[MIT licence](src/components/ui/LICENSE). The changes are translated text, and a stronger colour for the text of error
-alerts.
+[MIT licence](src/components/ui/LICENSE). The components are restyled to match the design of this client, and have only
+the parts that it uses.
+
+## Fonts and licences
+
+IBM Plex Sans and IBM Plex Mono come from the Fontsource packages and are served with the client, because the content
+security policy does not allow fonts from another origin. They use the SIL Open Font License 1.1, which requires its
+notice to be distributed with the fonts. The build writes the notices of every bundled package to
+`dist/.vite/license.md`. Keep that file with the client wherever it is packaged.
 
 ## Dependencies
 

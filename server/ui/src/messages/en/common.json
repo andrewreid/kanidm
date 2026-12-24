@@ -1,27 +1,33 @@
 {
   "actions": {
-    "close": "Close",
     "retry": "Try again",
     "signOut": "Sign out"
   },
   "app": {
-    "account": "Account: {{name}}",
+    "closeMenu": "Close menu",
     "documentTitle": "{{page}} – {{site}}",
     "home": "Home",
     "loading": "Loading…",
     "name": "Kanidm",
     "navigation": "Main menu",
-    "openNavigation": "Open navigation",
+    "openMenu": "Open menu",
     "skipToContent": "Skip to content"
   },
   "credentials": {
-    "description": "Managing passkeys and other credentials is not available in this client yet.",
+    "placeholder": "Managing passkeys and other credentials is not available in this client yet.",
     "title": "Credentials"
   },
+  "editing": {
+    "readOnly": "Read-only session",
+    "timeLeft": "Time left",
+    "unlocked": "Editing unlocked"
+  },
   "errors": {
-    "invalidResponse": "The server sent a response that this page does not understand.",
-    "operationId": "Operation ID: {{id}}",
-    "server": "The server could not complete the request (status {{status}}).",
+    "invalidResponse": "The server sent a response that this page doesn't understand.",
+    "report": "If it keeps happening, give your administrator this operation ID:",
+    "server": "The server couldn't complete the request.",
+    "stale": "What you see may be out of date. We'll keep trying.",
+    "status": "The server couldn't complete the request (status {{status}}).",
     "title": "Something went wrong",
     "unexpected": "This page stopped working because of an unexpected error."
   },
@@ -36,21 +42,21 @@
     "title": "Welcome, {{name}}"
   },
   "notFound": {
-    "description": "There is no page at this address.",
+    "description": "The address may be wrong, or the page may have been removed.",
     "home": "Go to the home page",
     "title": "Page not found"
   },
   "signedOut": {
-    "expired": "Your session expired or was ended.",
+    "expired": "Sign in again to carry on where you left off.",
     "expiredTitle": "Your session has ended",
     "placeholder": "Signing in is not available in this client yet.",
-    "signedOut": "You need to sign in to use this site.",
-    "title": "You are signed out"
+    "signedOut": "Applications you opened may still have their own sessions.",
+    "title": "You're signed out"
   },
   "signOut": {
-    "failedTitle": "Signing out did not finish",
-    "notConfirmed": "The server could not confirm that your session ended. It may remain active until it expires.",
-    "unreachable": "The server did not answer, so you may still be signed in. Try again."
+    "failedTitle": "Signing out didn't finish",
+    "notConfirmed": "The server couldn't confirm that your session ended. It may stay active until it expires.",
+    "unreachable": "You may still be signed in. Check your connection, then sign out again."
   },
   "theme": {
     "dark": "Dark",
@@ -60,7 +66,6 @@
   },
   "unreachable": {
     "description": "Check your connection, then try again.",
-    "stale": "The server cannot be reached. What you see may be out of date.",
-    "title": "The server cannot be reached"
+    "title": "Can't reach the server"
   }
 }

@@ -1,47 +1,51 @@
-import { MenuIcon } from "lucide-react";
+import { useMatches } from "@tanstack/react-router";
+import { MenuIcon, XIcon } from "lucide-react";
 import { useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import type { AuthenticatedSession } from "@/api/session";
 import { Button } from "@/components/ui/button";
-import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
-import { AccountMenu } from "./AccountMenu";
-import { Layout } from "./Layout";
-import { Navigation } from "./Navigation";
-import { SiteName } from "./SiteName";
-import { ThemeMenu } from "./ThemeMenu";
+import { Sheet, SheetClose, SheetContent, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
+import { EditingStatus } from "./EditingStatus";
+import { Sidebar, type SidebarProps } from "./Sidebar";
 
-interface Props {
-  session: AuthenticatedSession;
-  isSigningOut: boolean;
-  onSignOut: () => void;
+type Props = Pick<SidebarProps, "session" | "isSigningOut" | "onSignOut"> & {
   children: ReactNode;
-}
+};
 
 /** For pages that need a session. */
-export function AppLayout({ children, ...account }: Props) {
+export function AppLayout({ children, ...sidebar }: Props) {
+  const { t } = useTranslation();
+  const title = useMatches({ select: (matches) => matches.at(-1)?.staticData.title });
   return (
-    <Layout
-      brand={
-        <>
-          <NavigationSheet session={account.session} />
-          <SiteName />
-        </>
-      }
-      tools={
-        <>
-          <ThemeMenu />
-          <AccountMenu {...account} />
-        </>
-      }
-      sidebar={<Navigation session={account.session} />}
-    >
-      {children}
-    </Layout>
+    <div className="flex min-h-dvh">
+      <a
+        href="#content"
+        className="sr-only z-50 rounded-md bg-card px-3 py-2 focus:not-sr-only focus:absolute focus:top-3 focus:left-3"
+      >
+        {t("app.skipToContent")}
+      </a>
+      <div className="sticky top-0 h-dvh w-sidebar shrink-0 max-md:hidden">
+        <Sidebar {...sidebar} />
+      </div>
+      <div className="flex min-w-0 flex-1 flex-col">
+        <header className="flex min-h-15 items-center gap-3 border-b bg-card px-5 py-2">
+          <MenuSheet {...sidebar} />
+          <p className="min-w-0 flex-1 truncate">{title?.(t)}</p>
+          <EditingStatus privilege={sidebar.session.privilege} />
+        </header>
+        <main
+          id="content"
+          tabIndex={-1}
+          className="mx-auto flex w-full max-w-page flex-col gap-5 px-4 pt-5 pb-12 outline-none md:px-8 md:pt-7 md:pb-14"
+        >
+          {children}
+        </main>
+      </div>
+    </div>
   );
 }
 
-/** The navigation on narrow screens. */
-function NavigationSheet({ session }: { session: AuthenticatedSession }) {
+/** The sidebar on narrow screens. */
+function MenuSheet({ onSignOut, ...sidebar }: Omit<Props, "children">) {
   const { t } = useTranslation();
   const [isOpen, setIsOpen] = useState(false);
   // The new page takes the focus after following a link. Otherwise it returns to the button.
@@ -61,25 +65,38 @@ function NavigationSheet({ session }: { session: AuthenticatedSession }) {
             variant="ghost"
             size="icon"
             className="md:hidden"
-            aria-label={t("app.openNavigation")}
+            aria-label={t("app.openMenu")}
           />
         }
       >
-        <MenuIcon />
+        <MenuIcon className="size-5" strokeWidth={1.8} />
       </SheetTrigger>
-      <SheetContent side="left" finalFocus={() => !hasNavigated.current}>
-        <SheetHeader>
-          <SheetTitle>{t("app.navigation")}</SheetTitle>
-        </SheetHeader>
-        <div className="px-2">
-          <Navigation
-            session={session}
-            onNavigate={() => {
-              hasNavigated.current = true;
-              setIsOpen(false);
-            }}
-          />
-        </div>
+      <SheetContent
+        side="left"
+        className="data-[side=left]:w-sidebar data-[side=left]:border-r-0"
+        finalFocus={() => !hasNavigated.current}
+      >
+        <SheetTitle className="sr-only">{t("app.navigation")}</SheetTitle>
+        <Sidebar
+          {...sidebar}
+          onNavigate={() => {
+            hasNavigated.current = true;
+            setIsOpen(false);
+          }}
+          onSignOut={() => {
+            // An error is shown in the page.
+            setIsOpen(false);
+            onSignOut();
+          }}
+          closeButton={
+            <SheetClose
+              aria-label={t("app.closeMenu")}
+              className="flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-md text-sidebar-item hover:bg-sidebar-item-hover"
+            >
+              <XIcon className="size-4.5" strokeWidth={1.8} />
+            </SheetClose>
+          }
+        />
       </SheetContent>
     </Sheet>
   );

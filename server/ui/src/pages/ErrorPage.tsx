@@ -1,7 +1,7 @@
 import { useTranslation } from "react-i18next";
 import { ApiError, InvalidResponseError, ServerUnreachableError } from "@/api/request";
 import { Button } from "@/components/ui/button";
-import { Page } from "@/layout/Page";
+import { Message } from "@/layout/Message";
 
 export function ErrorPage({ error, onRetry }: { error: unknown; onRetry: () => void }) {
   const { t } = useTranslation();
@@ -13,24 +13,27 @@ export function ErrorPage({ error, onRetry }: { error: unknown; onRetry: () => v
     title = t("unreachable.title");
     description = t("unreachable.description");
   } else if (error instanceof ApiError) {
-    description = t("errors.server", { status: error.status });
     ({ operationId } = error);
+    // Without an operation ID, the status is all that identifies the error.
+    description = operationId ? t("errors.server") : t("errors.status", { status: error.status });
   } else if (error instanceof InvalidResponseError) {
-    description = t("errors.invalidResponse");
     ({ operationId } = error);
+    description = t("errors.invalidResponse");
   }
 
   return (
-    <Page title={title}>
-      <p>{description}</p>
-      {operationId && (
-        <p className="text-sm break-all text-muted-foreground">
-          {t("errors.operationId", { id: operationId })}
-        </p>
-      )}
-      <Button className="self-start" onClick={onRetry}>
-        {t("actions.retry")}
-      </Button>
-    </Page>
+    <Message
+      title={title}
+      description={
+        <>
+          <p>
+            {description} {operationId && t("errors.report")}
+          </p>
+          {operationId && <p className="font-mono text-sm wrap-anywhere">{operationId}</p>}
+        </>
+      }
+    >
+      <Button onClick={onRetry}>{t("actions.retry")}</Button>
+    </Message>
   );
 }

@@ -8,7 +8,7 @@ const heading = (page: Page) => page.getByRole("heading", { level: 1 });
 /** Log in through the API as a browser would, until there is a login page. */
 async function signIn(page: Page) {
   await page.goto("/ui/");
-  await expect(heading(page)).toHaveText("You are signed out");
+  await expect(heading(page)).toHaveText("You're signed out");
 
   const login: Login = JSON.parse(readFileSync(LOGIN_FILE, "utf8"));
   const result = await page.evaluate(async ({ username, password }: Login) => {
@@ -29,7 +29,7 @@ async function signIn(page: Page) {
 
   await page.reload();
   await expect(heading(page)).toHaveText(/^Welcome, /);
-  await expect(page.getByText("idm_admin@localhost")).toBeVisible();
+  await expect(page.getByRole("definition").first()).toHaveText("idm_admin@localhost");
 }
 
 async function bearerToken(page: Page) {
@@ -57,16 +57,15 @@ test("sign in and out", async ({ page }) => {
   );
   expect(readable).not.toContain(token);
 
-  await page.getByRole("button", { name: /^Account: / }).click();
-  await page.getByRole("menuitem", { name: "Sign out" }).click();
-  await expect(heading(page)).toHaveText("You are signed out");
+  await page.getByRole("button", { name: "Sign out" }).click();
+  await expect(heading(page)).toHaveText("You're signed out");
   await expect(page.getByRole("alert")).toHaveCount(0);
 
   // The session ended on the server, and not only in this browser.
   expect(await bearerToken(page)).toBeUndefined();
   expect(await sessionState(page, token)).toBe("expired");
   await page.reload();
-  await expect(heading(page)).toHaveText("You are signed out");
+  await expect(heading(page)).toHaveText("You're signed out");
 });
 
 test("session that is ended elsewhere", async ({ page, playwright }) => {
