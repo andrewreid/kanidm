@@ -94,7 +94,8 @@ the parts that it uses.
 IBM Plex Sans and IBM Plex Mono come from the Fontsource packages and are served with the client, because the content
 security policy does not allow fonts from another origin. They use the SIL Open Font License 1.1, which requires its
 notice to be distributed with the fonts. The build writes the notices of every bundled package to
-`dist/.vite/license.md`. Keep that file with the client wherever it is packaged.
+`dist/.vite/license.md`. Keep that file with the client wherever it is packaged. It does not cover the logo, the
+components from shadcn/ui, Tailwind CSS or `tw-animate-css`, so their notices must be packaged too.
 
 ## Dependencies
 

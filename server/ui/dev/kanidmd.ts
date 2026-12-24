@@ -8,7 +8,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { request } from "node:https";
-import { connect } from "node:net";
+import { createServer } from "node:net";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import {
@@ -16,6 +16,7 @@ import {
   CERT_FILE,
   CLIENT_ORIGIN,
   KEY_FILE,
+  LOCK_PORT,
   LOGIN_FILE,
   SERVER_ORIGIN,
   SERVER_PORT,
@@ -45,13 +46,27 @@ const env = Object.fromEntries(
   Object.entries(process.env).filter(([name]) => !name.startsWith("KANIDM_")),
 );
 
+let isStopping = false;
+let running: ChildProcess[] = [];
+
 function cargo(args: string[], stdout: "inherit" | "pipe"): ChildProcess {
+  if (isStopping) {
+    throw new Error("Stopped");
+  }
   const manifest = ["--manifest-path", join(REPOSITORY, "Cargo.toml")];
-  return spawn(
+  const child = spawn(
     "cargo",
     ["run", "--quiet", "--locked", ...manifest, "-p", "daemon", "--bin", "kanidmd", "--", ...args],
     { cwd: STATE_DIR, env, stdio: ["ignore", stdout, "inherit"] },
   );
+  running.push(child);
+  child.once("close", () => (running = running.filter((other) => other !== child)));
+  return child;
+}
+
+function stop(): void {
+  isStopping = true;
+  running.forEach((child) => child.kill("SIGTERM"));
 }
 
 /** Run a kanidmd command to completion, and return its output. */
@@ -77,17 +92,11 @@ async function isRunning(ca: string): Promise<boolean> {
   }
 }
 
-/** Is anything listening on the server's port? */
-async function isPortInUse(): Promise<boolean> {
-  const socket = connect(SERVER_PORT, "127.0.0.1");
-  try {
-    await once(socket, "connect");
-    return true;
-  } catch {
-    return false;
-  } finally {
-    socket.destroy();
-  }
+/** Listen on a port, which fails if it is in use. The system releases it if this process ends. */
+async function reservePort(port: number): Promise<() => void> {
+  const listener = createServer((socket) => socket.destroy()).listen(port, "127.0.0.1");
+  await once(listener, "listening");
+  return () => void listener.close();
 }
 
 async function resetPassword(): Promise<Login> {
@@ -113,9 +122,6 @@ async function run(): Promise<void> {
 
   const server = cargo(["server", "-c", CONFIG_FILE], "inherit");
   const stopped = once(server, "close");
-  for (const signal of ["SIGINT", "SIGTERM"] as const) {
-    process.on(signal, () => server.kill("SIGTERM"));
-  }
 
   try {
     while (!(await isRunning(ca))) {
@@ -134,13 +140,22 @@ async function run(): Promise<void> {
   }
 }
 
-// Check this first, because another instance would be using the same directory.
-if (await isPortInUse()) {
-  throw new Error(`Port ${SERVER_PORT} is already in use`);
+// Do this first, because another instance would be using the same directory.
+const unlock = await reservePort(LOCK_PORT);
+for (const signal of ["SIGINT", "SIGTERM"] as const) {
+  process.on(signal, stop);
 }
-await rm(STATE_DIR, { recursive: true, force: true });
 try {
+  // Building can take minutes, so check now that kanidmd will be able to start.
+  (await reservePort(SERVER_PORT))();
+  await rm(STATE_DIR, { recursive: true, force: true });
   await run();
+} catch (error) {
+  // Stopping on request is not an error.
+  if (!isStopping) {
+    throw error;
+  }
 } finally {
   await rm(STATE_DIR, { recursive: true, force: true });
+  unlock();
 }

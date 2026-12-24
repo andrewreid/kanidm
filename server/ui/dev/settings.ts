@@ -8,6 +8,9 @@ export const CLIENT_ORIGIN = `https://localhost:${CLIENT_PORT}`;
 export const SERVER_PORT = 8453;
 export const SERVER_ORIGIN = `https://localhost:${SERVER_PORT}`;
 
+/** The development kanidmd holds this from before it starts, so that only one uses `STATE_DIR`. */
+export const LOCK_PORT = 8454;
+
 /** Used by browser tests that mock the API. */
 export const MOCK_PORT = 5174;
 

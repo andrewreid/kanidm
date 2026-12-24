@@ -64,7 +64,11 @@ export default defineConfig(({ command, mode }) => {
     build: { assetsInlineLimit: 0, license: true },
     // Vite adds inline scripts and styles in development, so only the built client can be served
     // with the content security policy.
-    server,
+    server: {
+      ...server,
+      // Not the whole project, as that includes the password and database of the development kanidmd.
+      fs: { allow: ["src", "node_modules"] },
+    },
     preview: { ...server, headers: { "Content-Security-Policy": CONTENT_SECURITY_POLICY } },
     test: {
       include: ["src/**/*.test.ts"],

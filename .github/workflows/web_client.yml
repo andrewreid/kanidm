@@ -6,7 +6,10 @@ name: Web client
     paths: &paths
       - 'server/ui/**'
       # The API that the client uses.
-      - 'server/core/src/https/**'
+      - 'proto/**'
+      - 'server/core/**'
+      - 'server/daemon/**'
+      - 'server/lib/src/idm/**'
       - 'Cargo.lock'
       - '.github/workflows/web_client.yml'
   # Seeds the cache that PRs restore.
