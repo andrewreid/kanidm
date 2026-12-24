@@ -138,8 +138,8 @@ impl DomainSchemaManifest {
             .sort_unstable_by(|a, b| a.name.cmp(&b.name));
         if !edit
             .person_attributes
-            .windows(2)
-            .all(|pair| pair[0].name < pair[1].name)
+            .iter()
+            .is_sorted_by(|previous, next| previous.name < next.name)
         {
             return Err(Self::invalid("duplicate attribute name"));
         }
@@ -226,8 +226,8 @@ impl DomainSchemaManifest {
         }
         if !document
             .person_attributes
-            .windows(2)
-            .all(|pair| pair[0].name < pair[1].name)
+            .iter()
+            .is_sorted_by(|previous, next| previous.name < next.name)
         {
             return Err(Self::invalid(
                 "fields must have distinct names in canonical order",
