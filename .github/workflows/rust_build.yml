@@ -11,8 +11,6 @@ permissions:
   contents: read
 
 env:
-  SCCACHE_GHA_ENABLED: "true"
-  RUSTC_WRAPPER: "sccache"
   CARGO_INCREMENTAL: 0
   CARGO_TERM_COLOR: always
 
@@ -59,8 +57,11 @@ jobs:
         with:
           toolchain: stable
           components: rustfmt
-      - name: Setup sccache
-        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          # PRs restore the caches that master saves.
+          save-if: ${{ github.ref == 'refs/heads/master' }}
       - name: Install dependencies
         run: |
           sudo apt-get update && \
