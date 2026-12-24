@@ -192,6 +192,11 @@ enum KanidmdOpt {
         #[clap(long, requires = "proceed")]
         restore_schema_from: Option<String>,
     },
+    /// Resume schema publication after verifying the restored directory.
+    ResumeSchemaPublication {
+        /// Hash verified against a current replica, or 'none' for a verified schema-free directory.
+        verified_hash: String,
+    },
     // #[clap(name = "reset_server_id")]
     // ResetServerId,
     #[clap(name = "db-scan")]

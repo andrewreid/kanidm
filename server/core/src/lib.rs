@@ -175,13 +175,90 @@ fn configured_query_server(
     curtime: Duration,
 ) -> Result<QueryServer, OperationError> {
     let local_origin = config
-        .repl_config
+        .schema_manifest_local_origin
         .as_ref()
-        .map_or(&config.origin, |replication| &replication.origin);
+        .or_else(|| config.repl_config.as_ref().map(|repl| &repl.origin))
+        .unwrap_or(&config.origin);
+    if config.schema_manifest_local_origin.is_some()
+        && config.schema_manifest_publisher.as_ref() != Some(local_origin)
+    {
+        return Err(OperationError::InvalidSchemaState(
+            "schema_manifest_local_origin must match schema_manifest_publisher".into(),
+        ));
+    }
     QueryServer::new(be, schema, config.domain.clone(), curtime).map(|server| {
         server
             .with_schema_manifest_publisher(config.schema_manifest_publisher.clone(), local_origin)
     })
+}
+
+#[cfg(test)]
+mod schema_publisher_tests {
+    use super::*;
+    use kanidmd_lib::{constants::uuids::UUID_DOMAIN_INFO, schema::SchemaTransaction};
+
+    #[tokio::test]
+    async fn publisher_keeps_original_identity_when_replication_origin_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = Configuration::new_for_test();
+        config.db_path = Some(dir.path().join("publisher.db"));
+        let standalone_origin = config.origin.clone();
+        config.schema_manifest_publisher = Some(standalone_origin.clone());
+        let schema = Schema::new().unwrap();
+        let backend = setup_backend(&config, &schema).unwrap();
+        let server = setup_qs(backend, schema, &config).await.unwrap();
+        let edit: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../examples/person-schema-manifest.json"
+        ))
+        .unwrap();
+        let change = ModifyList::new_purge_and_set(
+            Attribute::DomainSchemaManifest,
+            Value::new_utf8(edit.to_string()),
+        );
+        let mut txn = server.write(duration_from_epoch_now()).await.unwrap();
+        txn.internal_modify_uuid(UUID_DOMAIN_INFO, &change).unwrap();
+        txn.commit().unwrap();
+        drop(server);
+
+        let replication_origin = "repl://replica.example.com:8444".parse().unwrap();
+        config.repl_config = Some(repl::config::ReplicationConfiguration {
+            origin: replication_origin,
+            ..Default::default()
+        });
+        let schema = Schema::new().unwrap();
+        let backend = setup_backend(&config, &schema).unwrap();
+        let replica = setup_qs(backend, schema, &config).await.unwrap();
+        let mut txn = replica.write(duration_from_epoch_now()).await.unwrap();
+        assert!(matches!(
+            txn.internal_modify_uuid(UUID_DOMAIN_INFO, &change),
+            Err(OperationError::AccessDenied)
+        ));
+        drop(txn);
+        drop(replica);
+
+        config.schema_manifest_local_origin = Some(standalone_origin);
+        let schema = Schema::new().unwrap();
+        let backend = setup_backend(&config, &schema).unwrap();
+        let publisher = setup_qs(backend, schema, &config).await.unwrap();
+        let mut txn = publisher.write(duration_from_epoch_now()).await.unwrap();
+        assert!(txn
+            .get_schema()
+            .get_attributes()
+            .contains_key(&Attribute::from("ext_eyecolour")));
+        txn.internal_modify_uuid(UUID_DOMAIN_INFO, &change).unwrap();
+        txn.commit().unwrap();
+        drop(publisher);
+
+        config.schema_manifest_local_origin = None;
+        config.schema_manifest_publisher =
+            Some(config.repl_config.as_ref().unwrap().origin.clone());
+        let schema = Schema::new().unwrap();
+        let backend = setup_backend(&config, &schema).unwrap();
+        assert!(matches!(
+            setup_qs(backend, schema, &config).await,
+            Err(OperationError::SchemaViolation(_))
+        ));
+    }
 }
 
 macro_rules! dbscan_setup_be {

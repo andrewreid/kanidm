@@ -34,6 +34,7 @@ pub enum AdminTaskRequest {
     RenewReplicationCertificate,
     RefreshReplicationConsumer,
     RestoreReplicationConsumerSchema { supplier: url::Url },
+    ResumeSchemaPublication { verified_hash: String },
     DomainShow,
     DomainUpgradeCheck,
     DomainRaise,
@@ -478,6 +479,15 @@ async fn handle_client(
                     }
                 },
 
+                AdminTaskRequest::ResumeSchemaPublication { verified_hash } => {
+                    match server_rw.handle_resume_schema_publication(&verified_hash, eventid).await {
+                        Ok(()) => AdminTaskResponse::Success,
+                        Err(err) => {
+                            error!(?err, "Failed to resume schema publication");
+                            AdminTaskResponse::Error
+                        }
+                    }
+                }
                 AdminTaskRequest::DomainShow => match server_ro.handle_domain_show(eventid).await {
                     Ok(domain_info) => AdminTaskResponse::DomainShow { domain_info },
                     Err(e) => {

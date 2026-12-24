@@ -8,11 +8,12 @@ use crate::{
         ruv::{RangeDiffStatus, ReplicationUpdateVector, ReplicationUpdateVectorTransaction},
     },
     schema::{Schema, SchemaTransaction},
-    value::{AuthType, Session, SessionState},
+    value::{AuthType, IndexType, Session, SessionState},
 };
 use crypto_glue::{traits::DecodePem, x509::Certificate};
 use kanidm_lib_crypto::CryptoPolicy;
 use kanidm_proto::backup::BackupCompression;
+use kanidm_proto::scim_v1::client::ScimEntryPutGeneric;
 use std::collections::BTreeMap;
 use time::OffsetDateTime;
 
@@ -168,9 +169,44 @@ fn create_manifest_test_person(txn: &mut QueryServerWriteTransaction<'_>) -> Uui
     person
 }
 
+#[qs_pair_test(domain_level = DOMAIN_LEVEL_1_13)]
+async fn test_repl_domain_schema_manifest_scim_batch_publication_authority(
+    server_a: &QueryServer,
+    server_b: &QueryServer,
+) {
+    for (server, allow) in [(server_a, true), (server_b, false)] {
+        let server = schema_manifest_server(server, allow);
+        let mut txn = server.write(duration_from_epoch_now()).await.unwrap();
+        let admin = txn.internal_search_uuid(UUID_ADMIN).unwrap();
+        let ident = Identity::from_impersonate_entry_readwrite(admin);
+        let put = ScimEntryPutGeneric {
+            id: UUID_DOMAIN_INFO,
+            attrs: [(
+                Attribute::DomainSchemaManifest,
+                Some(PERSON_SCHEMA_MANIFEST.into()),
+            )]
+            .into(),
+            query: Default::default(),
+        };
+        let event = crate::server::scim::ScimEntryPutEvent::try_from(ident, put, &mut txn).unwrap();
+        if allow {
+            txn.scim_put(event).unwrap();
+            assert_eq!(txn.domain_schema_manifest().unwrap().unwrap().revision(), 1);
+            txn.commit().unwrap();
+        } else {
+            assert!(matches!(
+                txn.scim_put(event),
+                Err(OperationError::AccessDenied)
+            ));
+            assert!(txn.domain_schema_manifest().unwrap().is_none());
+        }
+    }
+}
+
 async fn restore_manifest_test_backup(
     source: &mut QueryServerReadTransaction<'_>,
     domain_level: DomainVersion,
+    publisher: bool,
 ) -> QueryServer {
     let mut backup = Vec::new();
     source
@@ -192,7 +228,7 @@ async fn restore_manifest_test_backup(
         Duration::ZERO,
     )
     .unwrap();
-    let restored = schema_manifest_server(&restored, false);
+    let restored = schema_manifest_server(&restored, publisher);
     restored
         .initialise_helper(duration_from_epoch_now(), domain_level)
         .await
@@ -284,6 +320,17 @@ async fn test_repl_domain_schema_manifest_before_person_updates(
         replica.consumer_apply_changes(changes).unwrap(),
         ConsumerState::Ok
     ));
+    // The backend has indexed the new value in the apply transaction itself.
+    // A post-commit reindex must not be needed to produce this IDL.
+    let eye_colour = Attribute::from("ext_eyecolour");
+    let entry_id = replica.internal_search_uuid(person).unwrap().get_id();
+    assert_eq!(
+        replica
+            .get_be_txn()
+            .load_test_idl(&eye_colour, IndexType::Equality, "green")
+            .unwrap(),
+        Some([entry_id].into_iter().collect())
+    );
     replica.commit().unwrap();
 
     let mut replica = server_b.read().await.unwrap();
@@ -316,6 +363,38 @@ async fn test_repl_domain_schema_manifest_before_person_updates(
     let refresh = source.supplier_provide_refresh().unwrap();
     assert!(matches!(refresh, ReplRefreshContext::WithSchema { .. }));
     let wire = serde_json::to_vec(&refresh).unwrap();
+    let initial_cursor = replica.consumer_get_state().unwrap();
+    let initial_server_uuid = replica.get_server_uuid();
+    let mut incomplete: ReplRefreshContext = serde_json::from_slice(&wire).unwrap();
+    let ReplRefreshContext::WithSchema { data, .. } = &mut incomplete else {
+        panic!("expected a schema-dependent full refresh");
+    };
+    // The envelope passes preflight. Missing domain metadata fails only once
+    // refresh has replaced the server UUID and removed the previous records.
+    data.meta_entries.clear();
+    assert!(replica.consumer_apply_refresh(incomplete).is_err());
+    assert_ne!(replica.get_server_uuid(), initial_server_uuid);
+    assert!(replica.internal_search_uuid(person).is_err());
+    drop(replica);
+
+    let mut replica = server_b.write(ct).await.unwrap();
+    assert_eq!(replica.get_server_uuid(), initial_server_uuid);
+    assert_eq!(replica.consumer_get_state().unwrap(), initial_cursor);
+    assert_eq!(
+        replica.domain_schema_manifest().unwrap(),
+        source.domain_schema_manifest().unwrap()
+    );
+    assert!(replica
+        .get_schema()
+        .get_attributes()
+        .contains_key(&eye_colour));
+    assert_eq!(
+        replica
+            .internal_search_uuid(person)
+            .unwrap()
+            .get_ava_single_utf8(&eye_colour),
+        Some("green")
+    );
     replica
         .consumer_apply_refresh(serde_json::from_slice(&wire).unwrap())
         .unwrap();
@@ -334,13 +413,17 @@ async fn test_repl_domain_schema_manifest_before_person_updates(
 
     // A backup carries the same domain metadata, without requiring a copy of the
     // original manifest file at startup.
-    let restored = restore_manifest_test_backup(&mut source, DOMAIN_LEVEL_1_13).await;
-    let mut restored = restored.read().await.unwrap();
+    let restored = restore_manifest_test_backup(&mut source, DOMAIN_LEVEL_1_13, false).await;
+    let mut restored_txn = restored.write(ct).await.unwrap();
     assert_eq!(
-        restored.domain_schema_manifest().unwrap(),
+        restored_txn.domain_schema_manifest().unwrap(),
         source.domain_schema_manifest().unwrap()
     );
-    let entry = restored.internal_search_uuid(person).unwrap();
+    assert!(restored_txn
+        .get_schema()
+        .get_attributes()
+        .contains_key(&eye_colour));
+    let entry = restored_txn.internal_search_uuid(person).unwrap();
     assert_eq!(
         entry.get_ava_single_utf8(Attribute::from("ext_eyecolour")),
         Some("green")
@@ -349,6 +432,215 @@ async fn test_repl_domain_schema_manifest_before_person_updates(
         entry.get_ava_single_utf8(Attribute::from("ext_dogsname")),
         Some("Scout")
     );
+    restored_txn
+        .internal_modify_uuid(
+            person,
+            &ModifyList::new_purge_and_set(eye_colour.clone(), Value::new_utf8s("blue")),
+        )
+        .unwrap();
+    let entry_id = restored_txn.internal_search_uuid(person).unwrap().get_id();
+    assert_eq!(
+        restored_txn
+            .get_be_txn()
+            .load_test_idl(&eye_colour, IndexType::Equality, "blue")
+            .unwrap(),
+        Some([entry_id].into_iter().collect())
+    );
+    restored_txn.commit().unwrap();
+    let found = restored
+        .read()
+        .await
+        .unwrap()
+        .internal_search(filter!(f_eq(eye_colour, PartialValue::new_utf8s("blue"))))
+        .unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].get_uuid(), person);
+}
+
+#[qs_pair_test(domain_level = DOMAIN_LEVEL_1_13)]
+async fn test_repl_domain_schema_manifest_catch_up_through_restarted_relay(
+    server_a: &QueryServer,
+    server_b: &QueryServer,
+) {
+    let publisher = schema_manifest_server(server_a, true);
+    let consumer = schema_manifest_server(server_b, false);
+    let ct = duration_from_epoch_now();
+    let schema = Schema::new().unwrap();
+    let idxmeta = schema.write().reload_idxmeta();
+    let backend = Backend::new(BackendConfig::new_test("schema_relay"), idxmeta, false).unwrap();
+    let relay = QueryServer::new(backend.clone(), schema, "example.com".to_string(), ct).unwrap();
+    let relay = schema_manifest_server(&relay, false);
+    relay
+        .initialise_helper(ct, DOMAIN_LEVEL_1_13)
+        .await
+        .unwrap();
+    let mut writer = publisher.write(ct).await.unwrap();
+    let person = create_manifest_test_person(&mut writer);
+    writer.commit().unwrap();
+    let mut replica = relay.write(ct).await.unwrap();
+    repl_initialise(&mut publisher.read().await.unwrap(), &mut replica).unwrap();
+    replica.commit().unwrap();
+    let mut replica = consumer.write(ct).await.unwrap();
+    repl_initialise(&mut relay.read().await.unwrap(), &mut replica).unwrap();
+    replica.commit().unwrap();
+
+    let mut writer = publisher.write(ct).await.unwrap();
+    apply_person_schema_manifest(&mut writer, PERSON_SCHEMA_MANIFEST);
+    writer.commit().unwrap();
+    let mut replica = relay.write(ct).await.unwrap();
+    repl_incremental(&mut publisher.read().await.unwrap(), &mut replica);
+    replica.commit().unwrap();
+
+    // Reload the relay from its saved state between receiving the manifest and receiving values.
+    drop(relay);
+    let relay = QueryServer::new(
+        backend,
+        Schema::new().unwrap(),
+        "example.com".to_string(),
+        ct,
+    )
+    .unwrap();
+    let relay = schema_manifest_server(&relay, false);
+    relay
+        .initialise_helper(ct, DOMAIN_LEVEL_1_13)
+        .await
+        .unwrap();
+    let eye_colour = Attribute::from("ext_eyecolour");
+    let mut writer = publisher.write(ct).await.unwrap();
+    writer
+        .internal_modify_uuid(
+            person,
+            &ModifyList::new_purge_and_set(eye_colour.clone(), Value::new_utf8s("green")),
+        )
+        .unwrap();
+    writer.commit().unwrap();
+    let mut replica = relay.write(ct).await.unwrap();
+    repl_incremental(&mut publisher.read().await.unwrap(), &mut replica);
+    replica.commit().unwrap();
+
+    let mut replica = consumer.write(ct).await.unwrap();
+    assert!(replica.domain_schema_manifest().unwrap().is_none());
+    repl_incremental(&mut relay.read().await.unwrap(), &mut replica);
+    assert_eq!(
+        replica.domain_schema_manifest().unwrap(),
+        publisher
+            .read()
+            .await
+            .unwrap()
+            .domain_schema_manifest()
+            .unwrap()
+    );
+    assert_eq!(
+        replica
+            .internal_search_uuid(person)
+            .unwrap()
+            .get_ava_single_utf8(eye_colour),
+        Some("green")
+    );
+    replica.commit().unwrap();
+}
+
+#[qs_pair_test(domain_level = DOMAIN_LEVEL_1_13)]
+async fn test_repl_domain_schema_manifest_restored_publisher_pauses_until_verified(
+    server_a: &QueryServer,
+    server_b: &QueryServer,
+) {
+    let publisher = schema_manifest_server(server_a, true);
+    let peer = schema_manifest_server(server_b, false);
+    let ct = duration_from_epoch_now();
+    let mut writer = publisher.write(ct).await.unwrap();
+    let person = create_manifest_test_person(&mut writer);
+    apply_person_schema_manifest(&mut writer, &person_schema_manifest(1, &["ext_eyeColour"]));
+    writer.commit().unwrap();
+    let restored = restore_manifest_test_backup(
+        &mut publisher.read().await.unwrap(),
+        DOMAIN_LEVEL_1_13,
+        true,
+    )
+    .await;
+
+    let mut writer = publisher.write(ct).await.unwrap();
+    apply_person_schema_manifest(
+        &mut writer,
+        &person_schema_manifest(2, &["ext_eyeColour", "ext_dogsName"]),
+    );
+    writer.commit().unwrap();
+    let mut writer = publisher.write(ct).await.unwrap();
+    writer
+        .internal_modify_uuid(
+            person,
+            &ModifyList::new_purge_and_set(
+                Attribute::from("ext_dogsname"),
+                Value::new_utf8s("Scout"),
+            ),
+        )
+        .unwrap();
+    writer.commit().unwrap();
+    let mut replica = peer.write(ct).await.unwrap();
+    repl_initialise(&mut publisher.read().await.unwrap(), &mut replica).unwrap();
+    replica.commit().unwrap();
+
+    let mut peer = peer.read().await.unwrap();
+    let current = peer.domain_schema_manifest().unwrap().unwrap();
+    let mut transaction = restored.write(ct).await.unwrap();
+    let stale = transaction.domain_schema_manifest().unwrap().unwrap();
+    let mut fork: serde_json::Value = serde_json::from_str(&person_schema_manifest(
+        2,
+        &["ext_eyeColour", "ext_favouriteDessert"],
+    ))
+    .unwrap();
+    fork["expectedHash"] = stale.hash().into();
+    assert!(matches!(
+        submit_person_schema_manifest(&mut transaction, &fork.to_string()),
+        Err(OperationError::SchemaViolation(_))
+    ));
+    assert!(transaction
+        .resume_schema_publication(Some(current.hash()))
+        .is_err());
+    assert_eq!(transaction.domain_schema_manifest().unwrap(), Some(stale));
+    // An ordinary refresh can bring back the newer manifest and values without
+    // acknowledging that this is the authoritative revision.
+    repl_initialise(&mut peer, &mut transaction).unwrap();
+    transaction.commit().unwrap();
+
+    let mut transaction = restored.write(ct).await.unwrap();
+    assert!(transaction
+        .get_be_txn()
+        .schema_publication_paused()
+        .unwrap());
+    assert_eq!(
+        transaction.domain_schema_manifest().unwrap(),
+        Some(current.clone())
+    );
+    assert_eq!(
+        transaction
+            .internal_search_uuid(person)
+            .unwrap()
+            .get_ava_single_utf8(Attribute::from("ext_dogsname")),
+        Some("Scout")
+    );
+    transaction
+        .resume_schema_publication(Some(current.hash()))
+        .unwrap();
+    transaction.commit().unwrap();
+
+    let mut transaction = restored.write(ct).await.unwrap();
+    apply_person_schema_manifest(
+        &mut transaction,
+        &person_schema_manifest(
+            3,
+            &["ext_eyeColour", "ext_dogsName", "ext_favouriteDessert"],
+        ),
+    );
+    assert_eq!(
+        transaction
+            .domain_schema_manifest()
+            .unwrap()
+            .unwrap()
+            .revision(),
+        3
+    );
+    transaction.commit().unwrap();
 }
 
 #[qs_pair_test(domain_level = DOMAIN_LEVEL_1_13)]
@@ -438,6 +730,28 @@ async fn test_repl_domain_schema_manifest_rejects_same_revision_drift(
         .unwrap()
         .get_ava_single_utf8(&eye_colour)
         .is_none());
+    drop(consumer);
+    drop(source);
+
+    // Advancing a divergent publisher does not make its field history compatible.
+    let mut writer = publisher.write(ct).await.unwrap();
+    apply_person_schema_manifest(
+        &mut writer,
+        &person_schema_manifest(2, &["ext_eyeColour", "ext_favouriteDessert"]),
+    );
+    writer.commit().unwrap();
+    let mut consumer = replica.write(ct).await.unwrap();
+    let cursor = consumer.consumer_get_state().unwrap();
+    let batch = publisher
+        .read()
+        .await
+        .unwrap()
+        .supplier_provide_changes(consumer.consumer_get_state().unwrap())
+        .unwrap();
+    assert!(
+        matches!(consumer.consumer_apply_changes(batch), Err(OperationError::InvalidSchemaState(message)) if message.contains("incompatible field definitions"))
+    );
+    assert_eq!(consumer.consumer_get_state().unwrap(), cursor);
 }
 
 #[qs_pair_test(domain_level = DOMAIN_LEVEL_1_13)]
@@ -459,6 +773,29 @@ async fn test_repl_domain_schema_manifest_lag_retry_and_refresh(
     let mut local = server_a.write(ct).await.unwrap();
     apply_person_schema_manifest(&mut local, &revision_one);
     local.commit().unwrap();
+
+    let mut retry = server_a.write(ct).await.unwrap();
+    let before = retry.internal_search_uuid(UUID_DOMAIN_INFO).unwrap();
+    submit_person_schema_manifest(&mut retry, &revision_one).unwrap();
+    retry.commit().unwrap();
+    let mut reader = server_a.read().await.unwrap();
+    let after = reader.internal_search_uuid(UUID_DOMAIN_INFO).unwrap();
+    let (
+        State::Live {
+            changes: before, ..
+        },
+        State::Live { changes: after, .. },
+    ) = (
+        before.get_changestate().current(),
+        after.get_changestate().current(),
+    )
+    else {
+        panic!("expected live domain metadata");
+    };
+    let before = before.get(&Attribute::DomainSchemaManifest);
+    assert!(before.is_some());
+    assert_eq!(before, after.get(&Attribute::DomainSchemaManifest));
+    drop(reader);
 
     let mut peer = server_b.write(ct).await.unwrap();
     peer.internal_modify_uuid(
@@ -509,28 +846,10 @@ async fn test_repl_domain_schema_manifest_lag_retry_and_refresh(
     local.commit().unwrap();
 
     let mut peer = server_b.write(ct).await.unwrap();
-    let before = peer.internal_search_uuid(UUID_DOMAIN_INFO).unwrap();
     assert!(matches!(
         submit_person_schema_manifest(&mut peer, &revision_one),
         Err(OperationError::AccessDenied)
     ));
-    let after = peer.internal_search_uuid(UUID_DOMAIN_INFO).unwrap();
-    let (
-        State::Live {
-            changes: before, ..
-        },
-        State::Live { changes: after, .. },
-    ) = (
-        before.get_changestate().current(),
-        after.get_changestate().current(),
-    )
-    else {
-        panic!("expected live domain metadata");
-    };
-    assert_eq!(
-        before.get(&Attribute::DomainSchemaManifest),
-        after.get(&Attribute::DomainSchemaManifest)
-    );
     peer.internal_modify_uuid(
         person,
         &ModifyList::new_purge_and_set(Attribute::from("ext_eyecolour"), Value::new_utf8s("green")),
@@ -685,8 +1004,12 @@ async fn test_repl_domain_schema_manifest_requires_upgraded_replicas(server_a: &
     let ct = duration_from_epoch_now();
     // Simulate an already-joined older replica. The current fork cannot bootstrap
     // a new replication topology at the previous domain level.
-    let server_b =
-        restore_manifest_test_backup(&mut server_a.read().await.unwrap(), DOMAIN_LEVEL_1_12).await;
+    let server_b = restore_manifest_test_backup(
+        &mut server_a.read().await.unwrap(),
+        DOMAIN_LEVEL_1_12,
+        false,
+    )
+    .await;
     let mut consumer = server_b.write(ct).await.unwrap();
     consumer.reset_server_uuid().unwrap();
     consumer.commit().unwrap();
@@ -735,7 +1058,7 @@ async fn test_repl_domain_schema_manifest_requires_upgraded_replicas(server_a: &
     consumer.commit().unwrap();
 
     let mut consumer = server_b.write(ct).await.unwrap();
-    repl_initialise(&mut supplier, &mut consumer).unwrap();
+    repl_incremental(&mut supplier, &mut consumer);
     assert_eq!(
         consumer.domain_schema_manifest().unwrap(),
         supplier.domain_schema_manifest().unwrap()

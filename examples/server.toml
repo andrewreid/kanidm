@@ -4,6 +4,8 @@ version = "2"
 #   Set the same publisher on every replica to enable operator-defined person fields.
 #   Use the publisher's replication origin, or its HTTPS origin for a standalone server.
 # schema_manifest_publisher = "repl://idm-primary.example.com:8444"
+# When the publisher's network origin changes, set its original identity here on the publisher only.
+# schema_manifest_local_origin = "repl://idm-primary.example.com:8444"
 
 #   The webserver bind address. Requires TLS certificates.
 #   If the port is set to 443 you may require the

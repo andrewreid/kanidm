@@ -223,6 +223,20 @@ impl QueryServerWriteV1 {
         idms_prox_write.commit()
     }
 
+    #[instrument(level = "info", skip(self, eventid), fields(uuid = ?eventid))]
+    pub(crate) async fn handle_resume_schema_publication(
+        &self,
+        verified_hash: &str,
+        eventid: Uuid,
+    ) -> Result<(), OperationError> {
+        let mut txn = self.idms.proxy_write(duration_from_epoch_now()).await?;
+        let verified_hash = (verified_hash != "none").then_some(verified_hash);
+        txn.qs_write.resume_schema_publication(verified_hash)?;
+        txn.commit()?;
+        info!("Resumed schema publication on the restored publisher");
+        Ok(())
+    }
+
     #[instrument(
         level = "info",
         skip_all,

@@ -2373,12 +2373,39 @@ impl QueryServer {
 }
 
 impl<'a> QueryServerWriteTransaction<'a> {
-    pub(crate) fn schema_manifest_publication_origin(&self) -> Result<&url::Url, OperationError> {
+    pub(crate) fn schema_manifest_publication_origin(
+        &mut self,
+    ) -> Result<&url::Url, OperationError> {
         if !self.can_publish_schema_manifest {
             return Err(OperationError::AccessDenied);
         }
+        if self.be_txn.schema_publication_paused()? {
+            return Err(DomainSchemaManifest::invalid(
+                "publication is paused after backup restore; verify the current manifest and resume through the local daemon admin socket",
+            ));
+        }
         self.schema_manifest_publisher
             .ok_or(OperationError::AccessDenied)
+    }
+
+    /// Called through the local daemon admin socket after checking the expected manifest.
+    pub fn resume_schema_publication(
+        &mut self,
+        verified_hash: Option<&str>,
+    ) -> Result<(), OperationError> {
+        if !self.can_publish_schema_manifest {
+            return Err(OperationError::AccessDenied);
+        }
+        let active = self.domain_schema_manifest()?;
+        if let Some(manifest) = &active {
+            self.validate_schema_manifest_publisher(manifest)?;
+        }
+        if active.as_ref().map(DomainSchemaManifest::hash) != verified_hash {
+            return Err(DomainSchemaManifest::invalid(
+                "verified hash does not match the local manifest; catch up before resuming publication",
+            ));
+        }
+        self.be_txn.set_schema_publication_paused(false)
     }
 
     pub(crate) fn validate_schema_manifest_publisher(

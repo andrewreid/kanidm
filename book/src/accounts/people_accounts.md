@@ -59,6 +59,20 @@ A standalone server can use its HTTPS origin. Restart the daemons to apply the s
 schema_manifest_publisher = "repl://idm-primary.example.com:8444"
 ```
 
+Revision 1 pins the configured publisher identity in the manifest. Keep that identity on every replica
+when adding replication to a standalone server or changing the publisher's replication hostname or port.
+On the sole publisher, set `schema_manifest_local_origin` to that original identity before starting with
+the new network origin. For example, a server that originally published using its standalone HTTPS origin
+keeps these settings when it adds `[replication]` with its actual `repl://` address:
+
+```toml
+schema_manifest_publisher = "https://idm-primary.example.com/"
+schema_manifest_local_origin = "https://idm-primary.example.com/"
+```
+
+Set only `schema_manifest_publisher` on the other replicas. Keep the previous publisher offline if replacing
+the host. The local setting binds that publisher to the original identity and must appear on only one node.
+
 A member of `idm_schema_admins` can apply a
 [person schema manifest](https://github.com/andrewreid/kanidm/blob/HEAD/examples/person-schema-manifest.json)
 on the designated publisher. The manifest is stored in the domain database and extends the compiled schema.
@@ -110,8 +124,23 @@ To edit an authorised field, send a JSON array with one string to `PUT /v1/perso
 An empty array clears the value. Field values are stored independently of the person's display name.
 
 Direct publication requests to the configured publisher, such as by selecting its HTTPS endpoint in
-the client configuration. If it is down, resume publication when that server is restored with the same
-replication origin. The other replicas continue using their installed schema while publication is unavailable.
+the client configuration. The other replicas continue using their installed schema while the publisher is down.
+
+`kanidmd database restore` pauses publication on the restored database. The pause survives restarts and
+replication. To recover only the publisher, keep the other replicas and their newer data. Check their active
+revision and hash with `show-schema-manifest`. Have the restored publisher catch up from a current replica
+through normal replication or an ordinary refresh. Before resuming, verify that its active revision and hash
+match the current replicas. If replicas disagree, resolve the drift before publishing.
+
+Once you have verified the hash, run the local administration command against the running publisher with the
+hash from the current replicas. The daemon checks it against the current database in its write transaction and
+logs the decision.
+
+```sh
+kanidmd resume-schema-publication <verified-hash>
+```
+
+Use `none` only after verifying that the authoritative directory has no installed manifest.
 
 Back up the domain before changing its schema. Ordinary same-domain refresh requires a supplier that has at least
 the consumer's current revision and all of its active fields. A matching revision must also have the same
@@ -133,8 +162,9 @@ kanidmd refresh-replication-consumer \
 
 This replaces the entire consumer database, including any writes after the backup. If the command loses its
 connection, inspect the daemon logs and verify the database before retrying. Verify the restored schema and data
-on every replica before restoring the normal configuration and resuming writes. Keep the original
-`schema_manifest_publisher` setting on all nodes throughout recovery.
+on every replica before restoring the normal configuration and resuming writes. For whole-directory recovery or
+restoring a standalone server, use the verified hash from the intended backup state to resume publication on
+the running publisher. Keep the original `schema_manifest_publisher` setting on all nodes throughout recovery.
 
 ## Account Validity
 

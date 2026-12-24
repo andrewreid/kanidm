@@ -581,6 +581,7 @@ async fn start_daemon(opt: KanidmdParser, config: Configuration) -> ExitCode {
         KanidmdOpt::ShowReplicationCertificate
         | KanidmdOpt::RenewReplicationCertificate
         | KanidmdOpt::RefreshReplicationConsumer { .. }
+        | KanidmdOpt::ResumeSchemaPublication { .. }
         | KanidmdOpt::RecoverAccount { .. }
         | KanidmdOpt::DisableAccount { .. } => None,
         _ => {
@@ -951,6 +952,15 @@ async fn kanidm_main(config: Configuration, opt: KanidmdParser) -> ExitCode {
         } => {
             info!("Running in restore mode ...");
             restore_server_core(&config, &ropt.path).await;
+        }
+        KanidmdOpt::ResumeSchemaPublication { verified_hash } => {
+            return submit_admin_req_human(
+                config.adminbindpath.as_str(),
+                AdminTaskRequest::ResumeSchemaPublication {
+                    verified_hash: verified_hash.to_owned(),
+                },
+            )
+            .await;
         }
         KanidmdOpt::Database {
             commands: DbCommands::Verify,
