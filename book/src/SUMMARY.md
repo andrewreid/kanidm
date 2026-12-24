@@ -95,6 +95,7 @@
   - [Replication Design and Notes](developers/designs/replication_design_and_notes.md)
   - [REST Interface](developers/designs/rest_interface.md)
   - [Unixd Multi Resolver 2024](developers/designs/unixd_multi_resolver_2024.md)
+  - [Web Client and HTTP API](developers/designs/web_client_api.md)
 - [Python Module](developers/python_module.md)
 - [RADIUS Module Development](developers/radius.md)
 - [Release Checklist](developers/release_checklist.md)

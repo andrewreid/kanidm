@@ -1,0 +1,537 @@
+# Web Client and HTTP API
+
+Status: proposed. Applies to the `andrewreid/kanidm` downstream fork.
+
+Baseline: fork commit `079f854e`, which includes upstream `41018fad`.
+
+## Summary
+
+Kanidm's web UI is currently rendered inside the server. Handlers under `server/core/src/https/views` call the server
+actors directly and return HTML. This design moves to:
+
+- a documented HTTP API that covers every browser interaction, including login, and
+- a separate browser client, written in TypeScript and React, that uses only that API.
+
+`kanidmd` serves the built client as static files from its own origin. There is no second service, and Node.js is needed
+only at build time.
+
+The new client replaces the current UI completely. They are never released together. The fork has no connected
+applications or outstanding links to preserve, so addresses are chosen for clarity and not for compatibility.
+
+The first server slice and the browser security rules are specified in detail. OAuth2 sign-in is specified as an outline
+with firm security requirements, and needs its own detailed review before implementation.
+
+## Goals
+
+- Make every current web UI interaction possible through the HTTP API.
+- Keep authentication, authorisation, redirect and freshness decisions on the server.
+- Support a modern component-based client for administration and self-service.
+- Replace the current UI in a single cutover, and delete its templates, handlers and assets.
+- Keep the `kanidm` CLI and other bearer-token API clients working.
+
+## Non-goals
+
+- Preserving current web UI or OAuth2 authorisation addresses.
+- Hosting the client on a different origin from the server.
+- Changing access controls, schema, credential policy or the replication model.
+- Completing the unfinished OAuth2 device flow. Its experimental page is removed with the current UI.
+- Replacing `/v1` or SCIM with a new general-purpose API.
+
+## Terms
+
+- **Client**: the new browser application. OAuth2 clients are always called "OAuth2 clients".
+- **Elevated**: a session whose read-write privileges are currently active.
+- **Reauthentication**: proving credentials again within an existing session.
+- **Ambient credentials**: credentials a browser attaches automatically, meaning cookies and TLS client certificates.
+
+## Architecture
+
+```text
+Browser
+  |-- GET /ui/*                static client, served by kanidmd
+  |-- /v1/*, /scim/v1/*        JSON API, using the session cookie
+  |-- GET /oauth2/authorise    OAuth2 authorisation endpoint, handled by the server
+  `-- GET /oauth2/callback     return from an external provider, handled by the server
+```
+
+The client displays state and submits choices. It must never be the source of a security decision. If the client hides a
+button, the server must still reject the operation.
+
+### Addresses
+
+| Purpose                                 | Current                                        | New                            |
+| --------------------------------------- | ---------------------------------------------- | ------------------------------ |
+| Web client                              | `/ui/*`                                        | `/ui/*`, with new page paths   |
+| OAuth2 authorisation                    | `/ui/oauth2`                                   | `/oauth2/authorise`            |
+| Return from an external login provider  | `/ui/login/oauth2_landing`                     | `/oauth2/callback`             |
+| Site image                              | `/ui/images/domain`                            | `GET /v1/site/image`           |
+| OAuth2 client image                     | `/ui/images/oauth2/{name}`                     | `GET /v1/oauth2/{name}/_image` |
+| Credential management                   | `/ui/update_credentials`                       | `/ui/credentials`              |
+| Reset, revoke and signup links in email | `/ui/reset`, `/ui/revoke`, `/ui/signup/verify` | Unchanged                      |
+
+The email link paths are already clear, and the CLI and mail sender generate them, so changing them has no benefit.
+
+`/` continues to redirect to `/ui`. Keeping the client under one prefix means an unknown API path returns `404` and
+never the client's HTML.
+
+`/oauth2/authorise` is currently a JSON endpoint for bearer-token callers. Within this repository only the test suite
+uses it. The browser endpoint replaces it, and `/oauth2/authorise/permit` and `/oauth2/authorise/reject` are removed.
+Their tests move to the new flow.
+
+Discovery documents, `/.well-known/change-password`, `/.well-known/passkey-endpoints` and the integration documentation
+are updated to match. Old addresses are not redirected.
+
+### Which API to use
+
+| Need                                           | API                                            |
+| ---------------------------------------------- | ---------------------------------------------- |
+| List, search, view and edit entries            | SCIM, with `ext_access_check` for permissions  |
+| Specific actions, such as resetting a secret   | Existing `/v1` action endpoints                |
+| Session, login, site information, OAuth2 steps | Existing `/v1` endpoints plus those added here |
+
+`ext_access_check` returns the caller's effective access to each entry. The client uses it to decide which controls to
+show. It must not infer permissions from membership of built-in groups, because deployments can delegate access in other
+ways.
+
+SCIM already supports filtering, sorting and paging. The server currently loads and sorts the full result before taking
+a page, so paging limits response size but not server work. This is acceptable to begin with and should be measured with
+a large synthetic dataset.
+
+## Current coverage
+
+| Interaction                               | JSON API today               | Work required                                   |
+| ----------------------------------------- | ---------------------------- | ----------------------------------------------- |
+| Password, TOTP, backup code and key login | `/v1/auth`                   | Fix cookie mode                                 |
+| Login through an external provider        | Refused                      | Return a redirect step                          |
+| Elevation                                 | `/v1/reauth`                 | None beyond cookie mode                         |
+| Reauthentication without elevation        | None                         | Add an endpoint                                 |
+| Logout                                    | `/v1/logout`                 | Clear cookies, add `POST`                       |
+| Session state                             | Partial, `/v1/self`          | Add an endpoint                                 |
+| Site name and enabled public features     | None before login            | Add an endpoint                                 |
+| Credential update and reset links         | `/v1/credential/*`           | None required for coverage                      |
+| Revoke a reset link                       | None                         | Add an endpoint                                 |
+| Profile                                   | SCIM                         | None required for coverage                      |
+| Applications list                         | `/v1/self/_applinks`         | None required for coverage                      |
+| RADIUS secret, device enrolment           | `/v1/person/{id}/...`        | None; the client draws the QR code              |
+| Signup and account recovery               | None                         | Add endpoints                                   |
+| OAuth2 sign-in and consent                | Bearer token only, `/oauth2` | Add a flow for browser sessions                 |
+| Administration                            | `/v1` and SCIM               | Improve types and error codes, one area at once |
+
+## Browser security rules
+
+These rules apply to every slice.
+
+### Same origin only
+
+The API does not enable CORS for browser sessions. Existing CORS behaviour on OAuth2 protocol endpoints is unchanged.
+
+### Request origin check
+
+Add middleware covering `/v1`, `/scim/v1` and any other state-changing route that accepts a cookie. It applies when a
+request relies on ambient credentials, meaning it has no `Authorization` header and carries a Kanidm cookie or a TLS
+client certificate.
+
+1. If `Sec-Fetch-Site` is present, allow `same-origin`. Also allow `none` for `GET` and `HEAD` only. Reject other
+   values.
+2. Otherwise, if `Origin` is present, it must exactly match the configured server origin.
+3. Otherwise, allow `GET` and `HEAD`, and reject other methods.
+
+For `/v1` and `/scim/v1` the check covers all methods, because some existing `GET` endpoints change state. These include
+`/v1/logout` and the credential update endpoints.
+
+Exceptions:
+
+- Requests using an `Authorization` header are not affected. This covers the CLI and API integrations.
+- `/v1/auth` begins without a session, and `kanidm_client` keeps a cookie store. For this endpoint, rule 3 allows
+  requests with neither header. A header that is present must still be valid, which prevents another site from logging a
+  user in to an account of its choosing.
+- Non-browser users of TLS client certificates also send neither header. Requests that carry a certificate but no Kanidm
+  cookie are therefore allowed when both headers are missing. A header that is present must still be valid.
+- `/oauth2/authorise` and `/oauth2/callback` are designed for cross-site navigation. They must not make a change on
+  arrival unless the request is bound to a valid server-issued transaction.
+
+The comparison uses the configured origin, never the `Host` header. A rejection returns `403`, makes no change, and logs
+the operation ID and path without cookies or tokens.
+
+### Session cookie
+
+- The bearer cookie stays `HttpOnly`, `Secure` and `SameSite=Lax`.
+- In cookie mode, the token must never appear in a response body.
+- The client must not store session, credential update or consent tokens in `localStorage`, `sessionStorage` or URLs.
+
+The bearer cookie is currently scoped to the domain, so browsers also send it to subdomains. It becomes host-only, so
+only the server's own host receives it. Servers with different host names will need separate logins. The origin check is
+still required, because sibling subdomains count as the same site for `SameSite`.
+
+### Content security policy
+
+Responses under `/ui` use their own policy:
+
+```text
+default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:;
+font-src 'self'; connect-src 'self'; manifest-src 'self'; base-uri 'none';
+form-action 'self'; frame-ancestors 'none'
+```
+
+It must not include `unsafe-inline` or `unsafe-eval`. A component that needs either must be configured, replaced or
+omitted. The current policy exceptions are deleted at cutover.
+
+### Dependencies
+
+Client packages run with the authority of an elevated administrator. Direct dependencies are kept few and justified in
+review. The lockfile is committed, CI installs from the frozen lockfile, install scripts are disabled unless explicitly
+approved, and newly published versions wait for a cooling-off period. All assets are served locally.
+
+## Slice 1: session, site information and logout
+
+This slice gives the client what it needs to start, show the signed-in user and sign out.
+
+Field names use `snake_case`. Timestamps use RFC 3339. Responses must not be cached.
+
+### `GET /v1/site`
+
+Public. Returns only what the login page needs.
+
+```json
+{
+  "display_name": "Example",
+  "has_image": true,
+  "signup_enabled": false,
+  "recovery_enabled": true
+}
+```
+
+The image is served without authentication from `GET /v1/site/image`.
+
+### `GET /v1/session`
+
+Returns `200` for all three normal states, so the client can start without treating an ordinary logged-out visit as an
+error.
+
+```json
+{
+  "state": "authenticated",
+  "uuid": "11111111-2222-4333-8444-555555555555",
+  "spn": "alice@example.com",
+  "display_name": "Alice",
+  "ui_hints": ["credentialupdate"],
+  "expires_at": "2026-01-01T12:00:00Z",
+  "privilege": {
+    "state": "active",
+    "expires_at": "2026-01-01T10:10:00Z"
+  }
+}
+```
+
+```json
+{ "state": "anonymous" }
+```
+
+```json
+{ "state": "expired" }
+```
+
+- `privilege.state` is `active`, `reauth_required` or `read_only`.
+- `privilege.expires_at` is present only when the state is `active`.
+- `expires_at` is `null` when the session has no expiry.
+- `ui_hints` uses the existing `UiHint` serialisation. The example value is illustrative.
+
+The handler must validate the session against the database, as `/v1/auth/valid` does. The metadata attached during
+request extraction is not sufficient by itself. A revoked session must not be reported as authenticated.
+
+`AuthenticatedSessionMetadata` does not currently expose the display name or expiry times. Extend it from the validated
+token instead of parsing the token again in the handler.
+
+API tokens are not interactive sessions and receive `401`. A backend failure is an error and must not be reported as
+`anonymous`.
+
+### `POST /v1/logout`
+
+Ends the session and clears the bearer, in-progress login, OAuth2 request and credential update cookies. It clears them
+even when the session has already expired, matching the current UI. It returns `200` with a `null` body and is safe to
+repeat.
+
+`GET /v1/logout` remains because `kanidm_client` uses it, and gains the same cookie clearing.
+
+### Cookie mode for `/v1/auth` and `/v1/reauth`
+
+When a login or reauthentication was started with `"issue": "cookie"`:
+
+- `AuthState::Success` contains an empty string instead of the token. This keeps the existing response shape.
+- The bearer cookie is persistent and uses the attributes above. One shared function sets it everywhere.
+- The in-progress login cookie is cleared with the same domain and path used to set it.
+
+Token mode is unchanged. No caller in this repository uses cookie mode through the JSON API.
+
+### Errors
+
+Existing endpoints keep their current error bodies. Every response already carries `X-KANIDM-OPID`, and the client shows
+that value with unexpected errors.
+
+A `403` does not say whether elevation would help. The client checks `/v1/session`:
+
+- `reauth_required`: offer elevation, then let the user retry.
+- `active` or `read_only`: explain that the account cannot perform the action.
+
+The client must not repeat a failed change automatically after elevation. The user confirms it again.
+
+New endpoints use the existing `OperationError` JSON form. Known user errors that currently return `500` should be
+mapped to suitable `4xx` codes as each administration area is delivered.
+
+## Slice 2: login and elevation
+
+The client uses `/v1/auth` and `/v1/reauth` in cookie mode. For passkeys and security keys it passes the server's
+challenge to the browser's WebAuthn API and returns the result.
+
+### `POST /v1/reauth/_verify`
+
+Starts reauthentication using `ReauthRequest::VerifyCredentials`. It confirms the user's credentials without granting
+elevation. The request and response otherwise match `/v1/reauth`.
+
+### In-progress login cookie
+
+Cookie-mode logins use a new cookie name. `kanidm_client` relies on the existing name, which remains for token mode. The
+new cookie is signed, host-only and `HttpOnly`, and contains only the session ID, creation time and return destination.
+It must not contain a password or TOTP.
+
+It uses `SameSite=Lax`, because it must be available when a user returns from an external provider.
+
+These cookies are signed with a key generated when the server process starts. An in-progress login therefore does not
+survive a restart or move between servers. This is an existing limitation, and load balancers need session affinity
+during login.
+
+### External providers
+
+When cookie mode reaches an external provider step, the API returns a new state containing only the provider URL:
+
+```json
+{ "sessionid": "...", "state": { "external": { "location": "https://provider.example/authorise?..." } } }
+```
+
+Token mode continues to return `denied`, so the CLI and API clients never receive an unknown state.
+
+The provider returns the browser to `/oauth2/callback`. The server validates the response, exchanges the code and any
+secrets, sets the session cookie, and redirects to the client. Provider secrets, codes and access tokens are never sent
+to the client.
+
+### Return destinations
+
+After login or elevation, the client may return only to a path within `/ui`. The server applies the same rule to any
+destination it stores. Absolute URLs, scheme-relative URLs and backslashes are rejected.
+
+## Slice 3: OAuth2 sign-in and consent
+
+This is the highest-risk slice. The steps below describe the intended shape, and the requirements are firm.
+
+### Flow
+
+1. An OAuth2 client sends the browser to `/oauth2/authorise`, the address published in discovery documents.
+2. The server validates the request. If it can complete or reject it immediately, it redirects as it does today.
+3. Otherwise, the server stores the validated request in a signed transaction and redirects to `/ui/authorise?tx=<id>`.
+   No OAuth2 parameters are placed in this URL.
+4. The client asks the server for the next step, displays it, and repeats until the server returns a destination.
+
+| Endpoint                          | Purpose                                    |
+| --------------------------------- | ------------------------------------------ |
+| `POST /v1/authorise/{tx}/_next`   | Evaluate the transaction and return a step |
+| `POST /v1/authorise/{tx}/_permit` | Submit the consent token and complete      |
+| `POST /v1/authorise/{tx}/_reject` | Decline, and return the rejection location |
+
+`_next` is a `POST` because evaluating a request can issue an authorisation code.
+
+```json
+{ "step": "login", "client_name": "Grafana", "login_hint": "alice" }
+```
+
+```json
+{ "step": "verify", "client_name": "Grafana" }
+```
+
+```json
+{
+  "step": "consent",
+  "client_name": "Grafana",
+  "scopes": ["openid", "email"],
+  "pii_scopes": ["email"],
+  "consent_token": "..."
+}
+```
+
+```json
+{ "step": "redirect", "location": "https://grafana.example/callback?code=..." }
+```
+
+A denied user receives `{ "step": "denied", "client_name": "..." }`. An invalid or expired transaction is an error, and
+the client shows it without redirecting.
+
+### Requirements
+
+- **Freshness is decided by the server.** When an OAuth2 client requires a recent login, the transaction records when it
+  was created. The request proceeds only if the session's credentials were verified at or after that time. Returning
+  from the login page, or claiming to have done so, is not evidence of a fresh login. Whole-second timestamps must not
+  let an earlier login pass.
+- **Transactions are bound and short-lived.** A transaction is signed, tied to the browser by an `HttpOnly` cookie, and
+  expires after 15 minutes. The ID in the URL must match the cookie. It is an identifier, not a secret.
+- **Tabs do not interfere.** If a second request replaces the first, the first tab receives an error. It must never
+  approve the second application.
+- **Consent stays bound to the session.** The existing checks on user, session ID and expiry are preserved. Consent
+  tokens are held in memory only.
+- **Redirect locations come from the server.** The client navigates only to a `location` from the API. The server
+  returns only a location that passed the existing redirect URI checks, and must refuse `javascript:`, `data:` and
+  similar executable schemes. Registered application schemes continue to work.
+- **Invalid requests never redirect.** The existing protection against malicious OAuth2 client configuration remains.
+- **`prompt=none` never shows a page.** It completes or rejects before the client is loaded.
+- **Codes are not logged.** Responses use `no-store`, and locations and tokens are excluded from logs.
+
+## Slice 4: public account pages
+
+| Endpoint                                | Purpose                                             |
+| --------------------------------------- | --------------------------------------------------- |
+| `POST /v1/account_request/_challenge`   | Create an anti-spam challenge and set its cookie    |
+| `POST /v1/account_request/_signup`      | Request an account                                  |
+| `POST /v1/account_request/_recover`     | Request a recovery email                            |
+| `POST /v1/account_request/_verify_info` | Show the username and display name for confirmation |
+| `POST /v1/account_request/_verify`      | Confirm signup and return a credential reset token  |
+| `POST /v1/credential/_revoke_intent`    | Revoke a credential reset link                      |
+
+- Signup and recovery keep the proof-of-work challenge, the fixed response deadline and the same success response
+  whether or not the account exists. Rejected challenges also receive that response.
+- Disabled features return `403`, and are still enforced on the server.
+- Tokens are sent in request bodies, not URLs.
+- Opening an emailed link must not verify an account or use a token. The user must confirm on the page.
+- When a page opens with a token in its URL, the client reads it and immediately removes it from the address bar.
+
+## Client
+
+### Stack
+
+React, TypeScript and Vite, with Tailwind and shadcn/ui components on Base UI. TanStack Router, Query and Table handle
+routing, server state and tables. Vitest covers logic and Playwright covers browser workflows. shadcn/ui component
+source is copied into the repository and maintained as part of it.
+
+Source lives in `server/ui`, separate from the Rust code. Reuse of
+[kanidm-admin](https://github.com/zyrakq/kanidm-admin) code or assets is permitted under its MIT licence. The notice
+must be kept, and the source commit and files recorded.
+
+### Types
+
+The OpenAPI document describes most entries as generic attribute maps, so types generated from it would add little.
+Define explicit client models for sessions, people, groups, OAuth2 clients and service accounts, and validate responses
+where they enter the client. An unexpected response is an error and must not become an empty value. OpenAPI definitions
+are improved with each area, and generation can be reconsidered later.
+
+### Serving and builds
+
+- The client lives under `/ui`. Unknown paths there return `index.html`, but missing assets return `404`.
+- `index.html` uses `no-store`. Assets have content-hashed names and can be cached as immutable.
+- Built files replace the contents of the existing UI package path.
+- `cargo build` does not run Node.js. A separate build target produces the client, and packaging and CI run it
+  explicitly.
+- If the built client is missing, a server with the UI enabled refuses to start, as it does today.
+- With the `WriteReplicaNoUI` role, the client, `/oauth2/authorise` and `/oauth2/callback` are not served. On a
+  read-only replica it must explain that changes are unavailable.
+
+### Quality requirements
+
+- Every view has its own URL, and refresh, back and links in new tabs work.
+- All actions work with a keyboard. Dialogs manage focus, and errors are associated with their fields.
+- Pages meet WCAG 2.2 AA in light and dark themes and work at phone widths.
+- Success is shown only after the server confirms it. A failed deletion keeps the entry visible.
+- Lists have distinct loading, empty, no-match, denied and failed states.
+- Destructive actions name the item and state whether it can be recovered.
+
+## Delivery
+
+| Stage | Server                                              | Client                                      |
+| ----- | --------------------------------------------------- | ------------------------------------------- |
+| 1     | Origin check and slice 1                            | Project setup, shell and session handling   |
+| 2     | Slice 2                                             | Login and elevation                         |
+| 3     | Slice 3, after detailed review                      | OAuth2 sign-in and consent                  |
+| 4     | Slice 4                                             | Self-service and public pages               |
+| 5     | Types and errors for each area                      | People, groups, OAuth2 clients and accounts |
+| 6     | Cutover: new addresses, serve client, delete old UI | Full test pass against the server           |
+
+Stages 3 to 5 can overlap. Stage 1 also proves that the chosen components work under the strict content security policy.
+
+Each stage merges to the main branch in reviewable pieces. Until cutover, the client runs only in development and CI,
+through a Vite server that proxies API requests to a disposable `kanidmd` configured with that server's origin. The
+server neither packages nor serves the client, so no hand-over between the two UIs is needed.
+
+Routes that would collide with the current UI or JSON API are registered at cutover. Before then, tests mount them in
+place of the old ones.
+
+### Cutover
+
+Cutover requires the client to cover every login method, elevation, OAuth2 sign-in, credential management, public
+account pages, and every administration task that works in the current UI. Further administration areas can follow
+later.
+
+The cutover change removes the view handlers, Askama templates, htmx, Bootstrap, their static assets, the content
+security policy exceptions and the UI-only cookies.
+
+Removing upstream's UI means that later upstream changes to those files will conflict. Resolve these by keeping the
+deletion, and review each such change for security fixes or behaviour that the client or API also needs.
+
+There are no schema or data migrations in this design. Rolling back the UI means running the previous server version,
+subject to the usual version downgrade rules if upstream changes were also merged.
+
+## Security review summary
+
+- **Actors**: anonymous visitors, users, delegated and full administrators, OAuth2 clients, external providers, and
+  hostile sites, including compromised sites on a sibling subdomain.
+- **Assets**: session and credential update tokens, credentials, authorisation codes, elevated access and audit
+  attribution.
+- **Trust boundary**: everything in the browser is untrusted. The server API and existing access controls are the
+  enforcement point.
+
+| Threat                                   | Control                                                     |
+| ---------------------------------------- | ----------------------------------------------------------- |
+| Another site submits a change            | Origin check, `SameSite`, JSON bodies                       |
+| Script injection                         | Strict CSP, React escaping, no raw HTML, few dependencies   |
+| Token theft through script               | `HttpOnly` cookie, no token in responses                    |
+| Client bypasses permissions or freshness | Server enforces both                                        |
+| Consent granted to the wrong application | Transaction, session and user binding                       |
+| Open redirect                            | Server-validated locations and restricted return paths      |
+| Discovering whether an account exists    | Identical responses and fixed deadline                      |
+| Compromised npm package                  | Lockfile, delayed updates, no install scripts, local assets |
+
+An `HttpOnly` cookie prevents token theft but does not stop injected script from acting while the page is open. Short
+elevation periods and dependency control remain important.
+
+Most of this work affects authentication, sessions, browser trust boundaries or privileged actions. Each such change
+follows the approval and evidence requirements for security-sensitive changes in `CONTRIBUTING.md`.
+
+## Verification
+
+Server tests use `server/testkit`. Browser tests use a disposable server with synthetic accounts.
+
+Slice 1 requires tests for:
+
+- each session state, including a session revoked before its expiry
+- `active`, `reauth_required` and `read_only` privileges, and the change when elevation expires
+- API tokens being refused by `/v1/session`
+- public site information containing only the documented fields
+- logout with a valid, expired and missing session, confirming that all cookies are cleared
+- the bearer cookie being host-only
+- cookie mode omitting the token, and token mode remaining unchanged
+- the origin check for same-origin, sibling subdomain, cross-site and missing headers, confirming that rejected requests
+  change nothing
+- bearer-token and TLS client certificate requests continuing to work without browser headers
+
+Later slices require tests for:
+
+- every login method, including failures and an external provider that returns an error
+- OAuth2 `prompt=login`, `prompt=none` and `max_age`, including resuming without logging in again
+- mismatched, expired and replaced transactions, and consent submitted by another session
+- signup and recovery responses matching for existing and unknown accounts
+- a permitted change, a denied change with unchanged state, and an elevation that expires while a form is open
+
+At cutover, tests confirm that discovery documents contain the new addresses, unknown API paths return `404`, and no old
+UI route remains.
+
+Browser tests also cover keyboard use, automated accessibility checks and an absence of CSP violations.
+
+## Open decisions
+
+1. **JavaScript requirement.** The new login requires JavaScript for every method. Is that acceptable permanently?
+2. **Languages.** Is translation needed from the start? It is cheaper to add before many pages exist.
