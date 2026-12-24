@@ -16,7 +16,7 @@ use askama::Template;
 use askama_web::WebTemplate;
 use axum::{
     extract::{Query, State},
-    response::{IntoResponse, Redirect, Response},
+    response::{ErrorResponse, IntoResponse, Redirect, Response},
     Extension,
 };
 use axum_extra::extract::Form;
@@ -120,8 +120,10 @@ pub(crate) async fn view_profile_get(
     Extension(kopid): Extension<KOpId>,
     VerifiedClientInformation(client_auth_info): VerifiedClientInformation,
     DomainInfo(domain_info): DomainInfo,
-) -> Result<Response, WebError> {
-    let session_md = client_auth_info.pre_validated_session_metadata()?;
+) -> axum::response::Result<Response> {
+    let session_md = client_auth_info
+        .pre_validated_session_metadata()
+        .map_err(|op_err| HtmxError::new(&kopid, op_err, domain_info.clone()))?;
 
     let (scim_person, scim_effective_access) =
         crate::https::views::admin::persons::get_person_info(
@@ -130,7 +132,14 @@ pub(crate) async fn view_profile_get(
             &kopid,
             client_auth_info.clone(),
         )
-        .await?;
+        .await
+        .map_err(|err| match err {
+            // The session was revoked. Return to the login page.
+            WebError::OperationError(op_err @ OperationError::SessionExpired) => {
+                ErrorResponse::from(HtmxError::new(&kopid, op_err, domain_info.clone()))
+            }
+            err => ErrorResponse::from(err),
+        })?;
 
     let rw_active = session_md.privileges_active();
     let rw_possible = session_md.privileges_possible();
@@ -297,17 +306,15 @@ pub(crate) async fn view_profile_diff_confirm_save_post(
         .map_err(|op_err| HtmxError::new(&kopid, op_err, domain_info.clone()))
         .await?;
 
-    match view_profile_get(
+    view_profile_get(
         State(state),
         Extension(kopid),
         VerifiedClientInformation(client_auth_info),
         DomainInfo(domain_info),
     )
-    .await
-    {
-        Ok(_) => Ok(Redirect::to(Urls::Profile.as_ref()).into_response()),
-        Err(e) => Ok(e.into_response()),
-    }
+    .await?;
+
+    Ok(Redirect::to(Urls::Profile.as_ref()).into_response())
 }
 
 #[derive(Deserialize)]

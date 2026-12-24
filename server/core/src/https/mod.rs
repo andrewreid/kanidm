@@ -323,8 +323,8 @@ pub async fn create_https_server(
         .merge(oauth2::route_setup(state.clone()))
         .merge(v1_scim::route_setup())
         .merge(v1::route_setup(state.clone()))
-        .route("/robots.txt", get(generic::robots_txt))
         .merge(v1_session::route_setup())
+        .route("/robots.txt", get(generic::robots_txt))
         .route(
             views::constants::Urls::WellKnownChangePassword.as_ref(),
             get(generic::redirect_to_update_credentials),
@@ -366,6 +366,10 @@ pub async fn create_https_server(
 
     let app = app
         .merge(static_routes)
+        .layer(from_fn_with_state(
+            state.origin.clone(),
+            middleware::origin_check::origin_check_layer,
+        ))
         .layer(from_fn_with_state(
             state.clone(),
             middleware::security_headers::security_headers_layer,
