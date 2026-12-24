@@ -42,13 +42,9 @@ jobs:
             clang \
             lld
 
+      # Keep this as one cargo invocation, as in rust_build.yml.
       - name: Test the workspace
-        run: cargo test --locked --workspace --exclude kanidmd_testkit
-
-      - name: Run server integration tests
-        env:
-          RUST_LOG: info
-        run: cargo test --locked -p kanidmd_testkit --test integration_test -- --test-threads=1
+        run: cargo test --locked --workspace
 
       - name: Build the workspace
         run: cargo build --locked --workspace
