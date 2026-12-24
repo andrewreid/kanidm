@@ -544,15 +544,21 @@ impl QueryServerWriteV1 {
     )]
     pub async fn handle_logout(
         &self,
-        client_auth_info: ClientAuthInfo,
+        mut client_auth_info: ClientAuthInfo,
         eventid: Uuid,
     ) -> Result<(), OperationError> {
         let ct = duration_from_epoch_now();
         let mut idms_prox_write = self.idms.proxy_write(ct).await?;
 
+        // A client certificate is not a session that can end. If the request also has a bearer
+        // token, then that is the session to log out.
+        client_auth_info.ignore_client_cert();
+        // Any error is returned again and handled below.
+        let _ = idms_prox_write.pre_validate_client_auth_info(&mut client_auth_info, ct);
+
         // We specifically need a uat here to assess the auth type!
         let validate_result =
-            idms_prox_write.validate_client_auth_info_to_ident(client_auth_info, ct);
+            idms_prox_write.validate_client_auth_info_to_ident(client_auth_info.clone(), ct);
 
         let ident = match validate_result {
             Ok(ident) => ident,
@@ -581,7 +587,7 @@ impl QueryServerWriteV1 {
         };
 
         idms_prox_write
-            .account_destroy_session_token(&dte)
+            .account_logout(&dte, &client_auth_info, ct)
             .and_then(|r| idms_prox_write.commit().map(|_| r))
     }
 

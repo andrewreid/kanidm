@@ -90,8 +90,14 @@ pub async fn setup_async_test(mut config: Configuration) -> AsyncTestEnvironment
     });
 
     #[allow(clippy::expect_used)]
-    let addr =
-        Url::from_str(&format!("http://localhost:{port}")).expect("Failed to parse origin URL");
+    let addr = {
+        let scheme = if config.tls_config.is_some() {
+            "https"
+        } else {
+            "http"
+        };
+        Url::from_str(&format!("{scheme}://localhost:{port}")).expect("Failed to parse origin URL")
+    };
 
     let ldap_url = if config.ldapbindaddress.is_some() {
         let ldapport = port_loop();
@@ -103,6 +109,9 @@ pub async fn setup_async_test(mut config: Configuration) -> AsyncTestEnvironment
     } else {
         None
     };
+
+    // Test certificates are self-signed.
+    let accept_invalid_certs = config.tls_config.is_some();
 
     // Setup the address and origin..
     let http_sock_addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1)), port);
@@ -124,6 +133,7 @@ pub async fn setup_async_test(mut config: Configuration) -> AsyncTestEnvironment
     let rsclient = match KanidmClientBuilder::new()
         .address(addr.to_string())
         .enable_native_ca_roots(false)
+        .danger_accept_invalid_certs(accept_invalid_certs)
         .no_proxy()
         .build()
     {

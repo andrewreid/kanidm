@@ -1549,9 +1549,12 @@ impl QueryServerReadV1 {
         idms_prox_read
             .validate_client_auth_info_to_ident(client_auth_info, ct)
             .map(|_| ())
-            .map_err(|e| {
-                error!("Invalid identity: {:?}", e);
-                e
+            .inspect_err(|err| match err {
+                // These are normal results of this check.
+                OperationError::NotAuthenticated | OperationError::SessionExpired => {
+                    debug!(?err, "No valid session")
+                }
+                err => error!(?err, "Invalid identity"),
             })
     }
 

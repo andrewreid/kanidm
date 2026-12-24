@@ -1,5 +1,6 @@
 use kanidm_proto::internal::UiHint;
 use std::collections::BTreeSet;
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 #[derive(Debug, Clone)]
@@ -7,13 +8,11 @@ pub struct AuthenticatedSessionMetadata {
     pub session_id: Uuid,
     // #[serde(with = "time::serde::timestamp")]
     // pub issued_at: time::OffsetDateTime,
-    // /// If none, there is no expiry, and this is always valid. If there is
-    // /// an expiry, check that the current time < expiry.
-    // #[serde(with = "time::serde::timestamp::option")]
-    // pub expiry: Option<time::OffsetDateTime>,
+    /// When the session expires. If none, there is no expiry.
+    pub expiry: Option<OffsetDateTime>,
     // pub purpose: UatPurpose,
     pub uuid: Uuid,
-    // pub displayname: String,
+    pub displayname: String,
     pub spn: String,
     // pub mail_primary: Option<String>,
     pub ui_hints: BTreeSet<UiHint>,
@@ -24,8 +23,8 @@ pub struct AuthenticatedSessionMetadata {
 
 #[derive(Debug, Clone, Copy)]
 pub enum PrivilegesActive {
-    /// This session has active read write privs.
-    True,
+    /// This session has active read write privs, until the expiry.
+    True { expiry: OffsetDateTime },
     /// This session can become read-write, but requires reauth to proceed.
     ReauthRequired,
     /// This session has no privileges and is read only
@@ -38,7 +37,7 @@ impl AuthenticatedSessionMetadata {
     /// process.
     pub fn privileges_possible(&self) -> bool {
         match self.privileges {
-            PrivilegesActive::True | PrivilegesActive::ReauthRequired => true,
+            PrivilegesActive::True { .. } | PrivilegesActive::ReauthRequired => true,
             PrivilegesActive::False => false,
         }
     }
@@ -47,7 +46,7 @@ impl AuthenticatedSessionMetadata {
     /// if the session *could* become read-write.
     pub fn privileges_active(&self) -> bool {
         match &self.privileges {
-            PrivilegesActive::True => true,
+            PrivilegesActive::True { .. } => true,
             PrivilegesActive::ReauthRequired | PrivilegesActive::False => false,
         }
     }
@@ -56,7 +55,7 @@ impl AuthenticatedSessionMetadata {
     /// required or not.
     pub fn privilege_decision(&self) -> PrivilegeDecision {
         match &self.privileges {
-            PrivilegesActive::True => PrivilegeDecision::Proceed,
+            PrivilegesActive::True { .. } => PrivilegeDecision::Proceed,
             PrivilegesActive::ReauthRequired => PrivilegeDecision::ReauthRequired,
             PrivilegesActive::False => PrivilegeDecision::ReadOnly,
         }

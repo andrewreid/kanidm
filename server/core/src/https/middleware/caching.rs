@@ -8,6 +8,12 @@ use axum::{
 /// Adds `no-cache max-age=0` to the response headers.
 pub async fn dont_cache_me(request: Request<Body>, next: Next) -> Response {
     let mut response = next.run(request).await;
+    set_dont_cache(&mut response);
+    response
+}
+
+/// Prevent this response from being cached.
+pub fn set_dont_cache(response: &mut Response) {
     response.headers_mut().insert(
         header::CACHE_CONTROL,
         HeaderValue::from_static("no-store, no-cache, max-age=0"),
@@ -15,8 +21,6 @@ pub async fn dont_cache_me(request: Request<Body>, next: Next) -> Response {
     response
         .headers_mut()
         .insert(header::PRAGMA, HeaderValue::from_static("no-cache"));
-
-    response
 }
 
 /// Adds a cache control header of 300 seconds to the response headers.

@@ -16,6 +16,7 @@ const X_FORWARDED_FOR_HEADER: HeaderName = HeaderName::from_static(X_FORWARDED_F
 
 pub(crate) mod caching;
 pub(crate) mod compression;
+pub(crate) mod origin_check;
 pub(crate) mod security_headers;
 
 // the version middleware injects
@@ -31,14 +32,14 @@ pub async fn version_middleware(request: Request<Body>, next: Next) -> Response 
 }
 
 #[cfg(any(test, debug_assertions))]
-/// This is a debug middleware to ensure that /v1/ endpoints only return JSON
+/// This is a debug middleware to ensure that /v1/ endpoints only return JSON, except for images.
 #[instrument(level = "trace", name = "are_we_json_yet", skip_all)]
 pub async fn are_we_json_yet(request: Request<Body>, next: Next) -> Response {
     let uri = request.uri().path().to_string();
 
     let response = next.run(request).await;
 
-    if uri.starts_with("/v1") && response.status().is_success() {
+    if uri.starts_with("/v1") && uri != "/v1/site/image" && response.status().is_success() {
         let headers = response.headers();
         assert!(headers.contains_key(axum::http::header::CONTENT_TYPE));
         assert!(

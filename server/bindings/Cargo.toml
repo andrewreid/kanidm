@@ -15,5 +15,6 @@ test = true
 doctest = false
 
 [dependencies]
+time = { workspace = true }
 uuid = { workspace = true }
 kanidm_proto = { workspace = true }

@@ -62,6 +62,7 @@ mod v1;
 mod v1_domain;
 mod v1_oauth2;
 mod v1_scim;
+mod v1_session;
 mod views;
 
 struct ServerContext {
@@ -298,7 +299,8 @@ pub async fn create_https_server(
         csp_header_no_form_action,
         origin: config.origin,
         domain: config.domain.clone(),
-        secure_cookies: config.integration_test_config.is_none(),
+        // Integration tests use plaintext, unless they configure TLS.
+        secure_cookies: config.integration_test_config.is_none() || config.tls_config.is_some(),
         logging_pipeline,
     };
 
@@ -322,6 +324,7 @@ pub async fn create_https_server(
         .merge(oauth2::route_setup(state.clone()))
         .merge(v1_scim::route_setup())
         .merge(v1::route_setup(state.clone()))
+        .merge(v1_session::route_setup())
         .route("/robots.txt", get(generic::robots_txt))
         .route(
             views::constants::Urls::WellKnownChangePassword.as_ref(),
@@ -364,6 +367,10 @@ pub async fn create_https_server(
 
     let app = app
         .merge(static_routes)
+        .layer(from_fn_with_state(
+            state.origin.clone(),
+            middleware::origin_check::origin_check_layer,
+        ))
         .layer(from_fn_with_state(
             state.clone(),
             middleware::security_headers::security_headers_layer,

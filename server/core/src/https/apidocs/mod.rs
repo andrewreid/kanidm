@@ -1,7 +1,7 @@
 use axum::{middleware::from_fn, response::Redirect, routing::get, Router};
 use kanidm_proto::{attribute, internal, scim_v1, v1};
 use utoipa::{
-    openapi::security::{HttpAuthScheme, HttpBuilder, SecurityScheme},
+    openapi::security::{ApiKey, ApiKeyValue, HttpAuthScheme, HttpBuilder, SecurityScheme},
     Modify, OpenApi,
 };
 use utoipa_swagger_ui::SwaggerUi;
@@ -27,7 +27,13 @@ impl Modify for SecurityAddon {
                         .bearer_format("JWT")
                         .build(),
                 ),
-            )
+            );
+            components.add_security_scheme(
+                "bearer_cookie",
+                SecurityScheme::ApiKey(ApiKey::Cookie(ApiKeyValue::new(
+                    internal::COOKIE_BEARER_TOKEN,
+                ))),
+            );
         }
     }
 }
@@ -184,6 +190,7 @@ impl Modify for SecurityAddon {
         super::v1::domain_attr_get,
         super::v1::domain_attr_put,
         super::v1::domain_attr_delete,
+        super::v1_domain::image_get,
         super::v1_domain::image_post,
         super::v1_domain::image_delete,
 
@@ -210,7 +217,10 @@ impl Modify for SecurityAddon {
         super::v1::auth,
         super::v1::auth_valid,
         super::v1::logout,
+        super::v1::logout_post,
         super::v1::reauth,
+        super::v1_session::site_get,
+        super::v1_session::session_get,
         super::v1_scim::sync_account_get,
         super::v1_scim::sync_account_post,
         super::v1_scim::sync_account_id_get,
@@ -322,6 +332,9 @@ impl Modify for SecurityAddon {
             // terrible workaround for other things
             response_schema::Jwk,
             response_schema::ScimComplexAttr,
+            super::v1_session::SessionInfo,
+            super::v1_session::SessionPrivilege,
+            super::v1_session::SiteInfo,
             WebError,
         )
     ),

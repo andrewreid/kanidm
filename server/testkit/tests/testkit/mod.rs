@@ -12,5 +12,6 @@ mod person;
 mod proto_v1_test;
 mod scim_test;
 mod service_account;
+mod session;
 mod system;
 mod unix;

@@ -238,14 +238,22 @@ impl ValueSetSession {
 impl ValueSetT for ValueSetSession {
     fn insert_checked(&mut self, value: Value) -> Result<bool, OperationError> {
         match value {
-            Value::Session(u, m) => {
-                if let BTreeEntry::Vacant(e) = self.map.entry(u) {
+            Value::Session(u, m) => match self.map.entry(u) {
+                BTreeEntry::Vacant(e) => {
                     e.insert(m);
                     Ok(true)
-                } else {
-                    Ok(false)
                 }
-            }
+                // A session can be revoked before it is recorded. Take the details from its
+                // record, but it must remain revoked.
+                BTreeEntry::Occupied(mut e)
+                    if matches!(e.get().state, SessionState::RevokedAt(_)) =>
+                {
+                    let state = e.get().state;
+                    e.insert(Session { state, ..m });
+                    Ok(true)
+                }
+                BTreeEntry::Occupied(_) => Ok(false),
+            },
             _ => Err(OperationError::InvalidValueState),
         }
     }

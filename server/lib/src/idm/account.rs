@@ -9,13 +9,14 @@ use crate::{
     event::SearchEvent,
     idm::{
         application::Application,
+        authentication::ClientAuthInfo,
         ldap::{LdapBoundToken, LdapSession},
         server::{IdmServerProxyReadTransaction, IdmServerProxyWriteTransaction},
     },
-    modify::{ModifyInvalid, ModifyList},
+    modify::{Modify, ModifyInvalid, ModifyList},
     prelude::*,
     schema::SchemaTransaction,
-    value::{IntentTokenState, PartialValue, SessionState, Value},
+    value::{AuthType, IntentTokenState, PartialValue, Session, SessionScope, SessionState, Value},
 };
 use kanidm_lib_crypto::CryptoPolicy;
 use kanidm_proto::{
@@ -25,6 +26,7 @@ use kanidm_proto::{
         UnixUserToken,
     },
 };
+use kanidmd_lib_bindings::session::AuthenticatedSessionMetadata;
 use sshkey_attest::proto::PublicKey as SshPublicKey;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -992,6 +994,78 @@ impl IdmServerProxyWriteTransaction<'_> {
             .map_err(|e| {
                 admin_error!("Failed to destroy user auth token {:?}", e);
                 e
+            })
+    }
+
+    /// End the session that made this request. The event must be for that same session.
+    pub fn account_logout(
+        &mut self,
+        dte: &DestroySessionTokenEvent,
+        client_auth_info: &ClientAuthInfo,
+        ct: Duration,
+    ) -> Result<(), OperationError> {
+        match self.account_destroy_session_token(dte) {
+            // Client certificates are never recorded as sessions, and API tokens don't have
+            // session metadata. Any other session was issued too recently to be recorded.
+            Err(OperationError::NoMatchingEntries) if client_auth_info.client_cert.is_none() => {
+                let session = client_auth_info
+                    .pre_validated_session_metadata()
+                    .map_err(|_| OperationError::NoMatchingEntries)?;
+                self.revoke_unrecorded_session(session, ct)
+            }
+            result => result,
+        }
+    }
+
+    /// Revoke an interactive session that isn't recorded on its account yet. Sessions are recorded
+    /// by a delayed action, and are valid without a record during [AUTH_TOKEN_GRACE_WINDOW].
+    ///
+    /// This writes a revoked record in its place. The delayed action completes the details of that
+    /// record when it arrives, and keeps the session revoked.
+    fn revoke_unrecorded_session(
+        &mut self,
+        session: &AuthenticatedSessionMetadata,
+        ct: Duration,
+    ) -> Result<(), OperationError> {
+        let record = Value::Session(
+            session.session_id,
+            Session {
+                label: "Auth Session".to_string(),
+                state: session
+                    .expiry
+                    .map(SessionState::ExpiresAt)
+                    .unwrap_or(SessionState::NeverExpires),
+                issued_at: OffsetDateTime::UNIX_EPOCH + ct,
+                issued_by: IdentityId::User(session.uuid),
+                // The credential and its type are only known to the delayed action, which replaces
+                // these details when it arrives.
+                cred_id: Uuid::nil(),
+                type_: AuthType::Password,
+                scope: if session.privileges_possible() {
+                    SessionScope::PrivilegeCapable
+                } else {
+                    SessionScope::ReadOnly
+                },
+                ext_metadata: Default::default(),
+            },
+        );
+
+        // Removing a session is what marks it as revoked.
+        let modlist = ModifyList::new_list(vec![
+            Modify::Present(Attribute::UserAuthTokenSession, record),
+            Modify::Removed(
+                Attribute::UserAuthTokenSession,
+                PartialValue::Refer(session.session_id),
+            ),
+        ]);
+
+        self.qs_write
+            .internal_modify(
+                &filter!(f_eq(Attribute::Uuid, PartialValue::Uuid(session.uuid))),
+                &modlist,
+            )
+            .inspect_err(|err| {
+                error!(?err, "Failed to revoke unrecorded session");
             })
     }
 

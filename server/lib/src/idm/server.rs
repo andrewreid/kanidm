@@ -492,15 +492,16 @@ pub trait IdmServerTransaction<'a> {
             (Some(client_cert_info), _) => {
                 self.client_certificate_to_user_auth_token(client_cert_info, ct)
             }
-            (None, Some(token)) => {
-                match self.validate_and_parse_token_to_identity_token(token, ct)? {
-                    Token::UserAuthToken(uat) => Ok(uat),
-                    Token::ApiToken(_apit, _entry) => {
-                        debug!("Unable to process non user auth token");
-                        Err(OperationError::NotAuthenticated)
-                    }
+            // Errors must reach the match below, so that an expired token is recorded as such.
+            (None, Some(token)) => match self.validate_and_parse_token_to_identity_token(token, ct)
+            {
+                Ok(Token::UserAuthToken(uat)) => Ok(uat),
+                Ok(Token::ApiToken(_apit, _entry)) => {
+                    debug!("Unable to process non user auth token");
+                    Err(OperationError::NotAuthenticated)
                 }
-            }
+                Err(err) => Err(err),
+            },
             (None, None) => {
                 debug!("No client certificate or bearer tokens were supplied");
                 Err(OperationError::NotAuthenticated)
@@ -513,7 +514,7 @@ pub trait IdmServerTransaction<'a> {
                 let odt_ct = OffsetDateTime::UNIX_EPOCH + ct;
                 let privileges = match uat.purpose {
                     UatPurpose::ReadWrite { expiry: Some(exp) } if odt_ct < exp => {
-                        PrivilegesActive::True
+                        PrivilegesActive::True { expiry: exp }
                     }
                     // The privileges have expired, or are not yet activated on this session.
                     UatPurpose::ReadWrite { expiry: Some(_) }
@@ -523,7 +524,9 @@ pub trait IdmServerTransaction<'a> {
 
                 let session_info = AuthenticatedSessionMetadata {
                     session_id: uat.session_id,
+                    expiry: uat.expiry,
                     uuid: uat.uuid,
+                    displayname: uat.displayname.clone(),
                     spn: uat.spn.clone(),
                     ui_hints: uat.ui_hints.clone(),
                     privileges,
@@ -597,8 +600,15 @@ pub trait IdmServerTransaction<'a> {
                 .get_qs_txn()
                 .internal_search_uuid(apit.account_id)
                 .map_err(|err| {
-                    security_info!(?err, "Account associated with api token no longer exists.");
-                    OperationError::NotAuthenticated
+                    security_info!(
+                        ?err,
+                        "Unable to find the account associated with api token."
+                    );
+                    match err {
+                        OperationError::NoMatchingEntries => OperationError::NotAuthenticated,
+                        // A failure of the search says nothing about the token.
+                        err => err,
+                    }
                 })?;
 
             return Ok(Token::ApiToken(apit, entry));
@@ -613,16 +623,17 @@ pub trait IdmServerTransaction<'a> {
                 PartialValue::Refer(session_id)
             ));
 
-            let mut entry = self.get_qs_txn().internal_search(filter).map_err(|err| {
-                security_info!(
-                    ?err,
-                    "Account or session associated with session token no longer exists."
-                );
-                OperationError::NotAuthenticated
-            })?;
+            let mut entry = self
+                .get_qs_txn()
+                .internal_search(filter)
+                .inspect_err(|err| {
+                    error!(?err, "Unable to search for the session token.");
+                })?;
 
             let entry = entry.pop().ok_or_else(|| {
-                security_info!("Search result failed to return a valid entry.");
+                security_info!(
+                    "Account or session associated with session token no longer exists."
+                );
                 OperationError::NotAuthenticated
             })?;
 
@@ -4225,6 +4236,175 @@ mod tests {
         assert!(!ident.has_claim("authclass_mfa"));
         // Does NOT have this
         assert!(!ident.has_claim("authclass_single"));
+    }
+
+    #[idm_test]
+    async fn test_idm_session_metadata(idms: &IdmServer, _idms_delayed: &mut IdmServerDelayed) {
+        use compact_jwt::Jws;
+        use kanidm_proto::internal::{UatPurpose, UserAuthToken};
+        use kanidmd_lib_bindings::session::PrivilegesActive;
+
+        let ct = Duration::from_secs(TEST_CURRENT_TIME);
+        let mut idms_prox_write = idms.proxy_write(ct).await.unwrap();
+
+        idms_prox_write
+            .qs_write
+            .internal_create(vec![E_TESTPERSON_1.clone()])
+            .expect("Failed to create test person");
+
+        let account = idms_prox_write
+            .target_to_account(UUID_TESTPERSON_1)
+            .expect("account must exist");
+
+        let mut session_metadata = |uat: &UserAuthToken, ct: Duration| {
+            let jws = Jws::into_json(uat).expect("Unable to serialise uat");
+            let token = idms_prox_write
+                .qs_write
+                .get_domain_key_object_handle()
+                .and_then(|key_object| key_object.jws_es256_sign(&jws, ct))
+                .expect("Unable to sign uat");
+            let mut client_auth_info = ClientAuthInfo::from(token);
+            idms_prox_write
+                .pre_validate_client_auth_info(&mut client_auth_info, ct)
+                .expect("Unable to validate token");
+            client_auth_info
+                .pre_validated_session_metadata()
+                .cloned()
+                .expect("No session metadata")
+        };
+
+        let policy = ResolvedAccountPolicy::test_policy();
+        let uat = |scope| {
+            account
+                .to_userauthtoken(Uuid::new_v4(), scope, ct, &policy)
+                .expect("Unable to create uat")
+        };
+
+        // Active privileges, up to the exact time that they expire.
+        let mut elevated = uat(SessionScope::PrivilegeCapable);
+        let privilege_expiry = ct + Duration::from_secs(60);
+        let odt_privilege_expiry = OffsetDateTime::UNIX_EPOCH + privilege_expiry;
+        elevated.purpose = UatPurpose::ReadWrite {
+            expiry: Some(odt_privilege_expiry),
+        };
+
+        let session = session_metadata(&elevated, privilege_expiry - Duration::from_secs(1));
+        assert_eq!(session.displayname, elevated.displayname);
+        assert!(session.expiry.is_some());
+        assert_eq!(session.expiry, elevated.expiry);
+        assert!(matches!(
+            session.privileges,
+            PrivilegesActive::True { expiry } if expiry == odt_privilege_expiry
+        ));
+
+        let session = session_metadata(&elevated, privilege_expiry);
+        assert!(matches!(
+            session.privileges,
+            PrivilegesActive::ReauthRequired
+        ));
+
+        // Not elevated.
+        let session = session_metadata(&uat(SessionScope::PrivilegeCapable), ct);
+        assert!(matches!(
+            session.privileges,
+            PrivilegesActive::ReauthRequired
+        ));
+
+        // Read only, and without an expiry.
+        let mut read_only = uat(SessionScope::ReadOnly);
+        read_only.expiry = None;
+        let session = session_metadata(&read_only, ct);
+        assert!(matches!(session.privileges, PrivilegesActive::False));
+        assert_eq!(session.expiry, None);
+    }
+
+    /// Logging out must end a session even if it happens before the session is recorded.
+    #[idm_test]
+    async fn test_idm_logout_before_session_recorded(
+        idms: &IdmServer,
+        idms_delayed: &mut IdmServerDelayed,
+    ) {
+        let ct = Duration::from_secs(TEST_CURRENT_TIME);
+        init_testperson_w_password(idms, TEST_PASSWORD)
+            .await
+            .expect("Failed to setup test person");
+
+        // Another session of the same person, which is recorded.
+        let other_token = check_testperson_password(idms, TEST_PASSWORD, ct).await;
+        let da = idms_delayed.try_recv().expect("invalid");
+        assert_eq!(idms.delayed_action(ct, da).await, Ok(true));
+
+        let token = check_testperson_password(idms, TEST_PASSWORD, ct).await;
+
+        // Hold the record of the session.
+        let da = idms_delayed.try_recv().expect("invalid");
+        let DelayedAction::AuthSessionRecord(asr) = &da else {
+            panic!("Not a session record");
+        };
+        let (target_uuid, session_id) = (asr.target_uuid, asr.session_id);
+        let details = (asr.issued_at, asr.cred_id, asr.scope, asr.type_);
+        // Log out later than the session was issued.
+        let ct = ct + Duration::from_secs(1);
+
+        let mut idms_prox_write = idms.proxy_write(ct).await.unwrap();
+        let mut client_auth_info = ClientAuthInfo::from(token.clone());
+        idms_prox_write
+            .pre_validate_client_auth_info(&mut client_auth_info, ct)
+            .expect("Failed to validate token");
+        let ident = idms_prox_write
+            .validate_client_auth_info_to_ident(client_auth_info.clone(), ct)
+            .expect("Session must be valid");
+        let dte = DestroySessionTokenEvent {
+            target: ident.get_uuid(),
+            token_id: ident.get_session_id(),
+            ident,
+        };
+        idms_prox_write
+            .account_logout(&dte, &client_auth_info, ct)
+            .expect("Failed to log out");
+        idms_prox_write.commit().expect("Failed to commit");
+
+        let is_expired = async || {
+            let mut idms_prox_read = idms.proxy_read().await.unwrap();
+            matches!(
+                idms_prox_read.validate_client_auth_info_to_ident(token.clone().into(), ct),
+                Err(OperationError::SessionExpired)
+            )
+        };
+        assert!(is_expired().await);
+
+        // The record arrives, and must not restore the session.
+        assert_eq!(idms.delayed_action(ct, da).await, Ok(true));
+        assert!(is_expired().await);
+
+        // This does not affect the other session, even when its record is required.
+        let mut idms_prox_read = idms.proxy_read().await.unwrap();
+        idms_prox_read
+            .validate_client_auth_info_to_ident(
+                other_token.into(),
+                ct + AUTH_TOKEN_GRACE_WINDOW * 2,
+            )
+            .expect("The other session must remain valid");
+
+        // The revoked session has the details from the record.
+        let entry = idms_prox_read
+            .qs_read
+            .internal_search_uuid(target_uuid)
+            .expect("Failed to get account");
+        let session = entry
+            .get_ava_as_session_map(Attribute::UserAuthTokenSession)
+            .and_then(|sessions| sessions.get(&session_id))
+            .expect("Session is not recorded");
+        assert!(matches!(session.state, SessionState::RevokedAt(_)));
+        assert_eq!(
+            (
+                session.issued_at,
+                session.cred_id,
+                session.scope,
+                session.type_
+            ),
+            details
+        );
     }
 
     #[idm_test]
