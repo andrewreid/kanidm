@@ -266,12 +266,15 @@ Ends the session and clears the bearer, in-progress login, OAuth2 request and cr
 even when the session has already expired, matching the current UI. It returns `200` with a `null` body and is safe to
 repeat.
 
-Sessions are recorded shortly after they are issued. Logging out before then also ends the session, and the later record
-does not restore it.
+Sessions are recorded shortly after they are issued. Logging out before then also ends the session. The later record
+completes the details of the revoked session and does not restore it.
+
+A TLS client certificate is not a session that can end. If a request has both a certificate and a bearer token, logout
+ends the session of the bearer token.
 
 The cookies are cleared whether or not the request included them. The JSON API and the current UI use the same name for
 their in-progress login cookies but a different domain and path, so both are cleared. One function does this for the
-JSON API and the current UI.
+JSON API and the current UI. It also clears the domain-wide bearer cookie that earlier versions set.
 
 `GET /v1/logout` remains because `kanidm_client` uses it, and gains the same cookie clearing.
 

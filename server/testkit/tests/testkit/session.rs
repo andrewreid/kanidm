@@ -223,9 +223,15 @@ fn assert_session_cookies_cleared(response: &Response) {
     let cookies = set_cookies(response);
     cookies.iter().for_each(|cookie| assert_removed(cookie));
 
-    let bearer = find_cookie(&cookies, "bearer");
-    assert!(has_attribute(bearer, "Path=/"));
-    assert!(is_host_only(bearer));
+    // Including the domain-wide cookie of earlier versions.
+    let bearer: Vec<_> = cookies
+        .iter()
+        .filter(|c| c.starts_with("bearer="))
+        .collect();
+    assert_eq!(bearer.len(), 2);
+    assert!(bearer.iter().all(|c| has_attribute(c, "Path=/")));
+    assert!(bearer.iter().any(|c| is_host_only(c)));
+    assert!(bearer.iter().any(|c| has_attribute(c, "Domain=localhost")));
 
     for name in ["o2-authreq", "cu-session-token"] {
         let cookie = find_cookie(&cookies, name);
@@ -262,7 +268,8 @@ async fn create_person(rsclient: &KanidmClient) {
 }
 
 /// The IDs of all recorded sessions of the test person, using one of those sessions. Sessions are
-/// recorded shortly after they are issued, so this waits for the expected number.
+/// recorded shortly after they are issued, so this waits for the expected number. A session can
+/// only be elevated once it is recorded.
 async fn recorded_sessions(browser: &Browser<'_>, bearer: &str, count: usize) -> Vec<String> {
     let path = format!("/v1/account/{NOT_ADMIN_TEST_USERNAME}/_user_auth_token");
     for _ in 0..50 {
@@ -326,6 +333,7 @@ async fn test_session_states(rsclient: &KanidmClient) {
     );
 
     // After elevation. This does not extend the session.
+    recorded_sessions(&browser, &bearer, 1).await;
     let elevated = browser
         .cookie_reauth(&bearer, NOT_ADMIN_TEST_PASSWORD)
         .await;
@@ -378,6 +386,8 @@ async fn test_session_expiry_and_revocation(rsclient: &KanidmClient) {
     let bearer = browser
         .cookie_login(NOT_ADMIN_TEST_USERNAME, NOT_ADMIN_TEST_PASSWORD)
         .await;
+    // Including the revoked session.
+    recorded_sessions(&browser, &bearer, 2).await;
     let bearer = browser
         .cookie_reauth(&bearer, NOT_ADMIN_TEST_PASSWORD)
         .await;
@@ -401,6 +411,13 @@ async fn test_session_expiry_and_revocation(rsclient: &KanidmClient) {
         .await;
     sleep(Duration::from_secs(3)).await;
     assert_eq!(browser.session(Some(&bearer)).await, expired);
+
+    // The profile page leads to the login page.
+    let response = browser
+        .send(Method::GET, "/ui/profile", Some(&bearer))
+        .await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(response.headers()[header::LOCATION], "/ui");
 
     for (method, path, status) in [
         (Method::POST, "/v1/logout", StatusCode::OK),
@@ -806,6 +823,7 @@ async fn test_origin_check_credential_pages(rsclient: &KanidmClient) {
     let bearer = browser
         .cookie_login(NOT_ADMIN_TEST_USERNAME, NOT_ADMIN_TEST_PASSWORD)
         .await;
+    recorded_sessions(&browser, &bearer, 1).await;
     let bearer = browser
         .cookie_reauth(&bearer, NOT_ADMIN_TEST_PASSWORD)
         .await;
@@ -1019,6 +1037,18 @@ async fn test_client_certificate() {
     let session = with_cert.session(Some(&bearer)).await;
     assert_eq!(&session["uuid"], person_uuid);
     assert_eq!(session["privilege"], json!({ "state": "read_only" }));
+
+    // Logging out ends the session of the bearer token, and does not affect the certificate.
+    for cookie in [Some(bearer.as_str()), None] {
+        let response = with_cert.send(Method::POST, "/v1/logout", cookie).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_session_cookies_cleared(&response);
+    }
+    assert_eq!(
+        without_cert.session(Some(&bearer)).await,
+        json!({ "state": "expired" })
+    );
+    assert_eq!(&with_cert.session(None).await["uuid"], person_uuid);
 
     env.core_handle.shutdown().await;
 }

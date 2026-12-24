@@ -492,15 +492,16 @@ pub trait IdmServerTransaction<'a> {
             (Some(client_cert_info), _) => {
                 self.client_certificate_to_user_auth_token(client_cert_info, ct)
             }
-            (None, Some(token)) => {
-                match self.validate_and_parse_token_to_identity_token(token, ct)? {
-                    Token::UserAuthToken(uat) => Ok(uat),
-                    Token::ApiToken(_apit, _entry) => {
-                        debug!("Unable to process non user auth token");
-                        Err(OperationError::NotAuthenticated)
-                    }
+            // Errors must reach the match below, so that an expired token is recorded as such.
+            (None, Some(token)) => match self.validate_and_parse_token_to_identity_token(token, ct)
+            {
+                Ok(Token::UserAuthToken(uat)) => Ok(uat),
+                Ok(Token::ApiToken(_apit, _entry)) => {
+                    debug!("Unable to process non user auth token");
+                    Err(OperationError::NotAuthenticated)
                 }
-            }
+                Err(err) => Err(err),
+            },
             (None, None) => {
                 debug!("No client certificate or bearer tokens were supplied");
                 Err(OperationError::NotAuthenticated)

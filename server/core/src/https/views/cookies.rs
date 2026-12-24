@@ -80,14 +80,16 @@ pub(crate) fn destroy_api_auth_session(jar: CookieJar, state: &ServerState) -> C
 /// Remove every cookie that belongs to a session. The cookies are removed even if the request
 /// did not include them, because some of them are not sent to every path.
 ///
-/// This returns headers and not a [CookieJar] as the JSON API and web UI use the same name for
-/// their in-progress login cookies, and a jar can only hold one cookie for each name.
+/// This returns headers and not a [CookieJar] as some of these cookies have the same name and a
+/// different domain or path, and a jar can only hold one cookie for each name.
 pub(crate) fn destroy_session_cookies(
     state: &ServerState,
 ) -> AppendHeaders<Vec<(HeaderName, String)>> {
     AppendHeaders(
         [
             new_bearer(state, String::new()),
+            // Earlier versions set this cookie for the whole domain, and it is persistent.
+            new_cookie(state, COOKIE_BEARER_TOKEN, String::new()),
             new_api_auth_session(state, String::new()),
             new_cookie(state, COOKIE_AUTH_SESSION_ID, String::new()),
             new_cookie(state, COOKIE_OAUTH2_REQ, String::new()),

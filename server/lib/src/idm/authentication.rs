@@ -222,6 +222,14 @@ impl ClientAuthInfo {
         self.bearer_token_jwe.as_ref()
     }
 
+    /// Use only the bearer token, if there is one. A client certificate otherwise has precedence.
+    pub fn ignore_client_cert(&mut self) {
+        if self.client_cert.take().is_some() {
+            // This was for the certificate.
+            self.pre_validated_token = PreValidationStatus::None;
+        }
+    }
+
     pub fn pre_validated_session_metadata(
         &self,
     ) -> Result<&AuthenticatedSessionMetadata, OperationError> {
