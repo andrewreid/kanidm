@@ -23,7 +23,11 @@
 
 @layer base {
   * {
-    @apply border-border outline-ring/50;
+    @apply border-border;
+  }
+  :focus-visible {
+    outline: 3px solid var(--ring);
+    outline-offset: 2px;
   }
   /* The theme is applied by script. Until then, the browser chooses the colours of the page. */
   html.light {
@@ -33,7 +37,7 @@
     color-scheme: dark;
   }
   html:is(.light, .dark) body {
-    @apply bg-background text-foreground;
+    @apply bg-background text-base text-foreground;
   }
 }
 

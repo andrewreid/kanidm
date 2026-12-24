@@ -1,3 +1,6 @@
+import "@fontsource-variable/ibm-plex-sans/wght.css";
+import "@fontsource/ibm-plex-mono/400.css";
+import "@fontsource/ibm-plex-mono/500.css";
 import "@/styles/app.css";
 import "@/i18n";
 import { CSPProvider } from "@base-ui/react/csp-provider";

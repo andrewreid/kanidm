@@ -1,61 +1,102 @@
 /*
- * Every theme value of the web client. These are the shadcn/ui defaults for the neutral base colour,
- * until a design is approved. Components use the names and never the values.
+ * Every theme value of the web client. Components use the names and never the values.
+ *
+ * All pairs of text and background meet WCAG AA in both themes. Check the contrast again after
+ * changing a colour.
  */
 
 :root {
-  --font-sans: ui-sans-serif, system-ui, sans-serif;
-  --radius: 0.625rem;
+  --background: #f4f6fa;
+  --foreground: #1b2340;
+  --card: #ffffff;
+  --card-foreground: var(--foreground);
+  --popover: var(--card);
+  --popover-foreground: var(--foreground);
+  --primary: #2a3455;
+  --primary-foreground: #ffffff;
+  --secondary: #e9edf6;
+  --secondary-foreground: var(--foreground);
+  --muted: var(--secondary);
+  --muted-foreground: #566080;
+  --accent: var(--secondary);
+  --accent-foreground: var(--foreground);
+  --link: #2b4aa0;
+  --destructive: #b3261e;
+  --destructive-soft: #fcebea;
+  --success: #1d6b45;
+  --success-soft: #e2f3ea;
+  --border: #d9deea;
+  --input: #8a94b2;
+  /* At least 3:1 on every background here, in both themes. */
+  --ring: #5f7ee8;
+  --overlay: #0c1020a6;
 
-  --background: oklch(1 0 0);
-  --foreground: oklch(0.145 0 0);
-  --card: oklch(1 0 0);
-  --card-foreground: oklch(0.145 0 0);
-  --popover: oklch(1 0 0);
-  --popover-foreground: oklch(0.145 0 0);
-  --primary: oklch(0.205 0 0);
-  --primary-foreground: oklch(0.985 0 0);
-  --secondary: oklch(0.97 0 0);
-  --secondary-foreground: oklch(0.205 0 0);
-  --muted: oklch(0.97 0 0);
-  --muted-foreground: oklch(0.556 0 0);
-  --accent: oklch(0.97 0 0);
-  --accent-foreground: oklch(0.205 0 0);
-  --destructive: oklch(0.577 0.245 27.325);
-  --border: oklch(0.922 0 0);
-  --input: oklch(0.922 0 0);
-  --ring: oklch(0.708 0 0);
+  /* Only to show that editing is unlocked. */
+  --editing: #ff6600;
+  --editing-foreground: #1b2340;
+  --editing-soft: #fff0e5;
+  --editing-border: #ffb988;
+
+  --sidebar: #2a3455;
+  --sidebar-foreground: #ffffff;
+  --sidebar-item: #dbe1f3;
+  --sidebar-item-hover: #ffffff14;
+  --sidebar-item-current: #ffffff;
+  --sidebar-item-current-foreground: #2a3455;
+  --sidebar-muted: #b9c3e0;
+
+  /* The background of pages without a session, the same in both themes. */
+  --hero: #2a3455;
+  --hero-line: #ffffff1c;
+  /* Behind the logo, which is made for a light background. */
+  --logo: #ffffff;
 }
 
 .dark {
-  --background: oklch(0.145 0 0);
-  --foreground: oklch(0.985 0 0);
-  --card: oklch(0.205 0 0);
-  --card-foreground: oklch(0.985 0 0);
-  --popover: oklch(0.205 0 0);
-  --popover-foreground: oklch(0.985 0 0);
-  --primary: oklch(0.922 0 0);
-  --primary-foreground: oklch(0.205 0 0);
-  --secondary: oklch(0.269 0 0);
-  --secondary-foreground: oklch(0.985 0 0);
-  --muted: oklch(0.269 0 0);
-  --muted-foreground: oklch(0.708 0 0);
-  --accent: oklch(0.269 0 0);
-  --accent-foreground: oklch(0.985 0 0);
-  --destructive: oklch(0.704 0.191 22.216);
-  --border: oklch(1 0 0 / 10%);
-  --input: oklch(1 0 0 / 15%);
-  --ring: oklch(0.556 0 0);
+  --background: #121729;
+  --foreground: #eceffa;
+  --card: #1b2239;
+  --primary: #dfe5f8;
+  --primary-foreground: #1b2340;
+  --secondary: #28304d;
+  --muted-foreground: #a7b0cd;
+  --link: #a9bdff;
+  --destructive: #ff9d94;
+  --destructive-soft: #432328;
+  --success: #8bdcb1;
+  --success-soft: #1b3b30;
+  --border: #333c5c;
+  --editing-soft: #3a2a26;
+  --editing-border: #8a4a20;
+  --sidebar: #0c1020;
+}
+
+@theme {
+  --font-sans: "IBM Plex Sans Variable", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, monospace;
+
+  --text-xs: 0.8125rem;
+  --text-sm: 0.84375rem;
+  --text-base: 0.9375rem;
+  --text-base--line-height: 1.5;
+  --text-lg: 1rem;
+  --text-2xl: 1.625rem;
+  --text-2xl--line-height: 1.25;
+  --text-2xl--letter-spacing: -0.01em;
+
+  --radius-sm: 0.375rem;
+  --radius-md: 0.5rem;
+  --radius-lg: 0.625rem;
+  --radius-xl: 0.75rem;
+
+  /* The sidebar is a menu on screens of up to 760px. */
+  --breakpoint-md: 47.5625rem;
+  --spacing-sidebar: 15.5rem;
+  --container-page: 66.25rem;
+  --container-message: 26.25rem;
 }
 
 @theme inline {
-  --font-sans: var(--font-sans);
-
-  --radius-sm: calc(var(--radius) * 0.6);
-  --radius-md: calc(var(--radius) * 0.8);
-  --radius-lg: var(--radius);
-  --radius-xl: calc(var(--radius) * 1.4);
-
   --color-background: var(--background);
   --color-foreground: var(--foreground);
   --color-card: var(--card);
@@ -70,8 +111,27 @@
   --color-muted-foreground: var(--muted-foreground);
   --color-accent: var(--accent);
   --color-accent-foreground: var(--accent-foreground);
+  --color-link: var(--link);
   --color-destructive: var(--destructive);
+  --color-destructive-soft: var(--destructive-soft);
+  --color-success: var(--success);
+  --color-success-soft: var(--success-soft);
   --color-border: var(--border);
   --color-input: var(--input);
   --color-ring: var(--ring);
+  --color-overlay: var(--overlay);
+  --color-editing: var(--editing);
+  --color-editing-foreground: var(--editing-foreground);
+  --color-editing-soft: var(--editing-soft);
+  --color-editing-border: var(--editing-border);
+  --color-sidebar: var(--sidebar);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar-item: var(--sidebar-item);
+  --color-sidebar-item-hover: var(--sidebar-item-hover);
+  --color-sidebar-item-current: var(--sidebar-item-current);
+  --color-sidebar-item-current-foreground: var(--sidebar-item-current-foreground);
+  --color-sidebar-muted: var(--sidebar-muted);
+  --color-hero: var(--hero);
+  --color-hero-line: var(--hero-line);
+  --color-logo: var(--logo);
 }

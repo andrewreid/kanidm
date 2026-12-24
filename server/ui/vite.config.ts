@@ -61,7 +61,7 @@ export default defineConfig(({ command, mode }) => {
     plugins: [react(), tailwindcss(), serveWithoutTrailingSlash()],
     resolve: { alias: { "@": join(import.meta.dirname, "src") } },
     // The content security policy does not allow fonts from data: URLs.
-    build: { assetsInlineLimit: 0 },
+    build: { assetsInlineLimit: 0, license: true },
     // Vite adds inline scripts and styles in development, so only the built client can be served
     // with the content security policy.
     server,
