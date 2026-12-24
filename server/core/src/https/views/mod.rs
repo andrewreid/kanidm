@@ -21,7 +21,7 @@ use kanidmd_lib::{
 mod admin;
 mod apps;
 pub(crate) mod constants;
-mod cookies;
+pub(crate) mod cookies;
 mod csrf;
 mod enrol;
 mod errors;

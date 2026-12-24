@@ -1,7 +1,7 @@
 use axum::{middleware::from_fn, response::Redirect, routing::get, Router};
 use kanidm_proto::{attribute, internal, scim_v1, v1};
 use utoipa::{
-    openapi::security::{HttpAuthScheme, HttpBuilder, SecurityScheme},
+    openapi::security::{ApiKey, ApiKeyValue, HttpAuthScheme, HttpBuilder, SecurityScheme},
     Modify, OpenApi,
 };
 use utoipa_swagger_ui::SwaggerUi;
@@ -27,7 +27,13 @@ impl Modify for SecurityAddon {
                         .bearer_format("JWT")
                         .build(),
                 ),
-            )
+            );
+            components.add_security_scheme(
+                "bearer_cookie",
+                SecurityScheme::ApiKey(ApiKey::Cookie(ApiKeyValue::new(
+                    internal::COOKIE_BEARER_TOKEN,
+                ))),
+            );
         }
     }
 }
@@ -211,6 +217,7 @@ impl Modify for SecurityAddon {
         super::v1::auth_valid,
         super::v1::logout,
         super::v1::reauth,
+        super::v1::logout_post,
         super::v1_scim::sync_account_get,
         super::v1_scim::sync_account_post,
         super::v1_scim::sync_account_id_get,

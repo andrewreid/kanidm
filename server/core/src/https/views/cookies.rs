@@ -1,22 +1,102 @@
 //! Support Utilities for interacting with cookies.
 
 use crate::https::ServerState;
+use axum::{
+    http::{header::SET_COOKIE, HeaderName},
+    response::AppendHeaders,
+};
 use axum_extra::extract::cookie::{Cookie, CookieJar, SameSite};
 use compact_jwt::{Jws, JwsSigner};
+use kanidm_proto::internal::{
+    COOKIE_AUTH_SESSION_ID, COOKIE_BEARER_TOKEN, COOKIE_CU_SESSION_TOKEN, COOKIE_OAUTH2_REQ,
+};
 use serde::{de::DeserializeOwned, Serialize};
 
-fn new_cookie<'a>(state: &'_ ServerState, ck_id: &'a str, value: String) -> Cookie<'a> {
+/// The in-progress login cookie of the JSON API is only needed by `/v1/auth`.
+const API_AUTH_SESSION_PATH: &str = "/v1";
+
+/// A cookie that is only sent to the host that set it.
+fn new_host_cookie<'a>(state: &'_ ServerState, ck_id: &'a str, value: String) -> Cookie<'a> {
     let mut token_cookie = Cookie::new(ck_id, value);
     token_cookie.set_secure(state.secure_cookies);
     token_cookie.set_same_site(SameSite::Lax);
     // Prevent Document.cookie accessing this. Still works with fetch.
     token_cookie.set_http_only(true);
+    token_cookie.set_path("/");
+    token_cookie
+}
+
+fn new_cookie<'a>(state: &'_ ServerState, ck_id: &'a str, value: String) -> Cookie<'a> {
+    let mut token_cookie = new_host_cookie(state, ck_id, value);
     // We set a domain here because it allows subdomains
     // of the idm to share the cookie. If domain was incorrect
     // then webauthn won't work anyway!
     token_cookie.set_domain(state.domain.clone());
-    token_cookie.set_path("/");
     token_cookie
+}
+
+/// Turn a cookie into its own removal. Browsers identify a cookie by name, domain and path, so
+/// a removal must be built from the same constructor that set the cookie.
+fn into_removal(mut cookie: Cookie<'_>) -> Cookie<'_> {
+    cookie.make_removal();
+    cookie
+}
+
+fn new_bearer(state: &ServerState, token: String) -> Cookie<'static> {
+    new_host_cookie(state, COOKIE_BEARER_TOKEN, token)
+}
+
+fn new_api_auth_session(state: &ServerState, token: String) -> Cookie<'static> {
+    let mut cookie = new_host_cookie(state, COOKIE_AUTH_SESSION_ID, token);
+    cookie.set_same_site(SameSite::Strict);
+    cookie.set_path(API_AUTH_SESSION_PATH);
+    cookie
+}
+
+/// Set the bearer cookie. This is the only function that sets it, for both the JSON API and
+/// the web UI.
+pub(crate) fn add_bearer(jar: CookieJar, state: &ServerState, token: String) -> CookieJar {
+    // The token does not need a signed cookie as it has its own signature.
+    let mut cookie = new_bearer(state, token);
+    // Can be permanent as the token has its own expiration time internally.
+    cookie.make_permanent();
+    jar.add(cookie)
+}
+
+/// Set the in-progress login cookie of the JSON API.
+pub(crate) fn add_api_auth_session(
+    jar: CookieJar,
+    state: &ServerState,
+    token: String,
+) -> CookieJar {
+    jar.add(new_api_auth_session(state, token))
+}
+
+/// Remove the in-progress login cookie of the JSON API.
+pub(crate) fn destroy_api_auth_session(jar: CookieJar, state: &ServerState) -> CookieJar {
+    jar.add(into_removal(new_api_auth_session(state, String::new())))
+}
+
+/// Remove every cookie that belongs to a session. The cookies are removed even if the request
+/// did not include them, because some of them are not sent to every path.
+///
+/// This returns headers and not a [CookieJar] as the JSON API and web UI use the same name for
+/// their in-progress login cookies, and a jar can only hold one cookie for each name.
+pub(crate) fn destroy_session_cookies(
+    state: &ServerState,
+) -> AppendHeaders<Vec<(HeaderName, String)>> {
+    AppendHeaders(
+        [
+            new_bearer(state, String::new()),
+            new_api_auth_session(state, String::new()),
+            new_cookie(state, COOKIE_AUTH_SESSION_ID, String::new()),
+            new_cookie(state, COOKIE_OAUTH2_REQ, String::new()),
+            new_cookie(state, COOKIE_CU_SESSION_TOKEN, String::new()),
+        ]
+        .into_iter()
+        .map(|cookie| (SET_COOKIE, into_removal(cookie).to_string()))
+        .collect(),
+    )
 }
 
 #[instrument(name = "views::cookies::destroy", level = "debug", skip(jar, state))]

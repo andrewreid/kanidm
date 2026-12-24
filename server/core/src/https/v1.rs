@@ -6,6 +6,7 @@ use super::{
         caching::{cache_me_short, dont_cache_me},
         KOpId,
     },
+    views::cookies,
     ServerState,
 };
 use crate::https::{
@@ -20,15 +21,14 @@ use axum::{
     routing::{delete, get, post, put},
     Extension, Json, Router,
 };
-use axum_extra::extract::cookie::{Cookie, CookieJar, SameSite};
+use axum_extra::extract::cookie::CookieJar;
 use compact_jwt::{Jwk, Jws, JwsSigner};
 use kanidm_proto::{
     constants::uri::V1_AUTH_VALID,
     internal::{
         ApiToken, AppLink, CUIntentSend, CUIntentToken, CURequest, CUSessionToken, CUStatus,
         CreateRequest, CredentialStatus, DeleteRequest, IdentifyUserRequest, IdentifyUserResponse,
-        ModifyRequest, RadiusAuthToken, SearchRequest, SearchResponse, COOKIE_AUTH_SESSION_ID,
-        COOKIE_BEARER_TOKEN,
+        ModifyRequest, RadiusAuthToken, SearchRequest, SearchResponse,
     },
     v1::{
         AccountUnixExtend, ApiTokenGenerate, AuthIssueSession, AuthRequest, AuthResponse,
@@ -184,25 +184,49 @@ pub async fn whoami(
     get,
     path = "/v1/logout",
     responses(
-        DefaultApiResponse,
+        (status = 200, description = "Always `null`", body = Option<bool>, content_type = APPLICATION_JSON, example = json!(null)),
+        ApiResponseWithout200,
     ),
-    security(("token_jwt" = [])),
+    security((), ("token_jwt" = []), ("bearer_cookie" = [])),
     tag = "auth",
     operation_id="logout"
 )]
+/// End the current session and clear its cookies. Browser clients use the `POST` form.
 pub async fn logout(
     State(state): State<ServerState>,
     Extension(kopid): Extension<KOpId>,
     VerifiedClientInformation(client_auth_info): VerifiedClientInformation,
-    jar: CookieJar,
-) -> Result<Response, WebError> {
-    state
+) -> Response {
+    let result = state
         .qe_w_ref
         .handle_logout(client_auth_info, kopid.eventid)
         .await
         .map(Json::from)
-        .map(|json| (jar, json).into_response())
-        .map_err(WebError::from)
+        .map_err(WebError::from);
+
+    // Always clear cookies, even if there was no valid session or the operation failed.
+    (cookies::destroy_session_cookies(&state), result).into_response()
+}
+
+#[utoipa::path(
+    post,
+    path = "/v1/logout",
+    responses(
+        (status = 200, description = "Always `null`", body = Option<bool>, content_type = APPLICATION_JSON, example = json!(null)),
+        ApiResponseWithout200,
+    ),
+    security((), ("token_jwt" = []), ("bearer_cookie" = [])),
+    tag = "auth",
+    operation_id="logout_post"
+)]
+/// End the current session and clear its cookies. This succeeds if there is no session, or if
+/// it has already expired.
+pub async fn logout_post(
+    state: State<ServerState>,
+    kopid: Extension<KOpId>,
+    client_auth_info: VerifiedClientInformation,
+) -> Response {
+    logout(state, kopid, client_auth_info).await
 }
 
 // // =============== REST generics ========================
@@ -2998,22 +3022,11 @@ fn auth_session_state_management(
                     match issue {
                         AuthIssueSession::Token => Ok(ProtoAuthState::Success(token.to_string())),
                         AuthIssueSession::Cookie => {
-                            // Update jar
-                            let token_str = token.to_string();
-                            let mut bearer_cookie =
-                                Cookie::new(COOKIE_BEARER_TOKEN, token_str.clone());
-                            bearer_cookie.set_secure(state.secure_cookies);
-                            bearer_cookie.set_same_site(SameSite::Lax);
-                            bearer_cookie.set_http_only(true);
-                            // We set a domain here because it allows subdomains
-                            // of the idm to share the cookie. If domain was incorrect
-                            // then webauthn won't work anyway!
-                            bearer_cookie.set_domain(state.domain.clone());
-                            bearer_cookie.set_path("/");
-                            jar = jar
-                                .add(bearer_cookie)
-                                .remove(Cookie::from(COOKIE_AUTH_SESSION_ID));
-                            Ok(ProtoAuthState::Success(token_str))
+                            jar = cookies::add_bearer(jar, state, token.to_string());
+                            jar = cookies::destroy_api_auth_session(jar, state);
+                            // The browser must never be able to read the token, so it is only
+                            // present in the cookie.
+                            Ok(ProtoAuthState::Success(String::new()))
                         }
                     }
                 }
@@ -3034,14 +3047,7 @@ fn auth_session_state_management(
     // if the sessionid was injected into our cookie, set it in the header too.
     res.map(|response| {
         jar = if let Some(token) = auth_session_id_tok.clone() {
-            let mut token_cookie = Cookie::new(COOKIE_AUTH_SESSION_ID, token);
-            token_cookie.set_secure(state.secure_cookies);
-            token_cookie.set_same_site(SameSite::Strict);
-            token_cookie.set_http_only(true);
-            // Not setting domains limits the cookie to precisely this
-            // url that was used.
-            // token_cookie.set_domain(state.domain.clone());
-            jar.add(token_cookie)
+            cookies::add_api_auth_session(jar, state, token)
         } else {
             jar
         };
@@ -3468,7 +3474,7 @@ pub(crate) fn route_setup(state: ServerState) -> Router<ServerState> {
         // )
         .route("/v1/auth", post(auth))
         .route(V1_AUTH_VALID, get(auth_valid))
-        .route("/v1/logout", get(logout))
+        .route("/v1/logout", get(logout).post(logout_post))
         .route("/v1/reauth", post(reauth))
         .with_state(state.clone())
         .layer(from_fn(dont_cache_me))

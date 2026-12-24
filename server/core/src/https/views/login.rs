@@ -17,10 +17,7 @@ use axum_extra::extract::cookie::{CookieJar, SameSite};
 use base64::{engine::general_purpose, Engine as _};
 use hyper::Uri;
 use kanidm_proto::{
-    internal::{
-        COOKIE_AUTH_SESSION_ID, COOKIE_BEARER_TOKEN, COOKIE_CU_SESSION_TOKEN, COOKIE_OAUTH2_REQ,
-        COOKIE_USERNAME,
-    },
+    internal::{COOKIE_AUTH_SESSION_ID, COOKIE_OAUTH2_REQ, COOKIE_USERNAME},
     oauth2::{
         AccessTokenIntrospectRequest, AccessTokenIntrospectResponse, AccessTokenRequest,
         AccessTokenResponse,
@@ -176,7 +173,6 @@ pub async fn view_logout_get(
     VerifiedClientInformation(client_auth_info): VerifiedClientInformation,
     Extension(kopid): Extension<KOpId>,
     DomainInfo(domain_info): DomainInfo,
-    mut jar: CookieJar,
 ) -> Response {
     let response = if let Err(err_code) = state
         .qe_w_ref
@@ -194,12 +190,7 @@ pub async fn view_logout_get(
     };
 
     // Always clear cookies even on an error.
-    jar = cookies::destroy(jar, COOKIE_BEARER_TOKEN, &state);
-    jar = cookies::destroy(jar, COOKIE_OAUTH2_REQ, &state);
-    jar = cookies::destroy(jar, COOKIE_AUTH_SESSION_ID, &state);
-    jar = cookies::destroy(jar, COOKIE_CU_SESSION_TOKEN, &state);
-
-    (jar, response).into_response()
+    (cookies::destroy_session_cookies(&state), response).into_response()
 }
 
 pub async fn view_reauth_to_referer_get(
@@ -1112,16 +1103,6 @@ async fn view_login_step(
                         return Err(OperationError::InvalidState);
                     }
                     AuthIssueSession::Cookie => {
-                        // Update jar
-                        let token_str = token.to_string();
-
-                        // Important - this can be make unsigned as token_str has its own
-                        // signatures.
-                        let mut bearer_cookie =
-                            cookies::make_unsigned(&state, COOKIE_BEARER_TOKEN, token_str.clone());
-                        // Important - can be permanent as the token has its own expiration time internally
-                        bearer_cookie.make_permanent();
-
                         jar = if session_context.remember_me {
                             // Important - can be unsigned as username is just for remember
                             // me and no other purpose.
@@ -1136,7 +1117,7 @@ async fn view_login_step(
                             cookies::destroy(jar, COOKIE_USERNAME, &state)
                         };
 
-                        jar = jar.add(bearer_cookie);
+                        jar = cookies::add_bearer(jar, &state, token.to_string());
 
                         jar = cookies::destroy(jar, COOKIE_AUTH_SESSION_ID, &state);
 
