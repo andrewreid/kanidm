@@ -1020,8 +1020,8 @@ impl IdmServerProxyWriteTransaction<'_> {
     /// Revoke an interactive session that isn't recorded on its account yet. Sessions are recorded
     /// by a delayed action, and are valid without a record during [AUTH_TOKEN_GRACE_WINDOW].
     ///
-    /// This writes a revoked record in its place. The delayed action doesn't replace an existing
-    /// record, so the session remains revoked when it arrives.
+    /// This writes a revoked record in its place. The delayed action completes the details of that
+    /// record when it arrives, and keeps the session revoked.
     fn revoke_unrecorded_session(
         &mut self,
         session: &AuthenticatedSessionMetadata,
@@ -1037,8 +1037,8 @@ impl IdmServerProxyWriteTransaction<'_> {
                     .unwrap_or(SessionState::NeverExpires),
                 issued_at: OffsetDateTime::UNIX_EPOCH + ct,
                 issued_by: IdentityId::User(session.uuid),
-                // The credential and its type are only known to the delayed action. Nothing reads
-                // these from a revoked session.
+                // The credential and its type are only known to the delayed action, which replaces
+                // these details when it arrives.
                 cred_id: Uuid::nil(),
                 type_: AuthType::Password,
                 scope: if session.privileges_possible() {

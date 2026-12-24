@@ -4327,11 +4327,23 @@ mod tests {
         init_testperson_w_password(idms, TEST_PASSWORD)
             .await
             .expect("Failed to setup test person");
+
+        // Another session of the same person, which is recorded.
+        let other_token = check_testperson_password(idms, TEST_PASSWORD, ct).await;
+        let da = idms_delayed.try_recv().expect("invalid");
+        assert_eq!(idms.delayed_action(ct, da).await, Ok(true));
+
         let token = check_testperson_password(idms, TEST_PASSWORD, ct).await;
 
         // Hold the record of the session.
         let da = idms_delayed.try_recv().expect("invalid");
-        assert!(matches!(da, DelayedAction::AuthSessionRecord(_)));
+        let DelayedAction::AuthSessionRecord(asr) = &da else {
+            panic!("Not a session record");
+        };
+        let (target_uuid, session_id) = (asr.target_uuid, asr.session_id);
+        let details = (asr.issued_at, asr.cred_id, asr.scope, asr.type_);
+        // Log out later than the session was issued.
+        let ct = ct + Duration::from_secs(1);
 
         let mut idms_prox_write = idms.proxy_write(ct).await.unwrap();
         let mut client_auth_info = ClientAuthInfo::from(token.clone());
@@ -4363,6 +4375,35 @@ mod tests {
         // The record arrives, and must not restore the session.
         assert_eq!(idms.delayed_action(ct, da).await, Ok(true));
         assert!(is_expired().await);
+
+        // This does not affect the other session, even when its record is required.
+        let mut idms_prox_read = idms.proxy_read().await.unwrap();
+        idms_prox_read
+            .validate_client_auth_info_to_ident(
+                other_token.into(),
+                ct + AUTH_TOKEN_GRACE_WINDOW * 2,
+            )
+            .expect("The other session must remain valid");
+
+        // The revoked session has the details from the record.
+        let entry = idms_prox_read
+            .qs_read
+            .internal_search_uuid(target_uuid)
+            .expect("Failed to get account");
+        let session = entry
+            .get_ava_as_session_map(Attribute::UserAuthTokenSession)
+            .and_then(|sessions| sessions.get(&session_id))
+            .expect("Session is not recorded");
+        assert!(matches!(session.state, SessionState::RevokedAt(_)));
+        assert_eq!(
+            (
+                session.issued_at,
+                session.cred_id,
+                session.scope,
+                session.type_
+            ),
+            details
+        );
     }
 
     #[idm_test]
