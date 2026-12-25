@@ -1,0 +1,30 @@
+const HOME = "/ui";
+const LOGIN = "/ui/login";
+
+const isWithin = (path: string, parent: string) => path === parent || path.startsWith(`${parent}/`);
+
+/**
+ * Where to go after signing in: a page of this client, and otherwise the home page. The value comes
+ * from the address, so another site can choose it.
+ */
+export function safeReturnTo(value: unknown): string {
+  // Browsers read a backslash as a slash, and ignore tabs and line breaks.
+  if (typeof value !== "string" || !value.startsWith("/") || /[\\\p{Cc}]/u.test(value)) {
+    return HOME;
+  }
+  const url = URL.parse(value, window.location.origin);
+  if (
+    url?.origin !== window.location.origin ||
+    !isWithin(url.pathname, HOME) ||
+    // This would return here for ever.
+    isWithin(url.pathname, LOGIN)
+  ) {
+    return HOME;
+  }
+  return url.pathname + url.search;
+}
+
+/** The current page, for returning to it later. */
+export function currentPage(): string {
+  return safeReturnTo(window.location.pathname + window.location.search);
+}

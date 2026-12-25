@@ -37,7 +37,7 @@ export type AuthenticatedSession = Extract<Session, { state: "authenticated" }>;
 
 export async function getSession(signal: AbortSignal): Promise<Session> {
   try {
-    return await request("GET", "/v1/session", Session, signal);
+    return await request("GET", "/v1/session", Session, { signal });
   } catch (error) {
     // The browser has a valid credential that is not a session, such as an API token.
     if (error instanceof ApiError && error.status === 401) {
