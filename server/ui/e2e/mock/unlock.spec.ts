@@ -236,13 +236,11 @@ test("cancelled while trying again, before the password was sent", async ({ page
   });
   await password(page).fill(PASSWORD);
   await page.keyboard.press("Enter");
-  await expect(submit(page)).toBeDisabled();
+  await expect.poll(() => api.login.requests).toHaveLength(3);
   await page.keyboard.press("Escape");
   await expect(dialog(page)).toHaveCount(0);
   resolve();
   await expectPageUnchanged(page);
-  // The password is never sent.
-  expect(api.login.requests).toHaveLength(3);
 });
 
 test("wrong password, then right", async ({ page, api }) => {

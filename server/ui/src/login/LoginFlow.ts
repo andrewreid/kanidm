@@ -276,7 +276,6 @@ export class LoginFlow {
   /** Forget the login, and stop waiting. */
   reset(): void {
     this.#stop();
-    this.#isAccepted = false;
     this.#methods = [];
     this.#set(this.#initial);
   }
@@ -287,6 +286,7 @@ export class LoginFlow {
     this.#method = null;
     this.#position = null;
     this.#firstStep = null;
+    this.#isAccepted = false;
   }
 
   #set(change: Partial<LoginState>): void {

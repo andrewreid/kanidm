@@ -453,6 +453,21 @@ describe("the outcome", () => {
     expect(flow.getState()).toMatchObject({ step: { name: "done" }, failure: null });
   });
 
+  it("is forgotten if the user changes the method", async () => {
+    answers = [choose("password", "passkey"), next("password"), success];
+    confirm.mockRejectedValueOnce(new ServerUnreachableError(""));
+    const flow = create("signIn");
+    await flow.submitUsername("alice");
+    await flow.chooseMethod("password");
+    await flow.submitForm(FORM);
+    flow.changeMethod();
+    sent();
+    answers = [choose("password", "passkey"), next({ passkey: CHALLENGE }), success];
+    await flow.chooseMethod("passkey");
+    expect(sent()).toEqual([init, { begin: "passkey" }, { cred: { passkey: expect.any(Object) } }]);
+    expect(flow.getState().step).toEqual({ name: "done" });
+  });
+
   it("is forgotten if the user changes the username", async () => {
     confirm.mockRejectedValue(new ServerUnreachableError(""));
     const flow = await signInWith("password", "password");
@@ -669,6 +684,21 @@ describe("unlocking", () => {
     isSameAccount.mockResolvedValue(false);
     answers = [next("password")];
     await flow.submitForm(FORM);
+    expect(sent()).toEqual(["reauth"]);
+  });
+
+  it("does not send a password if the user leaves while it begins again", async () => {
+    answers = [next("password"), denied("incorrect password")];
+    const flow = create("unlock");
+    await flow.open();
+    await flow.submitForm(FORM);
+    sent();
+    const answer = Promise.withResolvers<Response>();
+    answers = [() => answer.promise];
+    const late = flow.submitForm(FORM);
+    flow.reset();
+    answer.resolve(await next("password")());
+    await late;
     expect(sent()).toEqual(["reauth"]);
   });
 

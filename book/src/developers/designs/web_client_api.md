@@ -396,8 +396,8 @@ The `state` is checked before the code is used. A login accepts one code, so a r
 an exchange that is in progress. Requests to the provider do not follow redirects, because they contain the code and
 tokens.
 
-Any site can cause a callback that fails, which ends a login that is waiting for the provider. During a login of another
-type it only clears the cookie, and does not count as a failed credential. In both cases the user has to begin again.
+Any site can cause a callback that fails. This clears the cookie, so the user has to begin again. During a login of
+another type it does not count as a failed credential.
 
 #### Address registered with the provider
 

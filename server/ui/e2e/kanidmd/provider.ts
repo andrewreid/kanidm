@@ -54,7 +54,8 @@ class FakeProvider {
 
   /** Start, and let a new person sign in with it. */
   async start(accounts: Accounts, administrator: Accounts): Promise<Login> {
-    this.origin = `https://localhost:${await listen(this.#page)}`;
+    // Another site than the client's, unlike another port of localhost.
+    this.origin = `https://127.0.0.1:${await listen(this.#page)}`;
     const api = `http://127.0.0.1:${await listen(this.#api)}`;
     const provider: Provider = {
       name: `provider_${this.#id}`,
