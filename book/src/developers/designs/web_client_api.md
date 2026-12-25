@@ -158,7 +158,7 @@ Exceptions:
   user in to an account of its choosing.
 - `kanidm_client` also keeps the in-progress login cookie after a login ends, and can then make a request without a
   token. Outside of `/ui`, when both headers are missing, that cookie alone does not cause a rejection. Only `/v1/auth`
-  uses it there.
+  uses it there. This does not apply to the in-progress cookie of cookie mode, which only browsers have.
 - Non-browser users of TLS client certificates also send neither header. Requests that carry a certificate but no Kanidm
   cookie are therefore allowed when both headers are missing. A header that is present must still be valid.
 - `/oauth2/authorise` and `/oauth2/callback` are designed for cross-site navigation. They must not make a change on
@@ -273,8 +273,9 @@ A TLS client certificate is not a session that can end. If a request has both a 
 ends the session of the bearer token.
 
 The cookies are cleared whether or not the request included them. The JSON API and the current UI use the same name for
-their in-progress login cookies but a different domain and path, so both are cleared. One function does this for the
-JSON API and the current UI. It also clears the domain-wide bearer cookie that earlier versions set.
+their in-progress login cookies but a different domain and path, so both are cleared, as is the
+[cookie of cookie-mode logins](#in-progress-login-cookie). One function does this for the JSON API and the current UI.
+It also clears the domain-wide bearer cookie that earlier versions set.
 
 `GET /v1/logout` remains because `kanidm_client` uses it, and gains the same cookie clearing.
 
@@ -284,8 +285,9 @@ When a login or reauthentication was started with `"issue": "cookie"`:
 
 - `AuthState::Success` contains an empty string instead of the token. This keeps the existing response shape.
 - The bearer cookie is persistent and uses the attributes above. One shared function sets it everywhere.
-- The in-progress login cookie is cleared with the same domain and path used to set it. The JSON API's cookie is
-  host-only with the path `/v1`, which is now stated explicitly and not left to the browser's default.
+- The in-progress login cookie is cleared with the same domain and path used to set it. Slice 2 gives cookie mode
+  [its own cookie](#in-progress-login-cookie). The cookie of token mode is host-only with the path `/v1`, which is now
+  stated explicitly and not left to the browser's default.
 
 Token mode is unchanged. No caller in this repository uses cookie mode through the JSON API.
 
@@ -309,22 +311,44 @@ mapped to suitable `4xx` codes as each administration area is delivered.
 The client uses `/v1/auth` and `/v1/reauth` in cookie mode. For passkeys and security keys it passes the server's
 challenge to the browser's WebAuthn API and returns the result.
 
+The request and response types of `/v1/auth` and `/v1/reauth` do not change, apart from the additional
+[state for external providers](#external-providers). The body of `/v1/reauth` remains `"cookie"` or `"token"`.
+
 ### `POST /v1/reauth/_verify`
 
 Starts reauthentication using `ReauthRequest::VerifyCredentials`. It confirms the user's credentials without granting
-elevation. The request and response otherwise match `/v1/reauth`.
+elevation. The request and response otherwise match `/v1/reauth`, and `/v1/auth` continues it in the same way.
+
+Success replaces the session token with one that is not elevated. If the session was elevated, that elevation ends.
 
 ### In-progress login cookie
 
-Cookie-mode logins use a new cookie name. `kanidm_client` relies on the existing name, which remains for token mode. The
-new cookie is signed, host-only and `HttpOnly`, and contains only the session ID, creation time and return destination.
-It must not contain a password or TOTP.
+Cookie-mode logins use a new cookie, `__Host-login`. `kanidm_client` relies on the existing name, which remains for
+token mode. The new cookie is signed, `HttpOnly` and `SameSite=Lax`. It contains only the session ID, creation time and
+return destination, and never a password or TOTP. A signature does not hide the content, so nothing secret can be added.
 
-It uses `SameSite=Lax`, because it must be available when a user returns from an external provider.
+- The `__Host-` prefix makes browsers require `Secure`, the path `/` and no domain. A compromised sibling subdomain can
+  then not set this cookie, with which it could log a browser in to an account of its choosing.
+- `/` is also the only path that covers both `/v1` and `/oauth2/callback`.
+- `SameSite=Lax` is needed because the cookie must be available when a user returns from an external provider.
+- The browser removes it after 5 minutes, which is how long the server keeps an in-progress login. The server also
+  checks the creation time.
 
 These cookies are signed with a key generated when the server process starts. An in-progress login therefore does not
 survive a restart or move between servers. This is an existing limitation, and load balancers need session affinity
 during login.
+
+This cookie alone continues a cookie-mode login. The client never reads or sends `X-KANIDM-AUTH-SESSION-ID`, and the
+server does not return it in cookie mode. `/v1/auth` selects the login that a step belongs to as follows:
+
+1. `init` and `init2` begin a new login. `init2` with `"issue": "cookie"` is cookie mode, and everything else is token
+   mode.
+2. Any other step with the `X-KANIDM-AUTH-SESSION-ID` header continues that token mode login.
+3. Otherwise, a valid `__Host-login` cookie continues that cookie-mode login.
+4. Otherwise, the existing cookie continues a token mode login.
+
+The new cookie is cleared when its login succeeds or is denied, on `/v1/logout`, and when the browser uses token mode
+instead.
 
 ### External providers
 
@@ -334,16 +358,60 @@ When cookie mode reaches an external provider step, the API returns a new state 
 { "sessionid": "...", "state": { "external": { "location": "https://provider.example/authorise?..." } } }
 ```
 
-Token mode continues to return `denied`, so the CLI and API clients never receive an unknown state.
+The client navigates to it. The server refuses a location that is not `http` or `https`. Token mode continues to return
+`denied`, so the CLI and API clients never receive an unknown state.
 
-The provider returns the browser to `/oauth2/callback`. The server validates the response, exchanges the code and any
-secrets, sets the session cookie, and redirects to the client. Provider secrets, codes and access tokens are never sent
-to the client.
+The provider returns the browser to `/oauth2/callback`. The server validates the response and exchanges the code and any
+secrets. Provider secrets, codes and access tokens are never sent to the client. The current UI uses the same
+implementation of this exchange. A request to a provider ends after 30 seconds.
+
+- **Success** sets the bearer cookie, clears the in-progress cookie and redirects to the return destination.
+- **Every failure** clears the in-progress cookie, leaves an existing session as it was, and redirects to
+  `/ui/login/external-failed?opid=<operation ID>`. This includes an error from the provider, a denied login, a missing
+  or invalid cookie, a state that does not match, and a failed exchange. The address contains nothing from the provider,
+  no reason and no destination. The reason is logged without codes, secrets or tokens.
+
+The callback is a navigation from another site, so the request origin check does not apply to it. Instead, it has an
+effect only when both of these are true:
+
+- The browser has the signed cookie of the login. Someone who begins a login and sends its callback address to another
+  person can then not log that person in to their own account.
+- The `state` value matches the one that the server created for that login. Another site can then not add a code of its
+  own to a login that the browser began.
+
+The `state` is checked before the code is used. A login accepts one code, so a repeated callback fails. A callback that
+arrives during a login of another type does not count as a failed credential of that login, because any site can cause
+it. It only clears the cookie, after which the user has to begin again.
+
+#### Address registered with the provider
+
+A provider returns users only to registered addresses, and the authorisation request and code exchange must contain the
+same one. The address is therefore chosen when a login begins and kept with it:
+
+| Login begun by            | Address                    |
+| ------------------------- | -------------------------- |
+| JSON API, in cookie mode  | `/oauth2/callback`         |
+| Current UI, until cutover | `/ui/login/oauth2_landing` |
+
+Until cutover, a provider that is used with both needs both addresses registered. The operator documentation changes at
+cutover, when the second address is removed.
 
 ### Return destinations
 
-After login or elevation, the client may return only to a path within `/ui`. The server applies the same rule to any
-destination it stores. Absolute URLs, scheme-relative URLs and backslashes are rejected.
+After login or elevation, the client may return only to a path within `/ui`. After an external provider, the server
+redirects there itself. The optional query parameter `return_to` sets this destination on the request that starts a
+cookie-mode flow: `/v1/auth` with `init2`, `/v1/reauth` or `/v1/reauth/_verify`. Without it, the destination is `/ui/`.
+
+The server stores the destination in the in-progress cookie, and validates it both then and when it is used. An invalid
+value is refused with `400` and starts nothing. The value must:
+
+- be `/ui`, or begin with `/ui/` or `/ui?`
+- have at most 2048 bytes, all of them printable ASCII without spaces, backslashes or `#`
+- contain no encoded control character or backslash
+- have no `.` or `..` segment and no encoded `.`, `/` or `%` in its path
+
+This excludes absolute and scheme-relative URLs, and paths that a browser or proxy could resolve to somewhere outside of
+`/ui`. The client percent-encodes other characters.
 
 ## Slice 3: OAuth2 sign-in and consent
 
@@ -513,6 +581,7 @@ subject to the usual version downgrade rules if upstream changes were also merge
 | Threat                                   | Control                                                     |
 | ---------------------------------------- | ----------------------------------------------------------- |
 | Another site submits a change            | Origin check, `SameSite`, JSON bodies                       |
+| Another site or person chooses the login | Origin check, `__Host-` cookie, provider `state`            |
 | Script injection                         | Strict CSP, React escaping, no raw HTML, few dependencies   |
 | Token theft through script               | `HttpOnly` cookie, no token in responses                    |
 | Client bypasses permissions or freshness | Server enforces both                                        |
@@ -544,9 +613,20 @@ Slice 1 requires tests for:
   change nothing
 - bearer-token and TLS client certificate requests continuing to work without browser headers
 
+Slice 2 requires tests for:
+
+- every login method in cookie mode, including failures, and an external provider that returns an error
+- the attributes and content of the in-progress login cookie, and keeping it separate from token mode
+- elevation, and `/v1/reauth/_verify` not granting it
+- token mode remaining unchanged, including an external provider being denied
+- the validation of return destinations
+- a callback that is repeated, or used in a browser that did not begin the login, or that has an invalid cookie or state
+- a failed callback leaving an existing session unchanged
+- the same address in the authorisation request and code exchange, for the JSON API and the current UI
+- logout during a login
+
 Later slices require tests for:
 
-- every login method, including failures and an external provider that returns an error
 - OAuth2 `prompt=login`, `prompt=none` and `max_age`, including resuming without logging in again
 - mismatched, expired and replaced transactions, and consent submitted by another session
 - signup and recovery responses matching for existing and unknown accounts
