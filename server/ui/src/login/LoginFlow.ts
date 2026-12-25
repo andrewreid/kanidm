@@ -76,6 +76,8 @@ export interface LoginState {
   step: Step;
   /** What the flow is waiting for. During a request, nothing else can begin. */
   waitingFor: "server" | "key" | null;
+  /** Whether credentials were sent, so that the server may already be accepting them. */
+  isSending: boolean;
   /** Why the last attempt failed. The user can try again from the current step. */
   failure: Failure | null;
   /** Whether the account has more than one method. */
@@ -157,12 +159,15 @@ export class LoginFlow {
   #position: Position | null = null;
   /** Where the chosen method begins, and so where to try again. */
   #firstStep: Step | null = null;
+  /** The server accepted the credentials, but the session could not be checked yet. */
+  #isAccepted = false;
 
   constructor(options: LoginOptions) {
     this.#options = options;
     this.#initial = {
       step: { name: options.purpose === "signIn" ? "username" : "opening" },
       waitingFor: null,
+      isSending: false,
       failure: null,
       hasOtherMethods: false,
     };
@@ -271,6 +276,7 @@ export class LoginFlow {
   /** Forget the login, and stop waiting. */
   reset(): void {
     this.#stop();
+    this.#isAccepted = false;
     this.#methods = [];
     this.#set(this.#initial);
   }
@@ -303,10 +309,11 @@ export class LoginFlow {
     this.#run = run;
     this.#set({ waitingFor: "server", failure: null });
     try {
-      await action(run.signal);
+      // Do not use up another code if the last one was accepted.
+      await (this.#isAccepted ? this.#finish(run.signal) : action(run.signal));
       if (this.#run === run) {
         this.#run = null;
-        this.#set({ waitingFor: null });
+        this.#set({ waitingFor: null, isSending: false });
       }
     } catch (error) {
       if (this.#run === run) {
@@ -322,7 +329,7 @@ export class LoginFlow {
     if (!(error instanceof KeyError)) {
       this.#position = null;
     }
-    this.#set({ step: this.#stepAfter(failure), waitingFor: null, failure });
+    this.#set({ step: this.#stepAfter(failure), waitingFor: null, isSending: false, failure });
     if (error instanceof ApiError && error.status === 401) {
       // The session has ended.
       void this.#hasEffect();
@@ -384,14 +391,14 @@ export class LoginFlow {
     const method = this.#method;
     let response: AuthResponse;
     if (this.#options.purpose === "unlock") {
-      // Another account can have signed in since, in another tab.
+      response = await startUnlock(signal);
+      signal.throwIfAborted();
+      // Another account can have signed in since, in another tab. A check before this could miss it.
       const isSameAccount = await this.#options.isSameAccount();
       signal.throwIfAborted();
       if (!isSameAccount) {
         throw new FlowError({ kind: "interrupted" });
       }
-      response = await startUnlock(signal);
-      signal.throwIfAborted();
     } else {
       if (!method) {
         throw unexpected();
@@ -447,6 +454,7 @@ export class LoginFlow {
    * error other than a denial, only the session shows the outcome.
    */
   async #authenticate(signal: AbortSignal, send: () => Promise<boolean>): Promise<void> {
+    this.#set({ isSending: true });
     let isLast: boolean;
     try {
       isLast = await send();
@@ -463,13 +471,20 @@ export class LoginFlow {
       return;
     }
     if (isLast) {
-      const hasEffect = await this.#options.confirm();
-      signal.throwIfAborted();
-      if (!hasEffect) {
-        throw new FlowError({ kind: "noEffect" });
-      }
-      this.#set({ step: { name: "done" } });
+      this.#isAccepted = true;
+      await this.#finish(signal);
     }
+  }
+
+  /** Check that the accepted credentials had their effect. */
+  async #finish(signal: AbortSignal): Promise<void> {
+    const hasEffect = await this.#options.confirm();
+    signal.throwIfAborted();
+    this.#isAccepted = false;
+    if (!hasEffect) {
+      throw new FlowError({ kind: "noEffect" });
+    }
+    this.#set({ step: { name: "done" } });
   }
 
   async #answerBeforePassword(credential: Credential, signal: AbortSignal): Promise<void> {
