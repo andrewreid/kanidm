@@ -14,7 +14,8 @@ use crypto_glue::{
 };
 use kanidm_client::{ClientError, KanidmClient, StatusCode};
 use kanidm_proto::{
-    internal::ImageValue,
+    constants::KSESSIONID,
+    internal::{ImageValue, COOKIE_LOGIN},
     v1::{
         AuthCredential, AuthIssueSession, AuthMech, AuthRequest, AuthResponse, AuthState, AuthStep,
         Entry, UatStatus,
@@ -36,19 +37,19 @@ use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 use tokio::time::sleep;
 use uuid::Uuid;
 
-const SAME_ORIGIN: (&str, &str) = ("sec-fetch-site", "same-origin");
+pub(crate) const SAME_ORIGIN: (&str, &str) = ("sec-fetch-site", "same-origin");
 const SAME_SITE: (&str, &str) = ("sec-fetch-site", "same-site");
-const CROSS_SITE: (&str, &str) = ("sec-fetch-site", "cross-site");
+pub(crate) const CROSS_SITE: (&str, &str) = ("sec-fetch-site", "cross-site");
 
 const PRIVILEGE_GROUP: &str = "idm_all_accounts";
 
-struct Browser<'a> {
+pub(crate) struct Browser<'a> {
     rsclient: &'a KanidmClient,
     http: reqwest::Client,
 }
 
 impl<'a> Browser<'a> {
-    fn new(rsclient: &'a KanidmClient) -> Self {
+    pub(crate) fn new(rsclient: &'a KanidmClient) -> Self {
         let http = reqwest::Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
@@ -58,7 +59,7 @@ impl<'a> Browser<'a> {
     }
 
     /// A request without any headers from the browser.
-    fn bare(&self, method: Method, path: &str, cookie: Option<&str>) -> RequestBuilder {
+    pub(crate) fn bare(&self, method: Method, path: &str, cookie: Option<&str>) -> RequestBuilder {
         let request = self.http.request(method, self.rsclient.make_url(path));
         match cookie {
             Some(cookie) => request.header(header::COOKIE, cookie),
@@ -66,7 +67,7 @@ impl<'a> Browser<'a> {
         }
     }
 
-    async fn send(&self, method: Method, path: &str, cookie: Option<&str>) -> Response {
+    pub(crate) async fn send(&self, method: Method, path: &str, cookie: Option<&str>) -> Response {
         self.bare(method, path, cookie)
             .header(SAME_ORIGIN.0, SAME_ORIGIN.1)
             .send()
@@ -74,14 +75,18 @@ impl<'a> Browser<'a> {
             .expect("Failed to send request")
     }
 
-    async fn session(&self, cookie: Option<&str>) -> Value {
+    pub(crate) async fn session(&self, cookie: Option<&str>) -> Value {
         let response = self.send(Method::GET, "/v1/session", cookie).await;
         assert_eq!(response.status(), StatusCode::OK);
         assert_no_cache!(response);
         response.json().await.expect("Invalid session")
     }
 
-    async fn auth_step(&self, step: AuthStep, cookie: Option<&str>) -> (Vec<String>, AuthState) {
+    pub(crate) async fn auth_step(
+        &self,
+        step: AuthStep,
+        cookie: Option<&str>,
+    ) -> (Vec<String>, AuthState) {
         let response = self
             .bare(Method::POST, "/v1/auth", cookie)
             .header(SAME_ORIGIN.0, SAME_ORIGIN.1)
@@ -112,9 +117,7 @@ impl<'a> Browser<'a> {
                 None,
             )
             .await;
-        let login_cookie = find_cookie(&cookies, "auth-session-id");
-        assert_login_cookie(login_cookie);
-        let login_cookie = Some(cookie_pair(login_cookie));
+        let login_cookie = Some(assert_login_started(&cookies, issue));
 
         let mech = match cred {
             AuthCredential::Anonymous => AuthMech::Anonymous,
@@ -125,38 +128,49 @@ impl<'a> Browser<'a> {
     }
 
     /// Log in as a browser does, returning the bearer cookie.
-    async fn cookie_login(&self, username: &str, password: &str) -> String {
+    pub(crate) async fn cookie_login(&self, username: &str, password: &str) -> String {
         let cred = AuthCredential::Password(password.to_string());
         let (cookies, state) = self.login(username, cred, AuthIssueSession::Cookie).await;
         assert_cookie_issued(&cookies, state)
     }
 
     /// Elevate the session, returning the new bearer cookie.
-    async fn cookie_reauth(&self, bearer: &str, password: &str) -> String {
+    pub(crate) async fn cookie_reauth(&self, bearer: &str, password: &str) -> String {
+        self.cookie_reauth_with("/v1/reauth", bearer, password)
+            .await
+    }
+
+    /// As with [Self::cookie_reauth], beginning at the path.
+    pub(crate) async fn cookie_reauth_with(
+        &self,
+        path: &str,
+        bearer: &str,
+        password: &str,
+    ) -> String {
         let response = self
-            .bare(Method::POST, "/v1/reauth", Some(bearer))
+            .bare(Method::POST, path, Some(bearer))
             .header(SAME_ORIGIN.0, SAME_ORIGIN.1)
             .json(&AuthIssueSession::Cookie)
             .send()
             .await
             .expect("Failed to send reauth");
         assert_eq!(response.status(), StatusCode::OK);
+        assert!(!response.headers().contains_key(KSESSIONID));
         let cookies = set_cookies(&response);
-        let login_cookie = find_cookie(&cookies, "auth-session-id");
-        assert_login_cookie(login_cookie);
+        let login_cookie = assert_login_started(&cookies, AuthIssueSession::Cookie);
 
         let (cookies, state) = self
             .auth_step(
                 AuthStep::Cred(AuthCredential::Password(password.to_string())),
                 // A browser sends both.
-                Some(&format!("{bearer}; {}", cookie_pair(login_cookie))),
+                Some(&format!("{bearer}; {login_cookie}")),
             )
             .await;
         assert_cookie_issued(&cookies, state)
     }
 }
 
-fn set_cookies(response: &Response) -> Vec<String> {
+pub(crate) fn set_cookies(response: &Response) -> Vec<String> {
     response
         .headers()
         .get_all(header::SET_COOKIE)
@@ -165,7 +179,7 @@ fn set_cookies(response: &Response) -> Vec<String> {
         .collect()
 }
 
-fn find_cookie<'a>(cookies: &'a [String], name: &str) -> &'a str {
+pub(crate) fn find_cookie<'a>(cookies: &'a [String], name: &str) -> &'a str {
     let prefix = format!("{name}=");
     let mut found = cookies.iter().filter(|c| c.starts_with(&prefix));
     let cookie = found.next().expect("Cookie not set");
@@ -173,7 +187,7 @@ fn find_cookie<'a>(cookies: &'a [String], name: &str) -> &'a str {
     cookie
 }
 
-fn cookie_pair(cookie: &str) -> &str {
+pub(crate) fn cookie_pair(cookie: &str) -> &str {
     cookie.split(';').next().expect("Invalid cookie")
 }
 
@@ -185,18 +199,45 @@ fn is_host_only(cookie: &str) -> bool {
     !cookie.to_lowercase().contains("domain=")
 }
 
+/// Check that the first step of a login set the one cookie of its type, and return it.
+pub(crate) fn assert_login_started(cookies: &[String], issue: AuthIssueSession) -> &str {
+    assert_eq!(cookies.len(), 1);
+    match issue {
+        AuthIssueSession::Token => {
+            let cookie = find_cookie(cookies, "auth-session-id");
+            assert!(has_attribute(cookie, "HttpOnly"));
+            assert!(has_attribute(cookie, "SameSite=Strict"));
+            assert!(has_attribute(cookie, "Path=/v1"));
+            assert!(is_host_only(cookie));
+            cookie_pair(cookie)
+        }
+        AuthIssueSession::Cookie => {
+            let cookie = find_cookie(cookies, COOKIE_LOGIN);
+            assert_login_cookie(cookie);
+            assert!(has_attribute(cookie, "Max-Age=300"));
+            cookie_pair(cookie)
+        }
+    }
+}
+
 fn assert_login_cookie(cookie: &str) {
     assert!(has_attribute(cookie, "HttpOnly"));
-    assert!(has_attribute(cookie, "SameSite=Strict"));
-    assert!(has_attribute(cookie, "Path=/v1"));
+    assert!(has_attribute(cookie, "SameSite=Lax"));
+    assert!(has_attribute(cookie, "Path=/"));
     assert!(is_host_only(cookie));
 }
 
 /// Check the final step of a cookie mode login, and return the bearer cookie.
-fn assert_cookie_issued(cookies: &[String], state: AuthState) -> String {
+pub(crate) fn assert_cookie_issued(cookies: &[String], state: AuthState) -> String {
     // The token must not be in the body.
     assert!(matches!(state, AuthState::Success(token) if token.is_empty()));
 
+    assert_session_issued(cookies)
+}
+
+/// Check that a login has ended with a session, and return the bearer cookie.
+pub(crate) fn assert_session_issued(cookies: &[String]) -> String {
+    assert_eq!(cookies.len(), 2);
     let bearer = find_cookie(cookies, "bearer");
     assert!(has_attribute(bearer, "HttpOnly"));
     assert!(has_attribute(bearer, "SameSite=Lax"));
@@ -207,19 +248,19 @@ fn assert_cookie_issued(cookies: &[String], state: AuthState) -> String {
     assert!(!has_attribute(bearer, "Max-Age=0"));
 
     // The removal must match the cookie that was set.
-    let login_cookie = find_cookie(cookies, "auth-session-id");
+    let login_cookie = find_cookie(cookies, COOKIE_LOGIN);
     assert_login_cookie(login_cookie);
     assert_removed(login_cookie);
 
     cookie_pair(bearer).to_string()
 }
 
-fn assert_removed(cookie: &str) {
+pub(crate) fn assert_removed(cookie: &str) {
     assert!(cookie_pair(cookie).ends_with('='), "Cookie has a value");
     assert!(has_attribute(cookie, "Max-Age=0"));
 }
 
-fn assert_session_cookies_cleared(response: &Response) {
+pub(crate) fn assert_session_cookies_cleared(response: &Response) {
     let cookies = set_cookies(response);
     cookies.iter().for_each(|cookie| assert_removed(cookie));
 
@@ -239,7 +280,9 @@ fn assert_session_cookies_cleared(response: &Response) {
         assert!(has_attribute(cookie, "Domain=localhost"));
     }
 
-    // The JSON API and the web UI each have their own.
+    assert_login_cookie(find_cookie(&cookies, COOKIE_LOGIN));
+
+    // API clients that receive a token and the web UI each have their own.
     let login: Vec<_> = cookies
         .iter()
         .filter(|c| c.starts_with("auth-session-id="))
@@ -255,7 +298,7 @@ fn assert_session_cookies_cleared(response: &Response) {
 
 /// Create a person, whose sessions must be elevated to make changes. The built-in administrators
 /// always have active privileges.
-async fn create_person(rsclient: &KanidmClient) {
+pub(crate) async fn create_person(rsclient: &KanidmClient) {
     login_put_admin_idm_admins(rsclient).await;
     create_user(rsclient, NOT_ADMIN_TEST_USERNAME, "test_group").await;
     rsclient
@@ -270,7 +313,11 @@ async fn create_person(rsclient: &KanidmClient) {
 /// The IDs of all recorded sessions of the test person, using one of those sessions. Sessions are
 /// recorded shortly after they are issued, so this waits for the expected number. A session can
 /// only be elevated once it is recorded.
-async fn recorded_sessions(browser: &Browser<'_>, bearer: &str, count: usize) -> Vec<String> {
+pub(crate) async fn recorded_sessions(
+    browser: &Browser<'_>,
+    bearer: &str,
+    count: usize,
+) -> Vec<String> {
     let path = format!("/v1/account/{NOT_ADMIN_TEST_USERNAME}/_user_auth_token");
     for _ in 0..50 {
         let response = browser.send(Method::GET, &path, Some(bearer)).await;
