@@ -12,6 +12,7 @@ const TOTP = v.object({
   step: v.number(),
   digits: v.number(),
 });
+const LOGIN = v.object({ sessionid: v.string() });
 const UPDATE = v.tuple([v.object({ token: v.string() }), v.unknown()]);
 // The browser checks these.
 const CREATION_OPTIONS = v.custom<PublicKeyCredentialCreationOptionsJSON>(
@@ -29,6 +30,16 @@ const STATUS = v.object({
 
 type Totp = v.InferOutput<typeof TOTP>;
 type Status = v.InferOutput<typeof STATUS>;
+
+/** The settings of an external OAuth2 provider that people can sign in with. */
+export interface Provider {
+  name: string;
+  clientId: string;
+  secret: string;
+  authorisation: string;
+  token: string;
+  introspection: string;
+}
 
 /** The code that an authenticator app shows now, from RFC 6238. */
 export function totpCode({ secret, algo, step, digits }: Totp): string {
@@ -49,12 +60,10 @@ export class Accounts {
 
   static async signIn({ username, password }: Login): Promise<Accounts> {
     const accounts = new Accounts();
-    for (const step of [
-      { init2: { username, issue: "cookie", privileged: false } },
-      { begin: "password" },
-      { cred: { password } },
-    ]) {
-      await accounts.#send("POST", "/v1/auth", { step });
+    const init2 = { username, issue: "cookie", privileged: false };
+    const login = v.parse(LOGIN, await accounts.#send("POST", "/v1/auth", { step: { init2 } }));
+    for (const step of [{ begin: "password" }, { cred: { password } }]) {
+      await accounts.#send("POST", `/v1/auth?sessionid=${login.sessionid}`, { step });
     }
     return accounts;
   }
@@ -138,6 +147,33 @@ export class Accounts {
       }
       return { ...person, totp, backupCodes: codes.BackupCodes };
     });
+  }
+
+  /** Configure an external provider. Only the domain's administrator can. */
+  async addProvider(provider: Provider): Promise<void> {
+    const attrs = {
+      class: ["oauth2_client"],
+      name: [provider.name],
+      oauth2_client_id: [provider.clientId],
+      oauth2_client_secret: [provider.secret],
+      oauth2_request_scopes: ["openid"],
+      oauth2_authorisation_endpoint: [provider.authorisation],
+      oauth2_token_endpoint: [provider.token],
+      oauth2_token_introspect_endpoint: [provider.introspection],
+    };
+    await this.#send("POST", "/v1/raw/create", { entries: [{ attrs }] });
+  }
+
+  /** Let a person sign in as a user of an external provider. */
+  async linkProvider({ username }: Login, provider: Provider, subject: string): Promise<void> {
+    const mods = Object.entries({
+      class: "oauth2_account",
+      oauth2_account_provider: provider.name,
+      oauth2_account_unique_user_id: username,
+      oauth2_account_unique_user_sub: subject,
+    }).map((present) => ({ present }));
+    const filter = { eq: ["name", username] };
+    await this.#send("POST", "/v1/raw/modify", { filter, modlist: { mods } });
   }
 
   /** Let the sessions of a person make changes only for some seconds after they are unlocked. */

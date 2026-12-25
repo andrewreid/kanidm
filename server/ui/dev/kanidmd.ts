@@ -28,7 +28,6 @@ import {
 
 const REPOSITORY = join(import.meta.dirname, "..", "..", "..");
 const CONFIG_FILE = join(STATE_DIR, "server.toml");
-const USERNAME = "idm_admin";
 
 const CONFIG = `
 version = "2"
@@ -101,13 +100,13 @@ async function reservePort(port: number): Promise<() => void> {
   return () => void listener.close();
 }
 
-async function resetPassword(): Promise<Login> {
-  const output = await kanidmd("scripting", "recover-account", USERNAME);
+async function resetPassword(username: string): Promise<Login> {
+  const output = await kanidmd("scripting", "recover-account", username);
   for (const line of output.split("\n")) {
     if (line.startsWith("{")) {
       const result: unknown = JSON.parse(line);
       if (typeof result === "object" && result && "output" in result) {
-        return { username: USERNAME, password: String(result.output) };
+        return { username, password: String(result.output) };
       }
     }
   }
@@ -132,12 +131,13 @@ async function run(): Promise<void> {
       }
       await sleep(250);
     }
-    const administrator = await resetPassword();
+    const administrator = await resetPassword("idm_admin");
     const accounts = await Accounts.signIn(administrator);
     // These are the simplest to use in development. The default policy requires more.
     await accounts.allowPasswordsAlone();
     const logins: Logins = {
       administrator,
+      domainAdministrator: await resetPassword("admin"),
       person: await accounts.createWithPassword("alice", "Alice"),
     };
     await writeFile(LOGINS_FILE, JSON.stringify(logins, null, 2), { mode: 0o600 });

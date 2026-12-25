@@ -30,6 +30,8 @@ export interface Login {
 export interface Logins {
   /** The built-in administrator of people and groups, whose sessions can always make changes. */
   administrator: Login;
+  /** The built-in administrator of the domain, who configures external providers. */
+  domainAdministrator: Login;
   /** Someone who has to unlock editing to make changes. */
   person: Login;
 }

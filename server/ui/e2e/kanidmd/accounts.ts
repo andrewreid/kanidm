@@ -33,11 +33,16 @@ export async function createWithPasskey(accounts: Accounts, page: Page): Promise
   return person;
 }
 
-export const test = base.extend<object, { accounts: Accounts }>({
+export const test = base.extend<object, { accounts: Accounts; administrator: Accounts }>({
   accounts: [
     // Playwright requires a pattern here.
     // oxlint-disable-next-line no-empty-pattern
     async ({}, use) => use(await Accounts.signIn(logins().administrator)),
+    { scope: "worker" },
+  ],
+  administrator: [
+    // oxlint-disable-next-line no-empty-pattern
+    async ({}, use) => use(await Accounts.signIn(logins().domainAdministrator)),
     { scope: "worker" },
   ],
 });

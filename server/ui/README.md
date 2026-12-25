@@ -43,6 +43,7 @@ Sign in with one of the synthetic accounts, whose passwords are in `.kanidmd/log
 
 - `alice` is a person, who has to unlock editing to make changes.
 - `idm_admin` is the built-in administrator of people and groups. Its sessions can always make changes.
+- `admin` is the built-in administrator of the domain, who configures external providers.
 
 To try other methods, add credentials to `alice` in the current UI at <https://localhost:8453/ui/profile>. Browsers share
 cookies between the ports of a host, so you are signed in there too. A passkey has to be added in this client, which is
