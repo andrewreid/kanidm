@@ -347,8 +347,13 @@ server does not return it in cookie mode. `/v1/auth` selects the login that a st
 1. `init` and `init2` begin a new login. `init2` with `"issue": "cookie"` is cookie mode, and everything else is token
    mode.
 2. Any other step with the `X-KANIDM-AUTH-SESSION-ID` header continues that token mode login.
-3. Otherwise, a valid `__Host-login` cookie continues that cookie-mode login.
-4. Otherwise, the existing cookie continues a token mode login.
+3. Otherwise, a valid `__Host-login` cookie continues that cookie-mode login. The step must name it with the query
+   parameter `sessionid`, which has the value of `sessionid` in the response that began the login.
+4. Otherwise, the existing cookie continues a token mode login, if the step has no `sessionid` parameter.
+
+Tabs share the cookie, so a login that begins in one tab replaces that of another. The parameter then prevents a
+credential from reaching the wrong login. If it is missing or different, the server answers `invalidsessionstate` and
+changes neither the login nor the cookies. The parameter does not identify a login without the cookie.
 
 The new cookie is cleared when its login succeeds or is denied, on `/v1/logout`, and when the browser uses token mode
 instead.
@@ -636,6 +641,7 @@ Slice 2 requires tests for:
 - a failed callback leaving an existing session unchanged
 - the same address in the authorisation request and code exchange, for the JSON API and the current UI
 - logout during a login
+- a step of a login that another tab has replaced
 
 Later slices require tests for:
 

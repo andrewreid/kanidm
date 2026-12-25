@@ -107,7 +107,8 @@ impl<'a> Login<'a> {
 
     async fn step(&self, step: AuthStep) -> (Vec<String>, AuthState) {
         let body = json!(AuthRequest { step });
-        let response = post(self.browser, "/v1/auth", &self.cookies(), &body).await;
+        let cookies = self.cookies();
+        let response = post(self.browser, &step_path(&cookies), &cookies, &body).await;
         (set_cookies(&response), state_of(response).await)
     }
 
@@ -183,6 +184,21 @@ fn cookie_content(cookie: &str) -> Value {
     let content = token.split('.').nth(1).expect("Not a signed token");
     let content = URL_SAFE_NO_PAD.decode(content).expect("Invalid encoding");
     serde_json::from_slice(&content).expect("Invalid content")
+}
+
+/// The address for a step. It names the cookie-mode login that is in the cookies, if any.
+pub(crate) fn step_path(cookies: &str) -> String {
+    cookies
+        .split("; ")
+        .find(|cookie| {
+            cookie
+                .strip_prefix(COOKIE_LOGIN)
+                .is_some_and(|rest| rest.starts_with('='))
+        })
+        .map(|cookie| cookie_content(cookie)["session_id"].clone())
+        .map_or("/v1/auth".to_string(), |id| {
+            format!("/v1/auth?sessionid={}", id.as_str().expect("Invalid ID"))
+        })
 }
 
 fn current_totp(totp: &Totp) -> u32 {
@@ -597,6 +613,53 @@ async fn test_login_modes_are_separate(rsclient: &KanidmClient) {
     let (cookies, state) = browser.auth_step(cred(), Some(token_cookie)).await;
     assert!(cookies.is_empty());
     assert!(matches!(state, AuthState::Success(token) if !token.is_empty()));
+}
+
+/// Tabs share the cookie. A step of a login that was replaced in another tab must not reach the new
+/// one, where it could be a failed credential of another account.
+#[kanidmd_testkit::test]
+async fn test_login_replaced_in_another_tab(rsclient: &KanidmClient) {
+    let browser = Browser::new(rsclient);
+    create_person(rsclient).await;
+    let (replaced, _) = Login::begin(&browser, NOT_ADMIN_TEST_USERNAME).await;
+    replaced.begin_mech(AuthMech::Password).await;
+    let (login, _) = Login::begin(&browser, IDM_ADMIN_TEST_USER).await;
+    login.begin_mech(AuthMech::Password).await;
+    let begin_token = AuthStep::Init2 {
+        username: IDM_ADMIN_TEST_USER.to_string(),
+        issue: AuthIssueSession::Token,
+        privileged: false,
+    };
+    let (token_cookies, _) = browser.auth_step(begin_token, None).await;
+    let token_cookie = cookie_pair(find_cookie(&token_cookies, "auth-session-id"));
+
+    let body = json!(AuthRequest {
+        step: AuthStep::Cred(password(NOT_ADMIN_TEST_PASSWORD))
+    });
+    let replaced_path = step_path(&replaced.cookies());
+    for (path, cookies) in [
+        (replaced_path.as_str(), login.cookies()),
+        // A step has to name its login.
+        ("/v1/auth", login.cookies()),
+        // Nor does it continue a login that issues a token.
+        (replaced_path.as_str(), token_cookie.to_string()),
+        (replaced_path.as_str(), String::new()),
+    ] {
+        let response = browser
+            .bare(Method::POST, path, Some(&cookies))
+            .header(SAME_ORIGIN.0, SAME_ORIGIN.1)
+            .json(&body)
+            .send()
+            .await
+            .expect("Failed to send request");
+        assert!(!response.status().is_success());
+        assert!(set_cookies(&response).is_empty());
+        let error: Value = response.json().await.expect("Invalid error");
+        assert_eq!(error, "invalidsessionstate");
+    }
+
+    // The new login was not affected.
+    login.succeed(password(IDM_ADMIN_TEST_PASSWORD)).await;
 }
 
 #[kanidmd_testkit::test]

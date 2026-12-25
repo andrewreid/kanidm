@@ -2976,7 +2976,8 @@ async fn begin_reauth(
     operation_id = "auth_post",
 )]
 /// Take the next step of a login. If it begins with `"issue": "cookie"`, the session token and the
-/// state of the login are only present in cookies, and `success` is empty.
+/// state of the login are only present in cookies, and `success` is empty. Every later step must
+/// then have the `sessionid` of the first response in its query.
 pub async fn auth(
     State(state): State<ServerState>,
     VerifiedClientInformation(client_auth_info): VerifiedClientInformation,
@@ -3000,7 +3001,9 @@ pub async fn auth(
         ProtoAuthStep::Begin(_) | ProtoAuthStep::Cred(_) if headers.contains_key(KSESSIONID) => {
             None
         }
-        ProtoAuthStep::Begin(_) | ProtoAuthStep::Cred(_) => CookieLogin::from_jar(&state, &jar),
+        ProtoAuthStep::Begin(_) | ProtoAuthStep::Cred(_) => {
+            CookieLogin::from_jar(&state, &jar, query.sessionid)?
+        }
     };
 
     let maybe_sessionid = match &cookie_login {

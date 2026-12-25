@@ -3,6 +3,7 @@
 //! These use a plain HTTP client that sends cookies explicitly, so that each test controls
 //! exactly what a browser would have sent.
 
+use crate::testkit::login::step_path;
 use crypto_glue::{
     ecdsa_p256::{EcdsaP256DerSignature, EcdsaP256SigningKey, EcdsaP256VerifyingKey},
     traits::{EncodePem, Generate, Pkcs8EncodePrivateKey},
@@ -88,7 +89,7 @@ impl<'a> Browser<'a> {
         cookie: Option<&str>,
     ) -> (Vec<String>, AuthState) {
         let response = self
-            .bare(Method::POST, "/v1/auth", cookie)
+            .bare(Method::POST, &step_path(cookie.unwrap_or_default()), cookie)
             .header(SAME_ORIGIN.0, SAME_ORIGIN.1)
             .json(&AuthRequest { step })
             .send()

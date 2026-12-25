@@ -97,6 +97,9 @@ pub(crate) struct LoginQuery {
     /// have a query. The default is `/ui/`.
     #[param(value_type = Option<String>)]
     pub(crate) return_to: Option<ReturnTo>,
+    /// The `sessionid` of the login that this step belongs to. Every step after the first needs it
+    /// if the login began with `"issue": "cookie"`.
+    pub(crate) sessionid: Option<Uuid>,
 }
 
 /// The content of the in-progress login cookie. The browser can read this, so it must never
@@ -132,9 +135,23 @@ pub(crate) enum CookieLogin {
 }
 
 impl CookieLogin {
-    /// The login that the browser has in progress, if any.
-    pub(crate) fn from_jar(state: &ServerState, jar: &CookieJar) -> Option<Self> {
-        LoginContext::from_jar(state, jar).map(CookieLogin::Continue)
+    /// The login that the browser has in progress, if any. The step must name the same one. Tabs
+    /// share the cookie, and a credential must never reach a login that began in another tab.
+    pub(crate) fn from_jar(
+        state: &ServerState,
+        jar: &CookieJar,
+        sessionid: Option<Uuid>,
+    ) -> Result<Option<Self>, OperationError> {
+        match (LoginContext::from_jar(state, jar), sessionid) {
+            (None, None) => Ok(None),
+            (Some(context), Some(sessionid)) if context.session_id == sessionid => {
+                Ok(Some(CookieLogin::Continue(context)))
+            }
+            _ => {
+                info!("The step does not belong to the login that the browser has in progress");
+                Err(OperationError::InvalidSessionState)
+            }
+        }
     }
 
     pub(crate) fn session_id(&self) -> Option<Uuid> {
