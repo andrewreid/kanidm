@@ -22,7 +22,6 @@ import { refreshSession } from "@/session/queries";
 import { CredentialForm } from "./CredentialForm";
 import { FailureAlert } from "./FailureAlert";
 import { LoginFlow } from "./LoginFlow";
-import { currentPage } from "./returnTo";
 import { useInitialFocus, useLoginState, usePageRestore } from "./useLogin";
 
 const UnlockContext = createContext<(() => void) | null>(null);
@@ -70,7 +69,6 @@ export function UnlockEditing({
     }
     const flow = new LoginFlow({
       purpose: "unlock",
-      returnTo: currentPage(),
       confirm: async () => {
         const current = await refreshSession(client);
         return (
@@ -194,20 +192,7 @@ function UnlockStep({ flow, username }: Omit<DialogProps, "opener">) {
           </Actions>
         </>
       );
-    case "leaving": {
-      const { host } = new URL(step.location);
-      return (
-        <>
-          <DialogDescription>{t("login.leaving", { host })}</DialogDescription>
-          <Actions>
-            {cancel}
-            <a href={step.location} className={buttonVariants()}>
-              {t("login.leavingLink", { host })}
-            </a>
-          </Actions>
-        </>
-      );
-    }
+    case "leaving":
     case "username":
     case "method":
     case "done":

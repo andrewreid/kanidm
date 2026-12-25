@@ -561,21 +561,21 @@ test.describe("return destination", () => {
 test.describe("external provider that failed", () => {
   const address = `/ui/login/external-failed?opid=${OPERATION_ID}`;
 
-  test("while signing in", async ({ page }) => {
+  test("without a session", async ({ page }) => {
     await page.goto(address);
-    await expect(heading(page)).toHaveText("You're not signed in");
+    await expect(heading(page)).toHaveText("Signing in didn't finish");
     await expect(page.getByText(OPERATION_ID)).toBeVisible();
     await page.getByRole("link", { name: "Try again" }).click();
     await expect(username(page)).toBeFocused();
     await expect(page).toHaveURL("/ui/login");
   });
 
-  test("while unlocking editing", async ({ page, api }) => {
+  test("with a session", async ({ page, api }) => {
     api.session = json(ALICE);
     await page.goto(address);
-    await expect(heading(page)).toHaveText("Editing is still locked");
-    await expect(page.getByText("You're still signed in.")).toBeVisible();
+    await expect(heading(page)).toHaveText("Signing in didn't finish");
     await expect(page.getByText(OPERATION_ID)).toBeVisible();
+    await expect(page.getByRole("link", { name: "Try again" })).toHaveCount(0);
     await page.getByRole("link", { name: "Go to the home page" }).click();
     await expect(heading(page)).toHaveText("Welcome, Alice");
   });
@@ -583,7 +583,7 @@ test.describe("external provider that failed", () => {
   for (const opid of ["Call 555-0100", "<b>x</b>", `${OPERATION_ID}0`, "1", ""]) {
     test(`with the operation ID ${JSON.stringify(opid)}`, async ({ page }) => {
       await page.goto(`/ui/login/external-failed?opid=${encodeURIComponent(opid)}`);
-      await expect(heading(page)).toHaveText("You're not signed in");
+      await expect(heading(page)).toHaveText("Signing in didn't finish");
       await expect(page.getByText("operation ID")).toHaveCount(0);
       await expect(page.getByRole("main")).not.toContainText("555-0100");
     });

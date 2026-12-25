@@ -131,18 +131,13 @@ function step(body: unknown, signal?: AbortSignal, query = ""): Promise<AuthResp
 }
 
 /** `returnTo` is only used if an external provider returns the browser to the server. */
-const returnQuery = (returnTo: string) => `?${new URLSearchParams({ return_to: returnTo })}`;
-
 export function startLogin(username: string, returnTo: string, signal: AbortSignal) {
   const init2 = { username, issue: "cookie", privileged: false };
-  return step({ init2 }, signal, returnQuery(returnTo));
+  return step({ init2 }, signal, `?${new URLSearchParams({ return_to: returnTo })}`);
 }
 
-export function startUnlock(returnTo: string, signal: AbortSignal): Promise<AuthResponse> {
-  return request("POST", `/v1/reauth${returnQuery(returnTo)}`, AuthResponse, {
-    body: "cookie",
-    signal,
-  });
+export function startUnlock(signal: AbortSignal): Promise<AuthResponse> {
+  return request("POST", "/v1/reauth", AuthResponse, { body: "cookie", signal });
 }
 
 export function chooseMethod(method: Method, signal: AbortSignal) {

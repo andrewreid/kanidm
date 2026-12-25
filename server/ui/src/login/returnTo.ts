@@ -29,7 +29,7 @@ export function safeReturnTo(value: unknown): string {
 }
 
 /** The current page, for returning to it later. */
-export function currentPage(): string {
+function currentPage(): string {
   return safeReturnTo(window.location.pathname + window.location.search);
 }
 

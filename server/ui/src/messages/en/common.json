@@ -34,10 +34,8 @@
     "unexpected": "This page stopped working because of an unexpected error."
   },
   "externalFailed": {
-    "signIn": "Signing in with the other provider didn't work. Try again, or use another method.",
-    "signInTitle": "You're not signed in",
-    "unlock": "The other provider didn't confirm it's you. You're still signed in.",
-    "unlockTitle": "Editing is still locked"
+    "description": "Your login provider didn't confirm the sign-in.",
+    "title": "Signing in didn't finish"
   },
   "home": {
     "account": "Account",

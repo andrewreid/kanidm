@@ -64,6 +64,7 @@ export type Step =
   /** The code and password are sent together, although the server asks for one at a time. */
   | { name: "form"; code: "totp" | "backupcode" | null }
   | { name: "key"; key: "passkey" | "securitykey" }
+  /** Only when signing in. The user is going to an external provider. */
   | { name: "leaving"; location: string }
   | { name: "done" };
 
@@ -77,13 +78,17 @@ export interface LoginState {
   hasOtherMethods: boolean;
 }
 
-export interface LoginOptions {
-  purpose: "signIn" | "unlock";
-  /** The page to show after an external provider returns the browser. */
-  returnTo: string;
+export type LoginOptions = (
+  | {
+      purpose: "signIn";
+      /** The page to show after an external provider returns the browser. */
+      returnTo: string;
+    }
+  | { purpose: "unlock" }
+) & {
   /** Get the session from the server again, and return whether the login had its effect. */
   confirm: () => Promise<boolean>;
-}
+};
 
 class DeniedError extends Error {
   override name = "DeniedError";
@@ -319,6 +324,9 @@ export class LoginFlow {
 
   async #findMethods(signal: AbortSignal): Promise<void> {
     this.#position = null;
+    if (this.#options.purpose !== "signIn") {
+      throw unexpected();
+    }
     const { returnTo } = this.#options;
     const { sessionid, state } = await startLogin(this.#username, returnTo, signal).catch(
       (error: unknown) => {
@@ -347,7 +355,7 @@ export class LoginFlow {
     const method = this.#method;
     let response: AuthResponse;
     if (this.#options.purpose === "unlock") {
-      response = await startUnlock(this.#options.returnTo, signal);
+      response = await startUnlock(signal);
       signal.throwIfAborted();
     } else {
       if (!method) {
@@ -364,7 +372,7 @@ export class LoginFlow {
     }
 
     const { sessionid, state } = response;
-    if (state.kind === "external" && (!method || method === "oauth2trust")) {
+    if (state.kind === "external" && method === "oauth2trust") {
       this.#set({ step: { name: "leaving", location: state.location } });
       return;
     }

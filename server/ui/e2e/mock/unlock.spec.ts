@@ -65,7 +65,8 @@ test("code and password, with the keyboard only", async ({ page, api }) => {
     { step: { cred: { totp: Number(CODE) } } },
     { step: { cred: { password: PASSWORD } } },
   ]);
-  expect(api.login.queries[0]).toBe("?return_to=%2Fui%2Fcredentials");
+  // Only signing in can go to another page.
+  expect(api.login.queries).toEqual(["", "", ""]);
 });
 
 test("password only", async ({ page, api }) => {
@@ -112,17 +113,12 @@ test("security key and password", async ({ page, api }) => {
   await expect(page.getByRole("timer")).toBeVisible();
 });
 
-test("external provider", async ({ page, api, problems }) => {
-  const location = "https://provider.example/authorise";
-  await page.route(location, (route) =>
-    route.fulfill({ contentType: "text/html", body: "<h1>Provider</h1>" }),
-  );
-  await page.goto("/ui/credentials");
-  api.login.answers.push(state({ external: { location } }));
+test("external provider, which can only be used to sign in", async ({ page, api }) => {
+  await markPage(page);
+  api.login.answers.push(state({ external: { location: "https://provider.example/authorise" } }));
   await unlock(page).click();
-  await expect(page).toHaveURL(location);
-  expect(problems).toEqual(["Request to another origin: https://provider.example"]);
-  problems.length = 0;
+  await expect(alert(page)).toContainText("doesn't understand");
+  await expectPageUnchanged(page);
 });
 
 test("cancelled", async ({ page, api }) => {

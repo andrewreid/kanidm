@@ -53,7 +53,9 @@ const totp = { cred: { totp: 12345 } };
 const password = { cred: { password: PASSWORD } };
 
 function create(purpose: LoginOptions["purpose"]) {
-  return new LoginFlow({ purpose, returnTo: "/ui/credentials", confirm });
+  return new LoginFlow(
+    purpose === "signIn" ? { purpose, returnTo: "/ui/credentials", confirm } : { purpose, confirm },
+  );
 }
 
 /** A flow that has reached the credentials of the only method. */
@@ -517,9 +519,7 @@ describe("unlocking", () => {
     answers = [next("totp")];
     const flow = create("unlock");
     await flow.open();
-    expect(requests).toEqual([
-      { path: "/v1/reauth?return_to=%2Fui%2Fcredentials", body: "cookie" },
-    ]);
+    expect(requests).toEqual([{ path: "/v1/reauth", body: "cookie" }]);
     expect(flow.getState()).toMatchObject({
       step: { name: "form", code: "totp" },
       hasOtherMethods: false,
@@ -548,19 +548,12 @@ describe("unlocking", () => {
     expect(flow.getState().step).toEqual({ name: "done" });
   });
 
-  it("can go to an external provider", async () => {
-    const location = "https://provider.example/";
-    answers = [state({ external: { location } })];
-    const flow = create("unlock");
-    await flow.open();
-    expect(flow.getState().step).toEqual({ name: "leaving", location });
-  });
-
   it.each([
     [denied("invalid credential message"), { kind: "denied", reason: "credential" }],
     [denied("Credential is temporarily locked"), { kind: "denied", reason: "locked" }],
     [respond("sessionmaynotreauth", 500), { kind: "error" }],
     [choose("password"), { kind: "error" }],
+    [state({ external: { location: "https://provider.example/" } }), { kind: "error" }],
     [success, { kind: "error" }],
   ])("can fail to begin, and be tried again", async (answer, failure) => {
     answers = [answer];

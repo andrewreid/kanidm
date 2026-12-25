@@ -16,35 +16,24 @@ export function ExternalFailedPage() {
     <SessionCheck>
       {({ state }) => (
         <PublicLayout>
-          {state === "authenticated" ? (
-            <Message
-              key="unlock"
-              title={t("externalFailed.unlockTitle")}
-              description={
-                <WithOperationId operationId={opid ?? null}>
-                  {t("externalFailed.unlock")}
-                </WithOperationId>
-              }
-            >
+          <Message
+            title={t("externalFailed.title")}
+            description={
+              <WithOperationId operationId={opid ?? null}>
+                {t("externalFailed.description")}
+              </WithOperationId>
+            }
+          >
+            {state === "authenticated" ? (
               <Link to="/" className={buttonVariants()}>
                 {t("notFound.home")}
               </Link>
-            </Message>
-          ) : (
-            <Message
-              key="signIn"
-              title={t("externalFailed.signInTitle")}
-              description={
-                <WithOperationId operationId={opid ?? null}>
-                  {t("externalFailed.signIn")}
-                </WithOperationId>
-              }
-            >
+            ) : (
               <Link to="/login" className={buttonVariants()}>
                 {t("actions.retry")}
               </Link>
-            </Message>
-          )}
+            )}
+          </Message>
         </PublicLayout>
       )}
     </SessionCheck>
