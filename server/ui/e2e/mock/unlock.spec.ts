@@ -92,8 +92,8 @@ test("passkey", async ({ page, api }) => {
   // The browser only asks once the user is ready.
   expect(api.login.requests).toEqual(["cookie"]);
   await page.keyboard.press("Enter");
-  await expect(alert(page)).toContainText("Editing is still locked");
-  await expect(alert(page)).toContainText("The request was cancelled");
+  await expect(alert(page)).toHaveText("Your passkey wasn't used. Editing is still locked.");
+  await expect(usePasskey).toBeFocused();
   await authenticator.setVerified(true);
   await page.keyboard.press("Enter");
   await expect(dialog(page)).toHaveCount(0);
@@ -108,6 +108,16 @@ test("security key and password", async ({ page, api }) => {
   await unlock(page).click();
   await dialog(page).getByRole("button", { name: "Use security key" }).click();
   await expect(password(page)).toBeFocused();
+  await expect(password(page)).toHaveAccessibleDescription(
+    "Security key accepted. Now enter your password.",
+  );
+  await password(page).fill("wrong");
+  await page.keyboard.press("Enter");
+  await expect(alert(page)).toHaveText(
+    "The password is wrong. Start again with your security key.",
+  );
+  await expect(dialog(page).getByRole("button", { name: "Use security key" })).toBeFocused();
+  await page.keyboard.press("Enter");
   await password(page).fill(PASSWORD);
   await page.keyboard.press("Enter");
   await expect(page.getByRole("timer")).toBeVisible();
@@ -117,7 +127,9 @@ test("external provider, which can only be used to sign in", async ({ page, api 
   await markPage(page);
   api.login.answers.push(state({ external: { location: "https://provider.example/authorise" } }));
   await unlock(page).click();
-  await expect(alert(page)).toContainText("doesn't understand");
+  await expect(alert(page)).toHaveText(
+    "The server sent a response that this page doesn't understand.",
+  );
   await expectPageUnchanged(page);
 });
 
@@ -150,18 +162,32 @@ test("cancelled while waiting for a passkey", async ({ page, api }) => {
   api.login.keyId = await authenticator.addKey();
   api.login.unlockMethod = "passkey";
   await authenticator.setPresent(false);
-  await page.goto("/ui/");
+  await markPage(page);
   await unlock(page).click();
   const usePasskey = dialog(page).getByRole("button", { name: "Use passkey" });
-  await usePasskey.click();
-  await expect(usePasskey).toBeDisabled();
+  const waiting = dialog(page).getByRole("status");
+  for (const cancel of [
+    () => page.keyboard.press("Escape"),
+    () => dialog(page).getByRole("button", { name: "Cancel" }).click(),
+  ]) {
+    await usePasskey.click();
+    await expect(waiting).toHaveText("Waiting for your passkey…");
+    await expect(waiting).toBeFocused();
+    await expect(dialog(page)).toHaveAccessibleDescription("Follow the steps your browser shows.");
+    await cancel();
+    await expect(alert(page)).toHaveText("Your passkey wasn't used. Editing is still locked.");
+    await expect(usePasskey).toBeFocused();
+  }
+  await expectPageUnchanged(page);
   await page.keyboard.press("Escape");
   await expect(dialog(page)).toHaveCount(0);
+  await expect(unlock(page)).toBeFocused();
 
   await authenticator.setPresent(true);
   await unlock(page).click();
   await usePasskey.click();
   await expect(page.getByRole("timer")).toBeVisible();
+  await expectPageUnchanged(page);
   expect(api.login.requests).toEqual([
     "cookie",
     "cookie",
@@ -198,8 +224,9 @@ test("wrong password, then right", async ({ page, api }) => {
   await code(page).fill(CODE);
   await password(page).fill("wrong");
   await page.keyboard.press("Enter");
-  await expect(password(page)).toHaveAccessibleDescription("Incorrect password. Try again.");
-  await expect(alert(page)).toHaveText("Incorrect password. Try again.");
+  const text = "The code or password is wrong. Check both, then try again.";
+  await expect(alert(page)).toHaveText(text);
+  await expect(password(page)).toHaveAccessibleDescription(text);
   await expect(code(page)).toBeFocused();
   await expect(code(page)).toHaveValue("");
   await expect(password(page)).toHaveValue("");
@@ -219,6 +246,7 @@ test("failures to begin", async ({ page, api }) => {
   api.login.answers.push(
     denied("invalid credential message"),
     denied("Credential is temporarily locked"),
+    denied("password is in badlist"),
     json("invalidstate", 500),
     unreachable,
   );
@@ -227,7 +255,9 @@ test("failures to begin", async ({ page, api }) => {
   await expect(alert(page)).toContainText("can't be used to unlock editing");
   await expect(retry).toBeFocused();
   await retry.click();
-  await expect(alert(page)).toContainText("too many failed attempts");
+  await expect(alert(page)).toContainText("Too many failed attempts.");
+  await retry.click();
+  await expect(alert(page)).toContainText("Your password must be replaced.");
   await retry.click();
   await expect(alert(page)).toContainText(OPERATION_ID);
   await retry.click();
@@ -316,7 +346,18 @@ for (const colorScheme of ["light", "dark"] as const) {
       api.login.unlockMethod = "passkey";
       await page.goto("/ui/");
       await unlock(page).click();
-      await expect(dialog(page).getByRole("button", { name: "Use passkey" })).toBeFocused();
+      const usePasskey = dialog(page).getByRole("button", { name: "Use passkey" });
+      await expect(usePasskey).toBeFocused();
+      await checkAccessibility(page);
+
+      await page.evaluate(() => {
+        navigator.credentials.get = () => new Promise(() => {});
+      });
+      await usePasskey.click();
+      await expect(dialog(page).getByRole("status")).toBeFocused();
+      await checkAccessibility(page);
+      await page.keyboard.press("Escape");
+      await expect(alert(page)).toBeVisible();
       await checkAccessibility(page);
     });
 

@@ -47,12 +47,11 @@ it.each([
 });
 
 it.each([
-  ["NotAllowedError", 1000, "cancelled"],
-  ["NotAllowedError", 60_000, "timedOut"],
-  ["NotSupportedError", 0, "unsupported"],
-  ["SecurityError", 0, "keyFailed"],
-])("%s after %i ms means %s", (name, elapsed, expected) => {
-  expect(failureOf(new DOMException("", name), elapsed, 60_000)).toBe(expected);
+  ["NotAllowedError", "unused"],
+  ["NotSupportedError", "unsupported"],
+  ["SecurityError", "failed"],
+])("%s means %s", (name, expected) => {
+  expect(failureOf(new DOMException("", name))).toBe(expected);
 });
 
 describe("requestKey", () => {

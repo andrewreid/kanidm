@@ -8,8 +8,8 @@ const METHODS = [
   "passwordsecuritykey",
   "passwordmfa",
   "passwordbackupcode",
-  "password",
   "oauth2trust",
+  "password",
 ] as const;
 export type Method = (typeof METHODS)[number];
 

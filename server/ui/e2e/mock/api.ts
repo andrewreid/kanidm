@@ -89,7 +89,6 @@ class MockLogin {
   unlockMethod = "passwordmfa";
   /** The key of the account, as base64url. */
   keyId = "AAAA";
-  keyTimeout = 60_000;
   /** The body of every request, in order. */
   readonly requests: unknown[] = [];
   /** The query of every request, in order. */
@@ -170,7 +169,7 @@ class MockLogin {
     }
     const publicKey = {
       challenge: "c3ludGhldGljLWNoYWxsZW5nZQ",
-      timeout: this.keyTimeout,
+      timeout: 60_000,
       rpId: "localhost",
       allowCredentials: [{ type: "public-key", id: this.keyId }],
       userVerification: "required",

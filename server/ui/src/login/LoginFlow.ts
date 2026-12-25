@@ -14,9 +14,9 @@ import { KeyError, requestKey, type KeyFailure } from "./webauthn";
 
 /** Why the server denied a login. The server sends fixed text, from `authsession/mod.rs`. */
 const DENIED = new Map<string, DeniedReason>([
-  ["incorrect password", "password"],
-  ["incorrect totp", "totp"],
-  ["invalid backup code", "backupcode"],
+  ["incorrect password", "wrong"],
+  ["incorrect totp", "wrong"],
+  ["invalid backup code", "wrong"],
   ["invalid webauthn authentication", "key"],
   ["Account is temporarily locked", "locked"],
   ["Credential is temporarily locked", "locked"],
@@ -28,9 +28,8 @@ const DENIED = new Map<string, DeniedReason>([
   ["invalid credential message", "credential"],
 ]);
 export type DeniedReason =
-  | "password"
-  | "totp"
-  | "backupcode"
+  /** A code or password. Do not show which of them it was, although the server says so. */
+  | "wrong"
   | "key"
   | "locked"
   | "expired"
@@ -44,15 +43,19 @@ export type DeniedReason =
 const INTERRUPTED = ["invalidsessionstate", "invalidauthstate", "au0001invalidstate"];
 
 export type Failure =
-  | { kind: "denied"; reason: DeniedReason }
+  | { kind: "denied"; reason: Exclude<DeniedReason, "wrong" | "key"> }
+  /** One of the credentials of a method. */
+  | { kind: "wrong"; first: "totp" | "backupcode" | "securitykey" | "password" }
   | { kind: "unknownUsername" }
   /** The account has only methods that this client does not support. */
   | { kind: "noMethod" }
   | { kind: "interrupted" }
   /** The server accepted the credentials, but the session shows no effect. */
   | { kind: "noEffect" }
-  | { kind: "key"; failure: KeyFailure }
+  | { kind: "key"; key: KeyName; reason: KeyFailure | "rejected" }
   | { kind: "error"; error: unknown };
+
+export type KeyName = "passkey" | "securitykey";
 
 export type Step =
   /** Only when signing in. */
@@ -62,8 +65,9 @@ export type Step =
   /** Only when signing in. */
   | { name: "method"; methods: Method[] }
   /** The code and password are sent together, although the server asks for one at a time. */
-  | { name: "form"; code: "totp" | "backupcode" | null }
-  | { name: "key"; key: "passkey" | "securitykey" }
+  | { name: "form"; code: "totp" | "backupcode" | null; isAfterKey: boolean }
+  /** When signing in, this only lasts until the browser returns the key or an error. */
+  | { name: "key"; key: KeyName }
   /** Only when signing in. The user is going to an external provider. */
   | { name: "leaving"; location: string }
   | { name: "done" };
@@ -74,7 +78,7 @@ export interface LoginState {
   waitingFor: "server" | "key" | null;
   /** Why the last attempt failed. The user can try again from the current step. */
   failure: Failure | null;
-  /** Whether the account has another method to change to. */
+  /** Whether the account has more than one method. */
   hasOtherMethods: boolean;
 }
 
@@ -130,6 +134,9 @@ type Position = { id: string } & (
  * Signing in, or unlocking editing. Every failure ends the login on the server, except for one of a
  * passkey or security key in the browser. The next attempt then begins another login. Nothing is
  * sent again without the user asking for it.
+ *
+ * After a failure the user continues where the method began. When signing in with a passkey or
+ * security key, that is the list of methods.
  *
  * Passwords and codes are only arguments here, and never part of the state.
  */
@@ -231,7 +238,16 @@ export class LoginFlow {
     });
   }
 
-  /** Choose another method. This stops waiting for a passkey or security key. */
+  /** Stop waiting for a passkey or security key. */
+  cancelKey(): void {
+    if (this.#state.waitingFor === "key") {
+      this.#run?.abort();
+      this.#run = null;
+      this.#fail(new KeyError("unused"));
+    }
+  }
+
+  /** Choose another method, or the same one again. */
   changeMethod(): void {
     if (this.#state.waitingFor !== "server") {
       this.#stop();
@@ -270,7 +286,7 @@ export class LoginFlow {
   #showMethods(): void {
     this.#method = null;
     this.#firstStep = null;
-    this.#set({ step: { name: "method", methods: this.#methods }, hasOtherMethods: false });
+    this.#set({ step: { name: "method", methods: this.#methods } });
   }
 
   /** Run one action at a time. An action that was stopped has no further effect here. */
@@ -296,21 +312,28 @@ export class LoginFlow {
   }
 
   #fail(error: unknown): void {
-    if (error instanceof KeyError) {
-      // The server is still waiting for it.
-      this.#set({ waitingFor: null, failure: { kind: "key", failure: error.failure } });
-      return;
+    const failure = failureFrom(error, this.#firstStep);
+    // After a failure in the browser, the server is still waiting for the key.
+    if (!(error instanceof KeyError)) {
+      this.#position = null;
     }
-    this.#position = null;
-    this.#set({
-      waitingFor: null,
-      failure: failureFrom(error),
-      ...(this.#firstStep && { step: this.#firstStep }),
-    });
+    this.#set({ step: this.#stepAfter(failure), waitingFor: null, failure });
     if (error instanceof ApiError && error.status === 401) {
       // The session has ended.
       void this.#hasEffect();
     }
+  }
+
+  /** Where the user can try again. */
+  #stepAfter({ kind }: Failure): Step {
+    const step = this.#firstStep ?? this.#state.step;
+    if (this.#options.purpose === "unlock") {
+      return step;
+    }
+    if (kind === "interrupted" || kind === "unknownUsername" || kind === "noMethod") {
+      return { name: "username" };
+    }
+    return step.name === "key" ? { name: "method", methods: this.#methods } : step;
   }
 
   /** The session shows whether a login had its effect, even if its answer was lost. */
@@ -347,6 +370,7 @@ export class LoginFlow {
       throw new FlowError({ kind: "noMethod" });
     }
     this.#methods = state.methods;
+    this.#set({ hasOtherMethods: this.#methods.length > 1 });
     this.#position = { id: sessionid, kind: "method" };
   }
 
@@ -382,7 +406,7 @@ export class LoginFlow {
     }
     this.#position = { id: sessionid, kind: "credential", challenge };
     this.#firstStep = stepFor(challenge);
-    this.#set({ step: this.#firstStep, hasOtherMethods: this.#methods.length > 1 });
+    this.#set({ step: this.#firstStep });
   }
 
   async #submitKeyIfAsked(signal: AbortSignal): Promise<void> {
@@ -401,7 +425,7 @@ export class LoginFlow {
         await this.#answerLast({ passkey: assertion }, signal);
       } else {
         await this.#answerBeforePassword({ securitykey: assertion }, signal);
-        this.#set({ step: { name: "form", code: null } });
+        this.#set({ step: { name: "form", code: null, isAfterKey: true } });
       }
     });
   }
@@ -481,19 +505,37 @@ function expectChallenge(state: AuthState): Challenge {
 function stepFor(challenge: Challenge): Step {
   switch (challenge.kind) {
     case "password":
-      return { name: "form", code: null };
+      return { name: "form", code: null, isAfterKey: false };
     case "totp":
     case "backupcode":
-      return { name: "form", code: challenge.kind };
+      return { name: "form", code: challenge.kind, isAfterKey: false };
     case "passkey":
     case "securitykey":
       return { name: "key", key: challenge.kind };
   }
 }
 
-function failureFrom(error: unknown): Failure {
-  if (error instanceof DeniedError) {
-    return { kind: "denied", reason: error.reason };
+function failureFrom(error: unknown, firstStep: Step | null): Failure {
+  if (error instanceof FlowError) {
+    return error.failure;
   }
-  return error instanceof FlowError ? error.failure : { kind: "error", error };
+  const key = firstStep?.name === "key" ? firstStep.key : null;
+  if (error instanceof KeyError && key) {
+    return { kind: "key", key, reason: error.failure };
+  }
+  if (!(error instanceof DeniedError)) {
+    return { kind: "error", error };
+  }
+  const { reason } = error;
+  switch (reason) {
+    case "wrong":
+      if (key) {
+        return { kind: "wrong", first: "securitykey" };
+      }
+      return { kind: "wrong", first: (firstStep?.name === "form" && firstStep.code) || "password" };
+    case "key":
+      return key ? { kind: "key", key, reason: "rejected" } : { kind: "denied", reason: "other" };
+    default:
+      return { kind: "denied", reason };
+  }
 }

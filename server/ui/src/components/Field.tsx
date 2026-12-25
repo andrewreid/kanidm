@@ -7,7 +7,13 @@ interface Props extends ComponentProps<"input"> {
 }
 
 /** A text field with its label and error. */
-export function Field({ label, error, className, ...props }: Props) {
+export function Field({
+  label,
+  error,
+  className,
+  "aria-describedby": describedBy,
+  ...props
+}: Props) {
   const id = useId();
   const errorId = `${id}-error`;
   return (
@@ -18,7 +24,7 @@ export function Field({ label, error, className, ...props }: Props) {
       <input
         id={id}
         aria-invalid={error ? true : undefined}
-        aria-describedby={error ? errorId : undefined}
+        aria-describedby={error ? errorId : describedBy}
         className={cn(
           "min-h-10.5 w-full rounded-md border border-input bg-card px-3 placeholder:text-muted-foreground aria-invalid:border-destructive max-md:min-h-11",
           className,

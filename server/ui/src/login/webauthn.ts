@@ -1,8 +1,11 @@
 import type { KeyAssertion, KeyRequest } from "@/api/auth";
 import { encodeBase64Url } from "@/api/base64url";
 
-/** Browsers do not say whether the user cancelled, or had no suitable passkey or security key. */
-export type KeyFailure = "cancelled" | "timedOut" | "unsupported" | "keyFailed";
+/**
+ * Browsers do not say whether the user cancelled, took too long, or had no suitable passkey or
+ * security key. These are all "unused".
+ */
+export type KeyFailure = "unused" | "unsupported" | "failed";
 
 export class KeyError extends Error {
   override name = "KeyError";
@@ -23,34 +26,31 @@ export async function requestKey(request: KeyRequest, signal: AbortSignal): Prom
   if (!("PublicKeyCredential" in window)) {
     throw new KeyError("unsupported");
   }
-  const started = performance.now();
   let credential: Credential | null;
   try {
     credential = await navigator.credentials.get({ publicKey: request, signal });
   } catch (cause) {
     signal.throwIfAborted();
-    throw new KeyError(failureOf(cause, performance.now() - started, request.timeout), cause);
+    throw new KeyError(failureOf(cause), cause);
   }
   signal.throwIfAborted();
   if (
     !(credential instanceof PublicKeyCredential) ||
     !(credential.response instanceof AuthenticatorAssertionResponse)
   ) {
-    throw new KeyError("keyFailed");
+    throw new KeyError("failed");
   }
   return toJson(credential, credential.response);
 }
 
-/** Browsers report a timeout in the same way as a cancellation. */
-export function failureOf(error: unknown, elapsed: number, timeout = Infinity): KeyFailure {
-  const name = error instanceof Error ? error.name : null;
-  switch (name) {
+export function failureOf(error: unknown): KeyFailure {
+  switch (error instanceof Error ? error.name : null) {
     case "NotAllowedError":
-      return elapsed >= timeout ? "timedOut" : "cancelled";
+      return "unused";
     case "NotSupportedError":
       return "unsupported";
     default:
-      return "keyFailed";
+      return "failed";
   }
 }
 

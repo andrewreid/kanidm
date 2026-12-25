@@ -21,6 +21,7 @@ const alert = (page: Page) => page.getByRole("alert");
 const username = (page: Page) => page.getByLabel("Username");
 const password = (page: Page) => page.getByLabel("Password", { exact: true });
 const code = (page: Page) => page.getByLabel("Authenticator code");
+const waiting = (page: Page) => page.getByRole("status");
 const button = (page: Page, name: string) => page.getByRole("button", { name, exact: true });
 
 /** Submit the username with the keyboard. */
@@ -50,6 +51,7 @@ test("password and code, with the keyboard only", async ({ page, api }) => {
   await expect(code(page)).toBeFocused();
   await expect(code(page)).toHaveAttribute("autocomplete", "one-time-code");
   await expect(password(page)).toHaveAttribute("autocomplete", "current-password");
+  await expect(button(page, "Use another method")).toBeVisible();
   await page.keyboard.type("012 345");
   await page.keyboard.press("Tab");
   await page.keyboard.type(PASSWORD);
@@ -92,7 +94,10 @@ test("password and backup code", async ({ page, api }) => {
   await backupCode.fill("wrong");
   await password(page).fill(PASSWORD);
   await page.keyboard.press("Enter");
-  await expect(alert(page)).toHaveText("Incorrect backup code. Each one works only once.");
+  await expect(alert(page)).toHaveText(
+    "The backup code or password is wrong. Each backup code works only once.",
+  );
+  await expect(password(page)).toHaveValue("");
   await expect(backupCode).toBeFocused();
   await backupCode.fill(BACKUP_CODE);
   await password(page).fill(PASSWORD);
@@ -113,20 +118,45 @@ test("passkey", async ({ page, api }) => {
 test("security key and password", async ({ page, api }) => {
   const authenticator = await Authenticator.create(page);
   api.login.keyId = await authenticator.addKey();
-  api.login.methods = ["passwordsecuritykey"];
+  api.login.methods = ["passwordsecuritykey", "passwordbackupcode"];
   await page.goto("/ui/login");
   await begin(page);
+  const useKey = button(page, "Use password and security key");
+  await useKey.click();
   await expect(password(page)).toBeFocused();
+  await expect(password(page)).toHaveAccessibleDescription(
+    "Security key accepted. Now enter your password.",
+  );
   await password(page).fill("wrong");
   await page.keyboard.press("Enter");
 
   // Both are needed again.
-  await expect(alert(page)).toContainText("Incorrect password. Try again.");
-  await expect(button(page, "Use security key")).toBeFocused();
+  await expect(alert(page)).toHaveText(
+    "The password is wrong. Start again with your security key.",
+  );
+  await expect(useKey).toBeFocused();
   await page.keyboard.press("Enter");
   await password(page).fill(PASSWORD);
   await page.keyboard.press("Enter");
   await expect(heading(page)).toHaveText("Welcome, Alice");
+});
+
+test("waiting for a security key, the only method", async ({ page, api }) => {
+  const authenticator = await Authenticator.create(page);
+  api.login.keyId = await authenticator.addKey();
+  api.login.methods = ["passwordsecuritykey"];
+  await authenticator.setPresent(false);
+  await page.goto("/ui/login");
+  await begin(page);
+  await expect(waiting(page)).toContainText("Waiting for your security key");
+  await button(page, "Cancel").click();
+  await expect(alert(page)).toHaveText("Your security key wasn't used. Try again.");
+  await expect(button(page, "Use password and security key")).toBeFocused();
+
+  await authenticator.setPresent(true);
+  await page.keyboard.press("Enter");
+  await expect(password(page)).toBeFocused();
+  await expect(button(page, "Use another method")).toHaveCount(0);
 });
 
 test("waiting for a passkey, and choosing another method", async ({ page, api }) => {
@@ -136,12 +166,18 @@ test("waiting for a passkey, and choosing another method", async ({ page, api })
   await page.goto("/ui/login");
   await begin(page);
   await button(page, "Use a passkey").click();
-  await expect(page.getByText("Follow your browser's steps to use your passkey.")).toBeVisible();
-  await expect(button(page, "Use a passkey")).toBeDisabled();
-  await expect(button(page, "Use a passkey")).toBeFocused();
+  await expect(waiting(page)).toBeFocused();
+  await expect(waiting(page)).toHaveText(
+    "Waiting for your passkeyFollow the steps your browser shows.",
+  );
 
-  await button(page, "Use another method").click();
-  await expect(alert(page)).toHaveCount(0);
+  await page.keyboard.press("Tab");
+  await expect(button(page, "Cancel")).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(alert(page)).toHaveText(
+    "Your passkey wasn't used. Try again, or use another method.",
+  );
+  await expect(button(page, "Use a passkey")).toBeFocused();
   await button(page, "Use password and code").click();
   await code(page).fill(CODE);
   await password(page).fill(PASSWORD);
@@ -160,7 +196,7 @@ test("leaving while waiting for a passkey", async ({ page, api }) => {
   await page.goto("/ui/login");
   await begin(page);
   await button(page, "Use a passkey").click();
-  await expect(button(page, "Use a passkey")).toBeDisabled();
+  await expect(waiting(page)).toBeFocused();
   await button(page, "Not you?").click();
   await expect(username(page)).toBeFocused();
   await expect(username(page)).toHaveValue("alice");
@@ -170,35 +206,22 @@ test("leaving while waiting for a passkey", async ({ page, api }) => {
   expect(api.login.requests).toHaveLength(2);
 });
 
-test("cancelled passkey, then tried again", async ({ page, api }) => {
+test("passkey that is cancelled in the browser, then tried again", async ({ page, api }) => {
   const authenticator = await Authenticator.create(page);
   api.login.keyId = await authenticator.addKey();
   await authenticator.setVerified(false);
   await page.goto("/ui/login");
   await begin(page);
   await button(page, "Use a passkey").click();
-  await expect(alert(page)).toContainText("The request was cancelled");
-  await expect(button(page, "Use a passkey")).toBeEnabled();
+  await expect(alert(page)).toHaveText(
+    "Your passkey wasn't used. Try again, or use another method.",
+  );
   await expect(button(page, "Use a passkey")).toBeFocused();
+  // Nothing was tried again.
+  expect(api.login.requests).toHaveLength(2);
   await authenticator.setVerified(true);
   await page.keyboard.press("Enter");
   await expect(heading(page)).toHaveText("Welcome, Alice");
-  // The login on the server was still the same.
-  expect(api.login.requests).toHaveLength(3);
-});
-
-test("passkey that takes too long", async ({ page, api }) => {
-  await page.addInitScript(() => {
-    navigator.credentials.get = async () => {
-      await new Promise((resolve) => setTimeout(resolve, 60));
-      throw new DOMException("", "NotAllowedError");
-    };
-  });
-  api.login.keyTimeout = 50;
-  await page.goto("/ui/login");
-  await begin(page);
-  await button(page, "Use a passkey").click();
-  await expect(alert(page)).toContainText("didn't answer in time");
 });
 
 test("browser without passkeys", async ({ page }) => {
@@ -206,8 +229,9 @@ test("browser without passkeys", async ({ page }) => {
   await page.goto("/ui/login");
   await begin(page);
   await button(page, "Use a passkey").click();
-  await expect(alert(page)).toContainText("This browser can't use passkeys");
-  await button(page, "Use another method").click();
+  await expect(alert(page)).toHaveText(
+    "This browser can't use passkeys. Use another method, or another browser.",
+  );
   await expect(button(page, "Use a passkey")).toBeFocused();
 });
 
@@ -235,7 +259,9 @@ test("passkey that the server does not accept", async ({ page, api }) => {
     denied("invalid webauthn authentication"),
   );
   await button(page, "Use a passkey").click();
-  await expect(alert(page)).toContainText("wasn't accepted");
+  await expect(alert(page)).toHaveText(
+    "Your passkey wasn't accepted. Try again, or use another method.",
+  );
   await button(page, "Use a passkey").click();
   await expect(heading(page)).toHaveText("Welcome, Alice");
 });
@@ -273,26 +299,27 @@ test("wrong code, then wrong password", async ({ page, api }) => {
   await page.goto("/ui/login");
   await begin(page);
   await button(page, "Use password and code").click();
-  await code(page).fill("999999");
-  await password(page).fill(PASSWORD);
-  await page.keyboard.press("Enter");
-  await expect(alert(page)).toHaveText("Incorrect code. Enter the code that your app shows now.");
-  await expect(code(page)).toHaveAccessibleDescription(/^Incorrect code/);
-  await expect(code(page)).toHaveAttribute("aria-invalid", "true");
-  await expect(code(page)).toBeFocused();
-  await expect(code(page)).toHaveValue("");
-  await expect(password(page)).toHaveValue("");
-  // The password was not sent, and nothing was tried again.
-  expect(api.login.requests).toHaveLength(3);
-
-  await code(page).fill(CODE);
-  await password(page).fill("wrong");
-  await page.keyboard.press("Enter");
-  await expect(alert(page)).toHaveText("Incorrect password. Try again.");
-  await expect(password(page)).toHaveAccessibleDescription("Incorrect password. Try again.");
-  await expect(code(page)).toBeFocused();
-  await expect(password(page)).toHaveValue("");
-  expect(api.login.requests).toHaveLength(7);
+  for (const values of [
+    ["999999", PASSWORD],
+    [CODE, "wrong"],
+  ] as const) {
+    api.login.requests.length = 0;
+    await code(page).fill(values[0]);
+    await password(page).fill(values[1]);
+    await page.keyboard.press("Enter");
+    // It looks the same in both cases.
+    const text = "The code or password is wrong. Check both, then try again.";
+    await expect(alert(page)).toHaveText(text);
+    for (const field of [code(page), password(page)]) {
+      await expect(field).toHaveValue("");
+      await expect(field).toHaveAccessibleDescription(text);
+      await expect(field).not.toHaveAttribute("aria-invalid");
+    }
+    await expect(code(page)).toBeFocused();
+    // Nothing was tried again.
+    const credentials = api.login.requests.filter((body) => JSON.stringify(body).includes("cred"));
+    expect(credentials).toHaveLength(values[0] === CODE ? 2 : 1);
+  }
 
   await code(page).fill(CODE);
   await password(page).fill(PASSWORD);
@@ -325,33 +352,30 @@ test("unknown username", async ({ page }) => {
   await page.goto("/ui/login");
   await begin(page, "nobody");
   await expect(username(page)).toHaveAccessibleDescription(
-    "There is no account with this username.",
+    "Username not found. Check it, then try again.",
   );
+  await expect(username(page)).toBeFocused();
+  await expect(alert(page)).toHaveCount(1);
   await begin(page);
   await expect(button(page, "Use a passkey")).toBeFocused();
 });
 
 for (const [reason, text] of [
-  ["account expired", "This account is not active."],
-  ["invalid credential state", "This account has no way to sign in yet."],
-  ["something new", "The server didn't accept this."],
+  ["invalid credential state", /^This account has no way to sign in yet\./],
+  ["something new", /^The server didn't accept this\./],
 ] as const) {
   test(`denied before choosing a method: ${reason}`, async ({ page, api }) => {
     await page.goto("/ui/login");
     api.login.answers.push(denied(reason));
     await begin(page);
-    await expect(alert(page)).toContainText("You're not signed in");
     await expect(alert(page)).toContainText(text);
+    await expect(username(page)).toHaveAccessibleDescription(text);
     await expect(username(page)).toBeFocused();
   });
 }
 
-for (const [reason, text] of [
-  ["Account is temporarily locked", "There were too many failed attempts."],
-  ["password is in badlist", "This password is known to be unsafe"],
-  ["the credential no longer meets account policy requirements", "no longer meets the rules"],
-] as const) {
-  test(`denied after sending credentials: ${reason}`, async ({ page, api }) => {
+for (const reason of ["Account is temporarily locked", "Credential is temporarily locked"]) {
+  test(`too many attempts: ${reason}`, async ({ page, api }) => {
     api.login.methods = ["password"];
     await page.goto("/ui/login");
     await begin(page);
@@ -359,11 +383,67 @@ for (const [reason, text] of [
     api.login.answers.push(denied(reason));
     await password(page).fill(PASSWORD);
     await page.keyboard.press("Enter");
-    await expect(alert(page)).toContainText(text);
+    await expect(alert(page)).toHaveText(
+      "Too many failed attempts. Wait a few minutes, then try again.",
+    );
     await expect(password(page)).toBeFocused();
     await expect(password(page)).toHaveValue("");
   });
 }
+
+test("account that is not active", async ({ page, api }) => {
+  await page.goto("/ui/login");
+  api.login.answers.push(denied("account expired"));
+  await begin(page);
+  await expect(heading(page)).toHaveText("This account isn't active");
+  await expect(heading(page)).toBeFocused();
+  await expect(page).toHaveTitle("This account isn't active – Example");
+  await expect(page.getByText("It may have expired, or not started yet.")).toBeVisible();
+  await button(page, "Use another account").click();
+  await expect(username(page)).toBeFocused();
+  await expect(alert(page)).toHaveCount(0);
+});
+
+test("method that is no longer allowed", async ({ page, api }) => {
+  const authenticator = await Authenticator.create(page);
+  api.login.keyId = await authenticator.addKey();
+  const policy = "the credential no longer meets account policy requirements";
+  await page.goto("/ui/login");
+  await begin(page);
+  await expect(button(page, "Use a passkey")).toBeFocused();
+  api.login.answers.push(denied(policy));
+  await page.keyboard.press("Enter");
+  await expect(heading(page)).toHaveText("This method is no longer allowed");
+  await expect(page.getByText("Use another method, or ask your administrator")).toBeVisible();
+  await button(page, "Use another method").click();
+  await expect(page.getByText("as alice")).toBeVisible();
+  await expect(button(page, "Use a passkey")).toBeFocused();
+  await expect(alert(page)).toHaveCount(0);
+
+  // There is no other method to offer.
+  await button(page, "Not you?").click();
+  api.login.answers.push(state({ choose: ["passkey"] }), denied(policy));
+  await begin(page);
+  await expect(heading(page)).toHaveText("This method is no longer allowed");
+  await expect(button(page, "Use another method")).toHaveCount(0);
+  await button(page, "Back to sign in").click();
+  await expect(username(page)).toBeFocused();
+});
+
+test("password that must be replaced", async ({ page, api }) => {
+  api.login.methods = ["password"];
+  await page.goto("/ui/login");
+  await begin(page);
+  await expect(password(page)).toBeFocused();
+  api.login.answers.push(denied("password is in badlist"));
+  await password(page).fill(PASSWORD);
+  await page.keyboard.press("Enter");
+  await expect(heading(page)).toHaveText("Your password must be replaced");
+  await expect(heading(page)).toBeFocused();
+  await button(page, "Back to sign in").click();
+  await expect(username(page)).toBeFocused();
+  await expect(username(page)).toHaveValue("alice");
+});
 
 test("account with no supported method", async ({ page, api }) => {
   api.login.methods = ["anonymous"];
@@ -381,8 +461,11 @@ test("interrupted sign-in", async ({ page, api }) => {
   await code(page).fill(CODE);
   await password(page).fill(PASSWORD);
   await page.keyboard.press("Enter");
-  await expect(alert(page)).toContainText("It took too long");
-  await expect(code(page)).toHaveValue("");
+  await expect(alert(page)).toHaveText("Signing in took too long. Start again.");
+  await expect(username(page)).toBeFocused();
+  await expect(username(page)).toHaveValue("alice");
+  await page.keyboard.press("Enter");
+  await button(page, "Use password and code").click();
   await code(page).fill(CODE);
   await password(page).fill(PASSWORD);
   await page.keyboard.press("Enter");
@@ -407,8 +490,11 @@ test("answer that is lost", async ({ page, api }) => {
   api.login.answers.push(unreachable);
   await password(page).fill(PASSWORD);
   await page.keyboard.press("Enter");
-  await expect(alert(page)).toContainText("Can't reach the server");
+  await expect(alert(page)).toHaveText(
+    "Can't reach the server. Check your connection, then try again.",
+  );
   await expect(password(page)).toHaveValue("");
+  await expect(password(page)).toBeFocused();
   expect(api.login.requests).toHaveLength(3);
 
   // The server can sign the user in even though its answer is lost.
@@ -449,10 +535,10 @@ test("submitting twice", async ({ page, api }) => {
     await state({ success: "" })(route);
   });
   await page.keyboard.press("Enter");
-  await expect(button(page, "Sign in")).toBeDisabled();
+  await expect(button(page, "Signing in…")).toBeDisabled();
   await expect(button(page, "Not you?")).toBeDisabled();
   await page.keyboard.press("Enter");
-  await button(page, "Sign in").click({ force: true });
+  await button(page, "Signing in…").click({ force: true });
   resolve();
   await expect(heading(page)).toHaveText("Welcome, Alice");
   expect(api.login.requests).toHaveLength(3);
@@ -612,7 +698,7 @@ for (const colorScheme of ["light", "dark"] as const) {
       await page.goto("/ui/login");
       await username(page).fill("alice");
       await page.keyboard.press("Enter");
-      await expect(button(page, "Use another provider")).toBeVisible();
+      await expect(button(page, "Use your login provider")).toBeVisible();
       await checkAccessibility(page);
     });
 
@@ -638,6 +724,49 @@ for (const colorScheme of ["light", "dark"] as const) {
       await button(page, "Use a passkey").click();
       await expect(alert(page)).toBeVisible();
       await checkAccessibility(page);
+    });
+
+    test("waiting for a passkey", async ({ page }) => {
+      await page.addInitScript(() => {
+        navigator.credentials.get = () => new Promise(() => {});
+      });
+      await page.goto("/ui/login");
+      await begin(page);
+      await button(page, "Use a passkey").click();
+      await expect(waiting(page)).toBeFocused();
+      await checkAccessibility(page);
+    });
+
+    test("wrong code or password", async ({ page }) => {
+      await page.goto("/ui/login");
+      await begin(page);
+      await button(page, "Use password and code").click();
+      await code(page).fill(CODE);
+      await password(page).fill("wrong");
+      await page.keyboard.press("Enter");
+      await expect(alert(page)).toBeVisible();
+      await checkAccessibility(page);
+    });
+
+    test("method that is no longer allowed", async ({ page, api }) => {
+      await page.goto("/ui/login");
+      api.login.answers.push(denied("the credential no longer meets account policy requirements"));
+      await begin(page);
+      await expect(button(page, "Back to sign in")).toBeVisible();
+      await checkAccessibility(page);
+    });
+
+    test("going to an external provider", async ({ page, api, problems }) => {
+      const location = "https://provider.example/authorise";
+      // The browser stays on the page after an answer without content.
+      await page.route(location, (route) => route.fulfill({ status: 204 }));
+      await page.goto("/ui/login");
+      api.login.answers.push(state({ choose: ["oauth2trust"] }), state({ external: { location } }));
+      await begin(page);
+      await expect(page.getByRole("main")).toHaveText("Taking you to your login provider…");
+      await checkAccessibility(page);
+      expect(problems).toEqual(["Request to another origin: https://provider.example"]);
+      problems.length = 0;
     });
 
     test("external provider that failed", async ({ page }) => {

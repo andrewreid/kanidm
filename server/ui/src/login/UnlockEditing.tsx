@@ -1,4 +1,5 @@
 import { useQueryClient } from "@tanstack/react-query";
+import { KeyIcon } from "lucide-react";
 import {
   createContext,
   use,
@@ -20,7 +21,7 @@ import {
 } from "@/components/ui/dialog";
 import { refreshSession } from "@/session/queries";
 import { CredentialForm } from "./CredentialForm";
-import { FailureAlert } from "./FailureAlert";
+import { FailureNote } from "./FailureNote";
 import { LoginFlow } from "./LoginFlow";
 import { useInitialFocus, useLoginState, usePageRestore } from "./useLogin";
 
@@ -83,13 +84,22 @@ export function UnlockEditing({
     void flow.open();
   }, [canUnlock, isOpen, client, uuid]);
 
+  const changeOpen = (shouldOpen: boolean) => {
+    if (!shouldOpen && attempt?.flow.getState().waitingFor === "key") {
+      // Go back to the step before this one.
+      attempt.flow.cancelKey();
+    } else {
+      setIsOpen(shouldOpen);
+    }
+  };
+
   usePageRestore(useCallback(() => setIsOpen(false), []));
   useEffect(() => (isOpen ? () => attempt?.flow.reset() : undefined), [isOpen, attempt]);
 
   return (
     <UnlockContext value={open}>
       {children}
-      <Dialog open={isOpen} onOpenChange={setIsOpen} disablePointerDismissal>
+      <Dialog open={isOpen} onOpenChange={changeOpen} disablePointerDismissal>
         {attempt && (
           <UnlockDialog flow={attempt.flow} opener={attempt.opener} username={session.spn} />
         )}
@@ -130,6 +140,7 @@ function UnlockStep({ flow, username }: Omit<DialogProps, "opener">) {
   const state = useLoginState(flow);
   const { step, waitingFor, failure } = state;
   const isWaiting = waitingFor !== null;
+  const note = <FailureNote state={state} purpose="unlock" />;
   const cancel = (
     <DialogClose className={buttonVariants({ variant: "outline" })}>
       {t("unlock.cancel")}
@@ -140,28 +151,30 @@ function UnlockStep({ flow, username }: Omit<DialogProps, "opener">) {
     case "opening":
       return (
         <>
-          {failure ? (
-            <FailureAlert state={state} purpose="unlock" />
-          ) : (
-            <output className="text-muted-foreground">{t("app.loading")}</output>
-          )}
+          {!failure && <output className="text-muted-foreground">{t("app.loading")}</output>}
+          {note}
           <Actions>
             {cancel}
-            {failure && <RetryButton onClick={() => void flow.open()} />}
+            {failure && (
+              <FirstButton onClick={() => void flow.open()}>{t("actions.retry")}</FirstButton>
+            )}
           </Actions>
         </>
       );
-    case "form":
+    case "form": {
+      const text = step.code ? t("unlock.code") : t("unlock.password");
       return (
         <>
-          <DialogDescription>
-            {step.code ? t("unlock.code") : t("unlock.password")}
+          <DialogDescription id="unlock-description">
+            {step.isAfterKey ? t("login.securityKeyAccepted") : text}
           </DialogDescription>
+          {note}
           <CredentialForm
             key={step.code}
             state={state}
             purpose="unlock"
             code={step.code}
+            {...(step.isAfterKey && { describedBy: "unlock-description" })}
             username={username}
             onSubmit={(values) => void flow.submitForm(values)}
           >
@@ -174,24 +187,39 @@ function UnlockStep({ flow, username }: Omit<DialogProps, "opener">) {
           </CredentialForm>
         </>
       );
-    case "key":
+    }
+    case "key": {
+      const isPasskey = step.key === "passkey";
+      if (isWaiting) {
+        return (
+          <>
+            <DialogDescription>{t("login.followBrowser")}</DialogDescription>
+            <WaitForKey>
+              {isPasskey ? t("unlock.waitForPasskey") : t("unlock.waitForSecurityKey")}
+            </WaitForKey>
+            <Actions>
+              <DialogClose className={buttonVariants({ variant: "outline" })}>
+                {t("actions.cancel")}
+              </DialogClose>
+            </Actions>
+          </>
+        );
+      }
       return (
         <>
           <DialogDescription>
-            {step.key === "passkey" ? t("unlock.passkey") : t("unlock.securityKey")}
+            {isPasskey ? t("unlock.passkey") : t("unlock.securityKey")}
           </DialogDescription>
-          <FailureAlert state={state} purpose="unlock" />
+          {note}
           <Actions>
             {cancel}
-            <KeyButton
-              key={step.key}
-              isDisabled={isWaiting}
-              onClick={() => void flow.submitKey()}
-              label={step.key === "passkey" ? t("unlock.usePasskey") : t("login.useSecurityKey")}
-            />
+            <FirstButton onClick={() => void flow.submitKey()}>
+              {isPasskey ? t("unlock.usePasskey") : t("unlock.useSecurityKey")}
+            </FirstButton>
           </Actions>
         </>
       );
+    }
     case "leaving":
     case "username":
     case "method":
@@ -204,30 +232,24 @@ function Actions({ children }: { children: ReactNode }) {
   return <div className="flex flex-wrap justify-end gap-2.5">{children}</div>;
 }
 
-function RetryButton({ onClick }: { onClick: () => void }) {
-  const { t } = useTranslation();
+/** A button that has the focus when it appears. */
+function FirstButton({ onClick, children }: { onClick: () => void; children: string }) {
   return (
     <Button ref={useInitialFocus<HTMLButtonElement>()} onClick={onClick}>
-      {t("actions.retry")}
+      {children}
     </Button>
   );
 }
 
-interface KeyButtonProps {
-  isDisabled: boolean;
-  onClick: () => void;
-  label: string;
-}
-
-function KeyButton({ isDisabled, onClick, label }: KeyButtonProps) {
+function WaitForKey({ children }: { children: string }) {
   return (
-    <Button
-      ref={useInitialFocus<HTMLButtonElement>()}
-      focusableWhenDisabled
-      disabled={isDisabled}
-      onClick={onClick}
+    <output
+      ref={useInitialFocus<HTMLOutputElement>()}
+      tabIndex={-1}
+      className="flex items-center gap-3 rounded-md bg-secondary p-3.5 outline-none"
     >
-      {label}
-    </Button>
+      <KeyIcon className="size-5.5" strokeWidth={1.8} aria-hidden />
+      {children}
+    </output>
   );
 }

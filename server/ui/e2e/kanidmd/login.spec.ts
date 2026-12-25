@@ -41,7 +41,7 @@ test("password, and unlocking editing", async ({ page }) => {
   await enterUsername(page, person.username);
   await field(page, "Password").fill("wrong");
   await button(page, "Sign in").click();
-  await expect(page.getByRole("alert")).toHaveText("Incorrect password. Try again.");
+  await expect(page.getByRole("alert")).toHaveText("The password is wrong. Try again.");
   await expect(field(page, "Password")).toHaveValue("");
 
   // kanidmd refuses every attempt for a moment.
@@ -66,7 +66,7 @@ test("unknown username", async ({ page }) => {
   await page.goto("/ui/");
   await enterUsername(page, "nobody_has_this_name");
   await expect(field(page, "Username")).toHaveAccessibleDescription(
-    "There is no account with this username.",
+    "Username not found. Check it, then try again.",
   );
 });
 
@@ -82,7 +82,7 @@ test("password and code, and editing that locks again", async ({ page, accounts 
   await enterUsername(page, person.username);
   await button(page, "Use password and code").click();
   await submitCode(page, wrongCode(totpCode(person.totp)), person.password, "Sign in");
-  await expect(page.getByRole("alert")).toContainText("Incorrect code.");
+  await expect(page.getByRole("alert")).toContainText("The code or password is wrong.");
   await expect(async () => {
     await submitCode(page, totpCode(person.totp), person.password, "Sign in");
     await expect(heading(page)).toHaveText("Welcome, Synthetic Person", { timeout: 1_000 });
@@ -119,7 +119,7 @@ test("password and backup code", async ({ page, accounts }) => {
   await page.getByRole("link", { name: "Sign in again" }).click();
   await submit();
   await expect(page.getByRole("alert")).toHaveText(
-    "Incorrect backup code. Each one works only once.",
+    "The backup code or password is wrong. Each backup code works only once.",
   );
 });
 
