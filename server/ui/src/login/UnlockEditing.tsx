@@ -1,5 +1,4 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { KeyIcon } from "lucide-react";
 import {
   createContext,
   use,
@@ -243,7 +242,6 @@ function KeyButton({ isDisabled, onClick, label }: KeyButtonProps) {
       disabled={isDisabled}
       onClick={onClick}
     >
-      <KeyIcon className="size-4.5" strokeWidth={1.8} aria-hidden />
       {label}
     </Button>
   );

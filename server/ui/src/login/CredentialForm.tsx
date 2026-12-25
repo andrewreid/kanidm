@@ -1,3 +1,4 @@
+import { cn } from "cn";
 import { useEffect, useRef, useState, type ReactNode, type SubmitEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { Field } from "@/components/Field";
@@ -65,7 +66,12 @@ export function CredentialForm({ state, purpose, code, username, onSubmit, child
   const errors = isMissing ? missing : fieldErrors(state, t);
   const isWaiting = waitingFor !== null;
   return (
-    <form ref={form} noValidate onSubmit={submit} className="flex flex-col gap-4.5">
+    <form
+      ref={form}
+      noValidate
+      onSubmit={submit}
+      className={cn("flex flex-col", purpose === "signIn" ? "gap-4.5" : "gap-4")}
+    >
       <FailureAlert state={state} purpose={purpose} />
       <input name="username" autoComplete="username" defaultValue={username} readOnly hidden />
       {code === "totp" && (
@@ -75,7 +81,7 @@ export function CredentialForm({ state, purpose, code, username, onSubmit, child
           name="code"
           inputMode="numeric"
           autoComplete="one-time-code"
-          placeholder={t("login.codePlaceholder")}
+          placeholder={purpose === "signIn" ? t("login.codePlaceholder") : undefined}
           readOnly={isWaiting}
           className="font-mono text-sm"
         />
