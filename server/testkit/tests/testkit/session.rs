@@ -227,6 +227,14 @@ fn assert_login_cookie(cookie: &str) {
     assert!(is_host_only(cookie));
 }
 
+/// Check that a login has ended without a session.
+pub(crate) fn assert_login_ended(cookies: &[String]) {
+    assert_eq!(cookies.len(), 1);
+    let cookie = find_cookie(cookies, COOKIE_LOGIN);
+    assert_login_cookie(cookie);
+    assert_removed(cookie);
+}
+
 /// Check the final step of a cookie mode login, and return the bearer cookie.
 pub(crate) fn assert_cookie_issued(cookies: &[String], state: AuthState) -> String {
     // The token must not be in the body.
