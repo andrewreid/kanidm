@@ -8,11 +8,14 @@ use axum::{
 use axum_extra::extract::cookie::{Cookie, CookieJar, SameSite};
 use compact_jwt::{Jws, JwsSigner};
 use kanidm_proto::internal::{
-    COOKIE_AUTH_SESSION_ID, COOKIE_BEARER_TOKEN, COOKIE_CU_SESSION_TOKEN, COOKIE_OAUTH2_REQ,
+    COOKIE_AUTH_SESSION_ID, COOKIE_BEARER_TOKEN, COOKIE_CU_SESSION_TOKEN, COOKIE_LOGIN,
+    COOKIE_OAUTH2_REQ,
 };
+use kanidmd_lib::{constants::AUTH_SESSION_TIMEOUT, prelude::OperationError};
 use serde::{de::DeserializeOwned, Serialize};
+use time::Duration;
 
-/// The in-progress login cookie of the JSON API is only needed by `/v1/auth`.
+/// The in-progress login cookie of API clients that receive a token is only needed by `/v1/auth`.
 const API_AUTH_SESSION_PATH: &str = "/v1";
 
 /// A cookie that is only sent to the host that set it.
@@ -53,6 +56,13 @@ fn new_api_auth_session(state: &ServerState, token: String) -> Cookie<'static> {
     cookie
 }
 
+/// This is needed by both `/v1` and `/oauth2/callback`, and its prefix requires the path `/`.
+fn new_login(state: &ServerState, token: String) -> Cookie<'static> {
+    let mut cookie = new_host_cookie(state, COOKIE_LOGIN, token);
+    cookie.set_max_age(Duration::seconds(AUTH_SESSION_TIMEOUT as i64));
+    cookie
+}
+
 /// Set the bearer cookie. This is the only function that sets it, for both the JSON API and
 /// the web UI.
 pub(crate) fn add_bearer(jar: CookieJar, state: &ServerState, token: String) -> CookieJar {
@@ -63,7 +73,7 @@ pub(crate) fn add_bearer(jar: CookieJar, state: &ServerState, token: String) -> 
     jar.add(cookie)
 }
 
-/// Set the in-progress login cookie of the JSON API.
+/// Set the in-progress login cookie of API clients that receive a token.
 pub(crate) fn add_api_auth_session(
     jar: CookieJar,
     state: &ServerState,
@@ -72,9 +82,20 @@ pub(crate) fn add_api_auth_session(
     jar.add(new_api_auth_session(state, token))
 }
 
-/// Remove the in-progress login cookie of the JSON API.
-pub(crate) fn destroy_api_auth_session(jar: CookieJar, state: &ServerState) -> CookieJar {
-    jar.add(into_removal(new_api_auth_session(state, String::new())))
+/// Set the in-progress login cookie of a login that issues a cookie.
+pub(crate) fn add_login<T: Serialize>(
+    jar: CookieJar,
+    state: &ServerState,
+    value: &T,
+) -> Result<CookieJar, OperationError> {
+    sign(state, value)
+        .map(|token| jar.add(new_login(state, token)))
+        .ok_or(OperationError::InvalidSessionState)
+}
+
+/// Remove the in-progress login cookie of a login that issues a cookie.
+pub(crate) fn destroy_login(jar: CookieJar, state: &ServerState) -> CookieJar {
+    jar.add(into_removal(new_login(state, String::new())))
 }
 
 /// Remove every cookie that belongs to a session. The cookies are removed even if the request
@@ -90,6 +111,7 @@ pub(crate) fn destroy_session_cookies(
             new_bearer(state, String::new()),
             // Earlier versions set this cookie for the whole domain, and it is persistent.
             new_cookie(state, COOKIE_BEARER_TOKEN, String::new()),
+            new_login(state, String::new()),
             new_api_auth_session(state, String::new()),
             new_cookie(state, COOKIE_AUTH_SESSION_ID, String::new()),
             new_cookie(state, COOKIE_OAUTH2_REQ, String::new()),
@@ -124,11 +146,7 @@ pub fn make_unsigned<'a>(state: &'_ ServerState, ck_id: &'a str, value: String) 
     new_cookie(state, ck_id, value)
 }
 
-pub fn make_signed<'a, T: Serialize>(
-    state: &'_ ServerState,
-    ck_id: &'a str,
-    value: &'_ T,
-) -> Option<Cookie<'a>> {
+fn sign<T: Serialize>(state: &ServerState, value: &T) -> Option<String> {
     let kref = &state.jws_signer;
 
     let jws = Jws::into_json(value)
@@ -138,15 +156,20 @@ pub fn make_signed<'a, T: Serialize>(
         .ok()?;
 
     // Get the header token ready.
-    let token = kref
-        .sign(&jws)
+    kref.sign(&jws)
         .map(|jwss| jwss.to_string())
         .map_err(|e| {
             error!(?e);
         })
-        .ok()?;
+        .ok()
+}
 
-    Some(new_cookie(state, ck_id, token))
+pub fn make_signed<'a, T: Serialize>(
+    state: &'_ ServerState,
+    ck_id: &'a str,
+    value: &'_ T,
+) -> Option<Cookie<'a>> {
+    sign(state, value).map(|token| new_cookie(state, ck_id, token))
 }
 
 pub fn get_signed<T: DeserializeOwned>(

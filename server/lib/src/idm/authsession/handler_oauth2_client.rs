@@ -7,7 +7,7 @@ use crate::{
         account::OAuth2AccountCredential,
         authentication::{AuthCredential, AuthExternal},
         oauth2::PkceS256Secret,
-        oauth2_client::{OAuth2ClientProvider, OAuth2SubjectVerifier},
+        oauth2_client::{OAuth2ClientLanding, OAuth2ClientProvider, OAuth2SubjectVerifier},
     },
     prelude::*,
     utils,
@@ -74,6 +74,7 @@ impl CredHandlerOAuth2Client {
     pub fn new(
         client_provider: &OAuth2ClientProvider,
         client_user_cred: &OAuth2AccountCredential,
+        landing: OAuth2ClientLanding,
     ) -> Self {
         let pkce_secret = PkceS256Secret::default();
         let csrf_state = utils::password_from_random();
@@ -87,7 +88,7 @@ impl CredHandlerOAuth2Client {
             user_cred_id: client_user_cred.cred_id,
             client_id: client_provider.client_id.clone(),
             client_basic_secret: client_provider.client_basic_secret.clone(),
-            client_redirect_url: client_provider.client_redirect_uri.clone(),
+            client_redirect_url: client_provider.client_redirect_uri(landing),
             authorisation_endpoint: client_provider.authorisation_endpoint.clone(),
             token_endpoint: client_provider.token_endpoint.clone(),
             pkce_secret,
@@ -121,6 +122,12 @@ impl CredHandlerOAuth2Client {
                 unknown_keys: Default::default(),
             },
         )
+    }
+
+    /// Whether the user has yet to return from the provider. This is false once they have, even
+    /// while this server is still exchanging the code.
+    pub fn is_waiting_for_user(&self) -> bool {
+        matches!(self.session_state, SessionState::Init)
     }
 
     pub fn validate(&mut self, cred: &AuthCredential, current_time: Duration) -> CredState {

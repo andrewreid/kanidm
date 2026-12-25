@@ -1,6 +1,7 @@
 //! The V1 API things!
 
 use super::{
+    api_login::{CookieLogin, LoginQuery, ReturnTo},
     errors::WebError,
     middleware::{
         caching::{cache_me_short, dont_cache_me},
@@ -28,12 +29,13 @@ use kanidm_proto::{
     internal::{
         ApiToken, AppLink, CUIntentSend, CUIntentToken, CURequest, CUSessionToken, CUStatus,
         CreateRequest, CredentialStatus, DeleteRequest, IdentifyUserRequest, IdentifyUserResponse,
-        ModifyRequest, RadiusAuthToken, SearchRequest, SearchResponse,
+        ModifyRequest, RadiusAuthToken, SearchRequest, SearchResponse, COOKIE_LOGIN,
     },
     v1::{
         AccountUnixExtend, ApiTokenGenerate, AuthIssueSession, AuthRequest, AuthResponse,
-        AuthState as ProtoAuthState, Entry as ProtoEntry, GroupUnixExtend, OAuth2Session,
-        SingleStringRequest, UatStatus, UnixGroupToken, UnixUserToken, WhoamiResponse,
+        AuthState as ProtoAuthState, AuthStep as ProtoAuthStep, Entry as ProtoEntry,
+        GroupUnixExtend, OAuth2Session, SingleStringRequest, UatStatus, UnixGroupToken,
+        UnixUserToken, WhoamiResponse,
     },
 };
 use kanidmd_lib::{
@@ -2898,10 +2900,11 @@ pub async fn applinks_get(
         ApiResponseWithout200,
     ),
     request_body = AuthIssueSession,
-    security(("token_jwt" = [])),
+    security(("token_jwt" = []), ("bearer_cookie" = [])),
     tag = "auth",
     operation_id = "reauth_post",
 )] // TODO: post body stuff
+/// Begin to elevate the current session. The user confirms their credentials with `/v1/auth`.
 pub async fn reauth(
     State(state): State<ServerState>,
     VerifiedClientInformation(client_auth_info): VerifiedClientInformation,
@@ -2909,18 +2912,55 @@ pub async fn reauth(
     Extension(kopid): Extension<KOpId>,
     Json(obj): Json<AuthIssueSession>,
 ) -> Result<Response, WebError> {
+    let reauth_req = ReauthRequest::GrantReadWrite;
+    begin_reauth(state, client_auth_info, jar, kopid, obj, reauth_req).await
+}
+
+#[utoipa::path(
+    post,
+    path = "/v1/reauth/_verify",
+    responses(
+        (status=200, content_type=APPLICATION_JSON, body=AuthResponse),
+        ApiResponseWithout200,
+    ),
+    request_body = AuthIssueSession,
+    security(("token_jwt" = []), ("bearer_cookie" = [])),
+    tag = "auth",
+    operation_id = "reauth_verify_post",
+)]
+/// Begin to confirm the credentials of the current session, as with `/v1/reauth`, but without
+/// elevating it. If the session is already elevated, the new token is not.
+pub async fn reauth_verify(
+    State(state): State<ServerState>,
+    VerifiedClientInformation(client_auth_info): VerifiedClientInformation,
+    jar: CookieJar,
+    Extension(kopid): Extension<KOpId>,
+    Json(obj): Json<AuthIssueSession>,
+) -> Result<Response, WebError> {
+    let reauth_req = ReauthRequest::VerifyCredentials;
+    begin_reauth(state, client_auth_info, jar, kopid, obj, reauth_req).await
+}
+
+async fn begin_reauth(
+    state: ServerState,
+    client_auth_info: ClientAuthInfo,
+    jar: CookieJar,
+    kopid: KOpId,
+    issue: AuthIssueSession,
+    reauth_req: ReauthRequest,
+) -> Result<Response, WebError> {
+    let cookie_login = match issue {
+        AuthIssueSession::Token => None,
+        AuthIssueSession::Cookie => Some(CookieLogin::Begin(ReturnTo::default())),
+    };
+
     // This may change in the future ...
     let inter = state
         .qe_r_ref
-        .handle_reauth(
-            client_auth_info,
-            obj,
-            ReauthRequest::GrantReadWrite,
-            kopid.eventid,
-        )
+        .handle_reauth(client_auth_info, issue, reauth_req, kopid.eventid)
         .await;
     debug!("ReAuth result: {:?}", inter);
-    auth_session_state_management(&state, jar, inter)
+    auth_session_state_management(&state, jar, cookie_login, inter)
 }
 
 #[utoipa::path(
@@ -2930,24 +2970,47 @@ pub async fn reauth(
         (status=200, body=AuthResponse, content_type=APPLICATION_JSON),
         ApiResponseWithout200,
     ),
+    params(LoginQuery),
     request_body = AuthRequest,
-    security(("token_jwt" = [])),
+    security((), ("token_jwt" = [])),
     tag = "auth",
     operation_id = "auth_post",
 )]
+/// Take the next step of a login. If it begins with `"issue": "cookie"`, the session token and the
+/// state of the login are only present in cookies, and `success` is empty. Every later step must
+/// then have the `sessionid` of the first response in its query.
 pub async fn auth(
     State(state): State<ServerState>,
     VerifiedClientInformation(client_auth_info): VerifiedClientInformation,
     jar: CookieJar,
     headers: HeaderMap,
     Extension(kopid): Extension<KOpId>,
+    Query(query): Query<LoginQuery>,
     Json(auth_req): Json<AuthRequest>,
 ) -> Result<Response, WebError> {
     // First, deal with some state management.
     // Do anything here first that's needed like getting the session details
     // out of the req cookie.
 
-    let maybe_sessionid = state.get_current_auth_session_id(&headers, &jar);
+    let cookie_login = match &auth_req.step {
+        ProtoAuthStep::Init2 {
+            issue: AuthIssueSession::Cookie,
+            ..
+        } => Some(CookieLogin::Begin(query.return_to.unwrap_or_default())),
+        ProtoAuthStep::Init(_) | ProtoAuthStep::Init2 { .. } => None,
+        // Only a login that issues a token uses the header.
+        ProtoAuthStep::Begin(_) | ProtoAuthStep::Cred(_) if headers.contains_key(KSESSIONID) => {
+            None
+        }
+        ProtoAuthStep::Begin(_) | ProtoAuthStep::Cred(_) => {
+            CookieLogin::from_jar(&state, &jar, query.sessionid)?
+        }
+    };
+
+    let maybe_sessionid = match &cookie_login {
+        Some(cookie_login) => cookie_login.session_id(),
+        None => state.get_current_auth_session_id(&headers, &jar),
+    };
     debug!("Session ID: {:?}", maybe_sessionid);
 
     // Transform the external protocol version to an internal version.
@@ -2961,7 +3024,7 @@ pub async fn auth(
         .handle_auth(maybe_sessionid, auth_step, kopid.eventid, client_auth_info)
         .await;
     debug!("Auth result: {:?}", inter);
-    auth_session_state_management(&state, jar, inter)
+    auth_session_state_management(&state, jar, cookie_login, inter)
 }
 
 // Disable on any level except trace to stop leaking tokens
@@ -2969,8 +3032,20 @@ pub async fn auth(
 fn auth_session_state_management(
     state: &ServerState,
     mut jar: CookieJar,
+    cookie_login: Option<CookieLogin>,
     inter: Result<AuthResult, OperationError>,
 ) -> Result<Response, WebError> {
+    if let Some(cookie_login) = cookie_login {
+        return inter
+            .and_then(|result| cookie_login.into_response(state, jar, result))
+            .map_err(WebError::from);
+    }
+
+    if jar.get(COOKIE_LOGIN).is_some() {
+        // This is from an earlier login, and would otherwise be used in the next step.
+        jar = cookies::destroy_login(jar, state);
+    }
+
     let mut auth_session_id_tok = None;
 
     let res: Result<AuthResponse, _> = match inter {
@@ -3023,11 +3098,8 @@ fn auth_session_state_management(
                     match issue {
                         AuthIssueSession::Token => Ok(ProtoAuthState::Success(token.to_string())),
                         AuthIssueSession::Cookie => {
-                            jar = cookies::add_bearer(jar, state, token.to_string());
-                            jar = cookies::destroy_api_auth_session(jar, state);
-                            // The browser must never be able to read the token, so it is only
-                            // present in the cookie.
-                            Ok(ProtoAuthState::Success(String::new()))
+                            error!("Impossible state, a login that issues a cookie must continue with its own cookie");
+                            Err(OperationError::InvalidState)
                         }
                     }
                 }
@@ -3475,6 +3547,7 @@ pub(crate) fn route_setup(state: ServerState) -> Router<ServerState> {
         .route(V1_AUTH_VALID, get(auth_valid))
         .route("/v1/logout", get(logout).post(logout_post))
         .route("/v1/reauth", post(reauth))
+        .route("/v1/reauth/_verify", post(reauth_verify))
         .with_state(state.clone())
         .layer(from_fn(dont_cache_me))
         .merge(cacheable_routes(state))

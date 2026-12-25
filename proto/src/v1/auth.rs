@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::{cmp::Ordering, fmt};
+use url::Url;
 use utoipa::ToSchema;
 use uuid::Uuid;
 
@@ -49,6 +50,13 @@ pub enum AuthState {
     Denied(String),
     /// Everything is good, your bearer token has been issued and is within.
     Success(String),
+    /// The user must continue at an external provider, which returns them to the server. Only a
+    /// login that issues a cookie receives this.
+    External {
+        /// The address of the provider to navigate to.
+        #[schema(value_type = String)]
+        location: Url,
+    },
 }
 
 /// The credential challenge provided by a user.

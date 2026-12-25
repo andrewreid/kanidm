@@ -24,7 +24,10 @@ use futures::pin_mut;
 use hyper::body::Incoming;
 use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
 use kanidm_proto::{constants::KSESSIONID, internal::COOKIE_AUTH_SESSION_ID};
-use kanidmd_lib::{idm::authentication::ClientCertInfo, status::StatusActor};
+use kanidmd_lib::{
+    idm::{authentication::ClientCertInfo, oauth2_client::OAUTH2_CLIENT_CALLBACK_PATH},
+    status::StatusActor,
+};
 use serde::de::DeserializeOwned;
 use sketching::*;
 use std::{
@@ -48,6 +51,7 @@ const HTTPS_CLIENT_CONN_TIMEOUT: Duration = Duration::from_secs(30);
 const HTTPS_CLIENT_IO_TIMEOUT: Duration = Duration::from_secs(60);
 const HTTPS_CLIENT_REQUEST_TIMEOUT: Duration = Duration::from_secs(300);
 
+mod api_login;
 mod apidocs;
 pub(crate) mod cache_buster;
 pub(crate) mod errors;
@@ -314,6 +318,11 @@ pub async fn create_https_server(
                 // added after.
                 .layer(middleware::compression::new())
                 .layer(from_fn(middleware::caching::cache_me_short))
+                .route(
+                    OAUTH2_CLIENT_CALLBACK_PATH,
+                    get(api_login::oauth2_callback_get)
+                        .layer(from_fn(middleware::caching::dont_cache_me)),
+                )
                 .route("/", get(|| async { Redirect::to("/ui") }))
                 .nest("/ui", views::view_router(state.clone()))
             // Can't compress on anything that changes

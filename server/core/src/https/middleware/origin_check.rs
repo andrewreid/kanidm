@@ -21,15 +21,16 @@ use axum::{
 use axum_extra::extract::cookie::CookieJar;
 use kanidm_proto::internal::{
     OperationError, COOKIE_AUTH_SESSION_ID, COOKIE_BEARER_TOKEN, COOKIE_CSRF_NONCE,
-    COOKIE_CU_SESSION_TOKEN, COOKIE_OAUTH2_REQ, COOKIE_USERNAME,
+    COOKIE_CU_SESSION_TOKEN, COOKIE_LOGIN, COOKIE_OAUTH2_REQ, COOKIE_USERNAME,
 };
 use url::Url;
 
 const SEC_FETCH_SITE: HeaderName = HeaderName::from_static("sec-fetch-site");
 
 /// Every cookie we set, except [COOKIE_AUTH_SESSION_ID].
-const KANIDM_COOKIES: [&str; 5] = [
+const KANIDM_COOKIES: [&str; 6] = [
     COOKIE_BEARER_TOKEN,
+    COOKIE_LOGIN,
     COOKIE_CU_SESSION_TOKEN,
     COOKIE_OAUTH2_REQ,
     COOKIE_CSRF_NONCE,
@@ -190,6 +191,7 @@ mod tests {
 
     const BEARER: (&str, &str) = ("cookie", "other=1; bearer=token");
     const LOGIN: (&str, &str) = ("cookie", "auth-session-id=token");
+    const API_LOGIN: (&str, &str) = ("cookie", "__Host-login=token");
     const SAME_ORIGIN: (&str, &str) = ("sec-fetch-site", "same-origin");
     const SAME_SITE: (&str, &str) = ("sec-fetch-site", "same-site");
     const CROSS_SITE: (&str, &str) = ("sec-fetch-site", "cross-site");
@@ -328,6 +330,27 @@ mod tests {
         assert!(check(&Method::POST, "/v1/auth", &[BEARER]));
         assert!(check(&Method::POST, "/v1/auth", &[LOGIN]));
         assert!(check(&Method::POST, "/v1/logout", &[LOGIN]));
+    }
+
+    #[test]
+    fn api_login_cookie() {
+        for path in ["/v1/auth", "/v1/reauth", "/v1/reauth/_verify"] {
+            assert!(check(&Method::POST, path, &[API_LOGIN, SAME_ORIGIN]));
+            assert!(check(&Method::POST, path, &[API_LOGIN, OUR_ORIGIN]));
+            assert!(!check(&Method::POST, path, &[API_LOGIN, SAME_SITE]));
+            assert!(!check(&Method::POST, path, &[API_LOGIN, CROSS_SITE]));
+        }
+        // Only browsers have this cookie.
+        assert!(!check(&Method::POST, "/v1/reauth/_verify", &[API_LOGIN]));
+
+        // An external provider returns the browser here.
+        for cookie in [API_LOGIN, BEARER] {
+            assert!(check(
+                &Method::GET,
+                "/oauth2/callback",
+                &[cookie, CROSS_SITE]
+            ));
+        }
     }
 
     #[test]
