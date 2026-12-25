@@ -1,0 +1,16 @@
+# Client packages run with the authority of an elevated administrator. See "Dependencies" in
+# book/src/developers/designs/web_client_api.md before changing this file.
+
+# Wait 7 days before using a newly published version.
+minimumReleaseAge: 10080
+minimumReleaseAgeStrict: true
+trustPolicy: no-downgrade
+blockExoticSubdeps: true
+
+# Dependency install scripts do not run. An install fails if a package has one that is not listed.
+strictDepBuilds: true
+allowBuilds:
+  # Only checks that its prebuilt binary works.
+  "@swc/core": false
+
+savePrefix: ""

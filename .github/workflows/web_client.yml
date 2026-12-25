@@ -1,0 +1,94 @@
+---
+name: Web client
+
+"on":
+  pull_request:
+    paths: &paths
+      - 'server/ui/**'
+      # The API that the client uses.
+      - 'proto/**'
+      - 'server/core/**'
+      - 'server/daemon/**'
+      - 'server/lib/src/idm/**'
+      - 'Cargo.lock'
+      - '.github/workflows/web_client.yml'
+  # Seeds the cache that PRs restore.
+  push:
+    branches:
+      - master
+    paths: *paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    working-directory: server/ui
+
+jobs:
+  check:
+    name: Check, build and test with a mock API
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      # The versions of pnpm and Node.js come from package.json.
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+        with:
+          package_json_file: server/ui/package.json
+      - name: Install packages
+        run: pnpm install --frozen-lockfile
+      - name: Check types
+        run: pnpm run typecheck
+      - name: Check code, formatting and messages
+        run: pnpm run lint
+      - name: Run unit tests
+        run: pnpm run test
+      - name: Install Chromium
+        run: pnpm exec playwright install --with-deps --only-shell chromium
+      - name: Build and run browser tests
+        run: pnpm run test:browser
+
+  kanidmd:
+    name: Test with kanidmd
+    runs-on: ubuntu-latest
+    env:
+      CARGO_INCREMENTAL: 0
+      # Backtraces keep file and line numbers, and the workspace compiles faster.
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          # PRs restore the caches that master saves.
+          save-if: ${{ github.ref == 'refs/heads/master' }}
+      - name: Install dependencies
+        run: |
+          sudo apt-get update && \
+          sudo apt-get install -y \
+            libudev-dev \
+            libssl-dev \
+            libsystemd-dev \
+            clang \
+            lld
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+        with:
+          package_json_file: server/ui/package.json
+      - name: Install packages
+        run: pnpm install --frozen-lockfile
+      - name: Install Chromium
+        run: pnpm exec playwright install --with-deps --only-shell chromium
+      - name: Build kanidmd
+        run: cargo build --locked -p daemon --bin kanidmd
+      - name: Build and run browser tests
+        run: pnpm run test:kanidmd

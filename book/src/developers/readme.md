@@ -352,6 +352,11 @@ cargo run --bin kanidm -- self whoami -H https://localhost:8443 -D admin -C /tmp
 You may find it easier to modify `~/.config/kanidm` per the [book client tools section](../client_tools.md) for extended
 administration locally.
 
+### Web Client
+
+The browser client that will replace the current web UI is in `server/ui`. Its `README.md` explains how to run it with a
+disposable server. The design is in [Web Client and HTTP API](designs/web_client_api.md).
+
 ### Raw actions
 
 > [!NOTE]

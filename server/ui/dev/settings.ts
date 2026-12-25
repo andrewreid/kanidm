@@ -1,0 +1,45 @@
+import { join } from "node:path";
+
+/** The address of the client. The development kanidmd is configured to use this as its origin. */
+export const CLIENT_PORT = 5173;
+export const CLIENT_ORIGIN = `https://localhost:${CLIENT_PORT}`;
+
+/** The address that the development kanidmd listens on. */
+export const SERVER_PORT = 8453;
+export const SERVER_ORIGIN = `https://localhost:${SERVER_PORT}`;
+
+/** The development kanidmd holds this from before it starts, so that only one uses `STATE_DIR`. */
+export const LOCK_PORT = 8454;
+
+/** Used by browser tests that mock the API. */
+export const MOCK_PORT = 5174;
+
+/** Everything that belongs to the development kanidmd. It is deleted when the server stops. */
+export const STATE_DIR = join(import.meta.dirname, "..", ".kanidmd");
+export const CA_FILE = join(STATE_DIR, "ca.pem");
+export const CERT_FILE = join(STATE_DIR, "chain.pem");
+export const KEY_FILE = join(STATE_DIR, "key.pem");
+/** The name and password of a synthetic administrator. */
+export const LOGIN_FILE = join(STATE_DIR, "login.json");
+
+export interface Login {
+  username: string;
+  password: string;
+}
+
+/**
+ * The policy for responses under `/ui`, from "Content security policy" in the web client and HTTP
+ * API design.
+ */
+export const CONTENT_SECURITY_POLICY = [
+  "default-src 'none'",
+  "script-src 'self'",
+  "style-src 'self'",
+  "img-src 'self' data:",
+  "font-src 'self'",
+  "connect-src 'self'",
+  "manifest-src 'self'",
+  "base-uri 'none'",
+  "form-action 'self'",
+  "frame-ancestors 'none'",
+].join("; ");
