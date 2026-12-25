@@ -1,0 +1,110 @@
+import { useEffect, useRef, useState, type ReactNode, type SubmitEvent } from "react";
+import { useTranslation } from "react-i18next";
+import { Field } from "@/components/Field";
+import { FailureAlert, fieldErrors } from "./FailureAlert";
+import type { LoginOptions, LoginState } from "./LoginFlow";
+
+interface Props {
+  state: LoginState;
+  purpose: LoginOptions["purpose"];
+  /** The code to ask for with the password. */
+  code: "totp" | "backupcode" | null;
+  /** Tells password managers which password to offer. */
+  username: string;
+  onSubmit: (values: { code: string; password: string }) => void;
+  /** The buttons, including the one that submits the form. */
+  children: ReactNode;
+}
+
+/**
+ * A password, with a code if the account needs one. The values are only in the fields and in the
+ * call of `onSubmit`, and the fields are cleared after every attempt.
+ */
+export function CredentialForm({ state, purpose, code, username, onSubmit, children }: Props) {
+  const { t } = useTranslation();
+  const form = useRef<HTMLFormElement>(null);
+  const [missing, setMissing] = useState<ReturnType<typeof fieldErrors>>({});
+  const { failure, waitingFor } = state;
+  const firstField = code ? "code" : "password";
+
+  useEffect(() => focusField(form.current, firstField), [firstField]);
+
+  useEffect(() => {
+    if (failure) {
+      form.current?.reset();
+      focusField(form.current, firstField);
+    }
+  }, [failure, firstField]);
+
+  const submit = (event: SubmitEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const data = new FormData(event.currentTarget);
+    const read = (name: string) => {
+      const value = data.get(name);
+      return typeof value === "string" ? value : "";
+    };
+    const password = read("password");
+    // Authenticator apps show codes with a space.
+    const codeValue = read("code").replaceAll(/\s/g, "");
+    const isCodeValid = !code || (code === "totp" ? /^\d{6,8}$/ : /./).test(codeValue);
+
+    setMissing({
+      ...(!isCodeValid && {
+        code: code === "totp" ? t("login.enterCode") : t("login.enterBackupCode"),
+      }),
+      ...(!password && { password: t("login.enterPassword") }),
+    });
+    if (isCodeValid && password) {
+      onSubmit({ code: codeValue, password });
+    } else {
+      focusField(event.currentTarget, isCodeValid ? "password" : "code");
+    }
+  };
+
+  const isMissing = Object.keys(missing).length > 0;
+  const errors = isMissing ? missing : fieldErrors(state, t);
+  const isWaiting = waitingFor !== null;
+  return (
+    <form ref={form} noValidate onSubmit={submit} className="flex flex-col gap-4.5">
+      <FailureAlert state={state} purpose={purpose} />
+      <input name="username" autoComplete="username" defaultValue={username} readOnly hidden />
+      {code === "totp" && (
+        <Field
+          label={t("login.code")}
+          error={errors.code}
+          name="code"
+          inputMode="numeric"
+          autoComplete="one-time-code"
+          placeholder={t("login.codePlaceholder")}
+          readOnly={isWaiting}
+          className="font-mono text-sm"
+        />
+      )}
+      {code === "backupcode" && (
+        <Field
+          label={t("login.backupCode")}
+          error={errors.code}
+          name="code"
+          autoComplete="off"
+          autoCapitalize="none"
+          spellCheck={false}
+          readOnly={isWaiting}
+          className="font-mono text-sm"
+        />
+      )}
+      <Field
+        label={t("login.password")}
+        error={errors.password}
+        name="password"
+        type="password"
+        autoComplete="current-password"
+        readOnly={isWaiting}
+      />
+      {children}
+    </form>
+  );
+}
+
+function focusField(form: HTMLFormElement | null, name: string): void {
+  form?.querySelector<HTMLInputElement>(`input[name="${name}"]`)?.focus();
+}

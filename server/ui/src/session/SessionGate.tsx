@@ -1,15 +1,16 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { createContext, use, useEffect, type ReactNode } from "react";
+import { Navigate } from "@tanstack/react-router";
+import { createContext, use, useEffect, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { ServerUnreachableError } from "@/api/request";
-import type { AuthenticatedSession } from "@/api/session";
+import type { AuthenticatedSession, Session } from "@/api/session";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
-import { Card } from "@/components/Card";
 import { AppLayout } from "@/layout/AppLayout";
 import { PublicLayout } from "@/layout/PublicLayout";
-import { ErrorPage } from "@/pages/ErrorPage";
+import { loginSearch } from "@/login/returnTo";
 import { SignedOutPage } from "@/pages/SignedOutPage";
-import { checkSessionOnReturn, sessionQuery, signOutMutation } from "./queries";
+import { SessionCheck } from "./SessionCheck";
+import { sessionQuery, signOutMutation } from "./queries";
 
 const SessionContext = createContext<AuthenticatedSession | null>(null);
 
@@ -23,18 +24,30 @@ export function useSession(): AuthenticatedSession {
 }
 
 /**
- * Show the pages inside only while there is a session. Otherwise show the reason in their place,
- * keeping the address so that the page returns with the session.
+ * Show the pages inside only while there is a session. Without one, go to the login page. When a
+ * session ends, show the reason in place of the page and keep the address, so that the page returns
+ * with the session.
  */
 export function SessionGate({ children }: { children: ReactNode }) {
+  return (
+    <SessionCheck>
+      {(session) => <SessionPages session={session}>{children}</SessionPages>}
+    </SessionCheck>
+  );
+}
+
+function SessionPages({ session, children }: { session: Session; children: ReactNode }) {
   const client = useQueryClient();
-  const { data: session, dataUpdatedAt, error, refetch } = useQuery(sessionQuery);
+  const { dataUpdatedAt, error } = useQuery(sessionQuery);
   const signOut = useMutation(signOutMutation(client));
 
-  useEffect(() => checkSessionOnReturn(client), [client]);
+  const account = session.state === "authenticated" ? session.uuid : null;
+  const [hadSession, setHadSession] = useState(false);
+  if (account && !hadSession) {
+    setHadSession(true);
+  }
 
   // An earlier failure to sign out does not concern a new account.
-  const account = session?.state === "authenticated" ? session.uuid : null;
   const { reset } = signOut;
   useEffect(() => {
     if (account) {
@@ -42,14 +55,8 @@ export function SessionGate({ children }: { children: ReactNode }) {
     }
   }, [account, reset]);
 
-  if (!session) {
-    return error ? (
-      <PublicLayout>
-        <ErrorPage error={error} onRetry={() => void refetch()} />
-      </PublicLayout>
-    ) : (
-      <Loading />
-    );
+  if (session.state === "anonymous" && !hadSession) {
+    return <Navigate to="/login" search={loginSearch()} replace />;
   }
 
   if (session.state !== "authenticated") {
@@ -79,20 +86,6 @@ export function SessionGate({ children }: { children: ReactNode }) {
         {children}
       </AppLayout>
     </SessionContext>
-  );
-}
-
-/** This stays hidden at first, to avoid a flash of another page when the server answers quickly. */
-function Loading() {
-  const { t } = useTranslation();
-  return (
-    <div className="animate-in fill-mode-backwards delay-300 duration-200 fade-in">
-      <PublicLayout>
-        <Card className="w-full p-7 text-center text-muted-foreground">
-          <output>{t("app.loading")}</output>
-        </Card>
-      </PublicLayout>
-    </div>
   );
 }
 

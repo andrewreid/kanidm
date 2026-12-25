@@ -1,6 +1,7 @@
 {
   "actions": {
     "retry": "Try again",
+    "signIn": "Sign in",
     "signOut": "Sign out"
   },
   "app": {
@@ -31,6 +32,12 @@
     "title": "Something went wrong",
     "unexpected": "This page stopped working because of an unexpected error."
   },
+  "externalFailed": {
+    "signIn": "Signing in with the other provider didn't work. Try again, or use another method.",
+    "signInTitle": "You're not signed in",
+    "unlock": "The other provider didn't confirm it's you. You're still signed in.",
+    "unlockTitle": "Editing is still locked"
+  },
   "home": {
     "account": "Account",
     "changes": "Making changes",
@@ -41,6 +48,52 @@
     "sessionEnds": "Session ends",
     "title": "Welcome, {{name}}"
   },
+  "login": {
+    "asUser": "as {{user}}",
+    "backupCode": "Backup code",
+    "changeMethod": "Use another method",
+    "changeUser": "Not you?",
+    "code": "Authenticator code",
+    "codePlaceholder": "6 digits",
+    "continue": "Continue",
+    "denied": "The server didn't accept this. Try again. If it keeps happening, contact your administrator.",
+    "enterBackupCode": "Enter one of your backup codes.",
+    "enterCode": "Enter the code from your authenticator app.",
+    "enterPassword": "Enter your password.",
+    "enterUsername": "Enter your username.",
+    "expired": "This account is not active. It may have expired. Contact your administrator.",
+    "failedTitle": "You're not signed in",
+    "interrupted": "It took too long, or you started again in another tab. Try again.",
+    "keyCancelled": "The request was cancelled, or no matching passkey or security key was found. Try again.",
+    "keyFailed": "Your browser couldn't use the passkey or security key. Try again.",
+    "keyTimedOut": "Your passkey or security key didn't answer in time. Try again.",
+    "keyUnsupported": "This browser can't use passkeys or security keys. Use another browser or method.",
+    "leaving": "Taking you to {{host}} to confirm it's you.",
+    "leavingLink": "Continue to {{host}}",
+    "locked": "There were too many failed attempts. Wait a moment, then try again.",
+    "noCredentials": "This account has no way to sign in yet. Contact your administrator.",
+    "noEffect": "The server accepted your details, but there is no session. Check that your browser allows cookies, then try again.",
+    "noMethod": "This account can't sign in here. Contact your administrator.",
+    "passkeySteps": "Follow your browser's steps to use your passkey.",
+    "password": "Password",
+    "policy": "This passkey or password no longer meets the rules for your account. Use another one, or contact your administrator.",
+    "securityKeySteps": "Follow your browser's steps to use your security key. You'll enter your password next.",
+    "title": "Sign in to {{site}}",
+    "unknownUsername": "There is no account with this username.",
+    "unsafePassword": "This password is known to be unsafe, so it can't be used any more. Contact your administrator.",
+    "usePasskey": "Use a passkey",
+    "usePassword": "Use password",
+    "usePasswordAndBackupCode": "Use password and backup code",
+    "usePasswordAndCode": "Use password and code",
+    "useProvider": "Use another provider",
+    "username": "Username",
+    "useSecurityKey": "Use security key",
+    "useSecurityKeyAndPassword": "Use security key and password",
+    "wrongBackupCode": "Incorrect backup code. Each one works only once.",
+    "wrongCode": "Incorrect code. Enter the code that your app shows now.",
+    "wrongKey": "Your passkey or security key wasn't accepted. Try again, or use another one.",
+    "wrongPassword": "Incorrect password. Try again."
+  },
   "notFound": {
     "description": "The address may be wrong, or the page may have been removed.",
     "home": "Go to the home page",
@@ -49,8 +102,8 @@
   "signedOut": {
     "expired": "Sign in again to carry on where you left off.",
     "expiredTitle": "Your session has ended",
-    "placeholder": "Signing in is not available in this client yet.",
     "signedOut": "Applications you opened may still have their own sessions.",
+    "signInAgain": "Sign in again",
     "title": "You're signed out"
   },
   "signOut": {
@@ -63,6 +116,11 @@
     "label": "Theme",
     "light": "Light",
     "system": "System"
+  },
+  "unlock": {
+    "credential": "What you signed in with can't be used to unlock editing. Sign out, then sign in again.",
+    "failedTitle": "Editing is still locked",
+    "noEffect": "The server accepted your details, but didn't unlock editing. Try again."
   },
   "unreachable": {
     "description": "Check your connection, then try again.",

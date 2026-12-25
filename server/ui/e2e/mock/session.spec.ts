@@ -82,9 +82,9 @@ test("editing is not shown as unlocked if the server cannot confirm it", async (
 test("anonymous", async ({ page, api }) => {
   api.session = json({ state: "anonymous" });
   await page.goto("/ui/credentials");
-  await expect(heading(page)).toHaveText("You're signed out");
+  await expect(heading(page)).toHaveText("Sign in to Example");
   await expect(page.getByRole("navigation")).toHaveCount(0);
-  await expect(page).toHaveURL("/ui/credentials");
+  await expect(page).toHaveURL("/ui/login?return_to=%2Fui%2Fcredentials");
 });
 
 test("expired", async ({ page, api }) => {
@@ -131,6 +131,8 @@ test("sign out", async ({ page }) => {
   await expect(heading(page)).toBeFocused();
   await expect(page.getByText("alice@example.com")).toHaveCount(0);
   await expect(page.getByRole("alert")).toHaveCount(0);
+  await page.getByRole("link", { name: "Sign in again" }).click();
+  await expect(heading(page)).toHaveText("Sign in to Example");
 });
 
 test("sign out without an answer", async ({ page, api }) => {
@@ -194,8 +196,8 @@ test("sign out while a TLS client certificate is in use", async ({ page, api }) 
 });
 
 test("session check that fails after signing out", async ({ page, api }) => {
-  api.session = json({ state: "anonymous" });
   await page.goto("/ui/");
+  await signOut(page);
   await expect(heading(page)).toHaveText("You're signed out");
   api.session = json("invalidstate", 500);
   await page.evaluate(returnToPage);

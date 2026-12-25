@@ -81,6 +81,8 @@
   --text-base: 0.9375rem;
   --text-base--line-height: 1.5;
   --text-lg: 1rem;
+  --text-xl: 1.25rem;
+  --text-xl--line-height: 1.35;
   --text-2xl: 1.625rem;
   --text-2xl--line-height: 1.25;
   --text-2xl--letter-spacing: -0.01em;

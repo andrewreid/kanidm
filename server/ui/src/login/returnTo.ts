@@ -28,3 +28,9 @@ export function safeReturnTo(value: unknown): string {
 export function currentPage(): string {
   return safeReturnTo(window.location.pathname + window.location.search);
 }
+
+/** The parameters of a link to the login page that returns to the current page. */
+export function loginSearch(): { return_to?: string } {
+  const page = currentPage();
+  return page === HOME || page === `${HOME}/` ? {} : { return_to: page };
+}

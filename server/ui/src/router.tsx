@@ -9,7 +9,9 @@ import type { TFunction } from "i18next";
 import { PublicLayout } from "@/layout/PublicLayout";
 import { CredentialsPage } from "@/pages/CredentialsPage";
 import { ErrorPage } from "@/pages/ErrorPage";
+import { ExternalFailedPage } from "@/pages/ExternalFailedPage";
 import { HomePage } from "@/pages/HomePage";
+import { LoginPage } from "@/pages/LoginPage";
 import { NotFoundPage } from "@/pages/NotFoundPage";
 import { SessionGate } from "@/session/SessionGate";
 
@@ -52,10 +54,34 @@ const notFoundRoute = createRoute({
   staticData: { title: (t) => t("notFound.title") },
 });
 
+const loginRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/login",
+  component: LoginPage,
+  // `safeReturnTo` decides whether to use it.
+  validateSearch: ({ return_to }): { return_to?: string } =>
+    typeof return_to === "string" ? { return_to } : {},
+});
+
+const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+
+const externalFailedRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/login/external-failed",
+  component: ExternalFailedPage,
+  // Another site can choose this, so do not show any other text. The router keeps the original value
+  // of a parameter that is missing here.
+  validateSearch: ({ opid }): { opid: string | undefined } => ({
+    opid: typeof opid === "string" && UUID.test(opid) ? opid : undefined,
+  }),
+});
+
 export function createAppRouter() {
   return createRouter({
     routeTree: rootRoute.addChildren([
       sessionRoute.addChildren([homeRoute, credentialsRoute, notFoundRoute]),
+      loginRoute,
+      externalFailedRoute,
     ]),
     basepath: "/ui",
     defaultErrorComponent: ({ error, reset }: ErrorComponentProps) => (
