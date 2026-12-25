@@ -45,9 +45,9 @@ Sign in with one of the synthetic accounts, whose passwords are in `.kanidmd/log
 - `idm_admin` is the built-in administrator of people and groups. Its sessions can always make changes.
 - `admin` is the built-in administrator of the domain, who configures external providers.
 
-To try other methods, add credentials to `alice` in the current UI at <https://localhost:8453/ui/profile>. Browsers share
-cookies between the ports of a host, so you are signed in there too. A passkey has to be added in this client, which is
-not possible yet: `kanidmd` only accepts passkeys from its configured origin, `https://localhost:5173`.
+To try other methods, add credentials to `alice` in the current UI at <https://localhost:8453/ui/profile>. Browsers
+share cookies between the ports of a host, so you are signed in there too. A passkey has to be added in this client,
+which is not possible yet: `kanidmd` only accepts passkeys from its configured origin, `https://localhost:5173`.
 
 ### Request origin check
 
@@ -76,19 +76,19 @@ Install the browser once with `pnpm exec playwright install chromium`. Stop `pnp
 
 ## Structure
 
-| Path                | Contents                                                                             |
-| ------------------- | ------------------------------------------------------------------------------------ |
-| `src/api`           | Requests, and models that validate every response                                    |
-| `src/login`         | Signing in and unlocking editing, and the addresses to return to afterwards          |
-| `src/session`       | The current session, signing out, and removing the data of an account                |
-| `src/layout`        | The sidebar, top bar and messages, and the page used without a session               |
-| `src/pages`         | One component for each page                                                          |
-| `src/components/ui` | [shadcn/ui](https://ui.shadcn.com) components, maintained as part of this repository |
-| `src/messages`      | All text of the interface                                                            |
-| `src/styles`        | `tokens.css` has every theme value                                                   |
-| `src/assets`        | The Kanidm logo, which has [its own licence](src/assets/README.md)                   |
+| Path                | Contents                                                                                |
+| ------------------- | --------------------------------------------------------------------------------------- |
+| `src/api`           | Requests, and models that validate every response                                       |
+| `src/login`         | Signing in and unlocking editing, and the addresses to return to afterwards             |
+| `src/session`       | The current session, signing out, and removing the data of an account                   |
+| `src/layout`        | The sidebar, top bar and messages, and the page used without a session                  |
+| `src/pages`         | One component for each page                                                             |
+| `src/components/ui` | [shadcn/ui](https://ui.shadcn.com) components, maintained as part of this repository    |
+| `src/messages`      | All text of the interface                                                               |
+| `src/styles`        | `tokens.css` has every theme value                                                      |
+| `src/assets`        | The Kanidm logo, which has [its own licence](src/assets/README.md)                      |
 | `dev`               | The disposable `kanidmd`, its synthetic accounts, and the addresses used in development |
-| `e2e`               | Browser tests                                                                        |
+| `e2e`               | Browser tests                                                                           |
 
 `src/components/ui` came from the `base-nova` style of the shadcn/ui registry using `shadcn` 4.24.1, under the
 [MIT licence](src/components/ui/LICENSE). The components are restyled to match the design of this client, and have only

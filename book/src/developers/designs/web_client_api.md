@@ -371,8 +371,8 @@ containing only the provider URL. A reauthentication never returns this state.
 ```
 
 The client navigates to it. The server refuses a location that is not `http` or `https`. The client accepts only
-`https`, so the authorisation endpoint of a provider must use it. Token mode continues to return
-`denied`, so the CLI and API clients never receive an unknown state.
+`https`, so the authorisation endpoint of a provider must use it. Token mode continues to return `denied`, so the CLI
+and API clients never receive an unknown state.
 
 The provider returns the browser to `/oauth2/callback`. The server validates the response and exchanges the code and any
 secrets. Provider secrets, codes and access tokens are never sent to the client. The current UI uses the same
