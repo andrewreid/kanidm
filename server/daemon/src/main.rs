@@ -581,6 +581,7 @@ async fn start_daemon(opt: KanidmdParser, config: Configuration) -> ExitCode {
         KanidmdOpt::ShowReplicationCertificate
         | KanidmdOpt::RenewReplicationCertificate
         | KanidmdOpt::RefreshReplicationConsumer { .. }
+        | KanidmdOpt::ResumeSchemaPublication { .. }
         | KanidmdOpt::RecoverAccount { .. }
         | KanidmdOpt::DisableAccount { .. } => None,
         _ => {
@@ -952,6 +953,15 @@ async fn kanidm_main(config: Configuration, opt: KanidmdParser) -> ExitCode {
             info!("Running in restore mode ...");
             restore_server_core(&config, &ropt.path).await;
         }
+        KanidmdOpt::ResumeSchemaPublication { verified_hash } => {
+            return submit_admin_req_human(
+                config.adminbindpath.as_str(),
+                AdminTaskRequest::ResumeSchemaPublication {
+                    verified_hash: verified_hash.to_owned(),
+                },
+            )
+            .await;
+        }
         KanidmdOpt::Database {
             commands: DbCommands::Verify,
         } => {
@@ -983,16 +993,27 @@ async fn kanidm_main(config: Configuration, opt: KanidmdParser) -> ExitCode {
             )
             .await;
         }
-        KanidmdOpt::RefreshReplicationConsumer { proceed } => {
+        KanidmdOpt::RefreshReplicationConsumer {
+            proceed,
+            restore_schema_from,
+        } => {
             info!("Running refresh replication consumer ...");
             if !proceed {
                 error!("Unwilling to proceed. Check --help.");
             } else {
-                return submit_admin_req_human(
-                    config.adminbindpath.as_str(),
-                    AdminTaskRequest::RefreshReplicationConsumer,
-                )
-                .await;
+                let request = match restore_schema_from {
+                    Some(supplier) => match supplier.parse() {
+                        Ok(supplier) => {
+                            AdminTaskRequest::RestoreReplicationConsumerSchema { supplier }
+                        }
+                        Err(err) => {
+                            error!(?err, "Invalid replication supplier URL.");
+                            return ExitCode::FAILURE;
+                        }
+                    },
+                    None => AdminTaskRequest::RefreshReplicationConsumer,
+                };
+                return submit_admin_req_human(config.adminbindpath.as_str(), request).await;
             }
         }
         KanidmdOpt::RecoverAccount { name } => {

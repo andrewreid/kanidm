@@ -1,7 +1,7 @@
 use super::{
     proto::{
-        ReplEntryV1, ReplIncrementalContext, ReplIncrementalEntryV1, ReplRefreshContext,
-        ReplRuvRange,
+        ReplEntryV1, ReplIncrementalContext, ReplIncrementalData, ReplIncrementalEntryV1,
+        ReplRefreshContext, ReplRefreshData, ReplRuvRange,
     },
     ruv::{RangeDiffStatus, ReplicationUpdateVector, ReplicationUpdateVectorTransaction},
 };
@@ -298,7 +298,13 @@ impl QueryServerReadTransaction<'_> {
 
         if ranges.is_empty() {
             debug!("No Changes Available");
-            return Ok(ReplIncrementalContext::NoChangesAvailable);
+            return Ok(match self.domain_schema_manifest()? {
+                Some(manifest) => ReplIncrementalContext::SchemaStatus {
+                    revision: manifest.revision(),
+                    hash: manifest.hash().to_string(),
+                },
+                None => ReplIncrementalContext::NoChangesAvailable,
+            });
         }
 
         // From the set of change id's, fetch those entries.
@@ -337,6 +343,7 @@ impl QueryServerReadTransaction<'_> {
         // For each entry, determine the changes that exist on the entry that fall
         // into the ruv range - reduce to a incremental set of changes.
 
+        let manifest = self.domain_schema_manifest()?;
         let schema = self.get_schema();
         let domain_version = self.d_info.d_vers;
         let domain_patch_level = if self.d_info.d_devel_taint {
@@ -366,7 +373,7 @@ impl QueryServerReadTransaction<'_> {
         let ranges = supplier_ruv.get_anchored_ranges(ranges)?;
 
         // Build the incremental context.
-        Ok(ReplIncrementalContext::V1 {
+        let data = ReplIncrementalData {
             domain_version,
             domain_patch_level,
             domain_uuid,
@@ -374,11 +381,16 @@ impl QueryServerReadTransaction<'_> {
             schema_entries,
             meta_entries,
             entries,
+        };
+        Ok(match manifest {
+            Some(manifest) => ReplIncrementalContext::WithSchema { manifest, data },
+            None => ReplIncrementalContext::V1(data),
         })
     }
 
     #[instrument(level = "debug", skip_all)]
     pub fn supplier_provide_refresh(&mut self) -> Result<ReplRefreshContext, OperationError> {
+        let manifest = self.domain_schema_manifest()?;
         // Get the current schema. We use this for attribute and entry filtering.
         let schema = self.get_schema();
 
@@ -469,7 +481,7 @@ impl QueryServerReadTransaction<'_> {
         let supplier_ruv = self.get_be_txn().get_ruv();
         let ranges = supplier_ruv.get_anchored_ranges(ranges)?;
 
-        Ok(ReplRefreshContext::V1 {
+        let data = ReplRefreshData {
             domain_version,
             domain_devel,
             domain_uuid,
@@ -477,6 +489,10 @@ impl QueryServerReadTransaction<'_> {
             schema_entries,
             meta_entries,
             entries,
+        };
+        Ok(match manifest {
+            Some(manifest) => ReplRefreshContext::WithSchema { manifest, data },
+            None => ReplRefreshContext::V1(data),
         })
     }
 }

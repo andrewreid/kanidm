@@ -1,6 +1,6 @@
 use crate::{
     prelude::*,
-    schema::{SchemaAttribute, SchemaTransaction},
+    schema::{manifest::DomainSchemaManifest, SchemaAttribute, SchemaTransaction},
     server::{
         assert::{AssertEvent, AssertOnce, EntryAssertion},
         batch_modify::{BatchModifyEvent, ModSetValid},
@@ -411,6 +411,16 @@ impl QueryServerWriteTransaction<'_> {
         schema_a: &SchemaAttribute,
         value: JsonValue,
     ) -> Result<ValueSet, OperationError> {
+        let value = if schema_a.name == Attribute::DomainSchemaManifest {
+            let JsonValue::String(json) = value else {
+                return Err(OperationError::InvalidAttribute(
+                    Attribute::DomainSchemaManifest.to_string(),
+                ));
+            };
+            JsonValue::String(DomainSchemaManifest::normalise_edit(&json)?)
+        } else {
+            value
+        };
         let resolve_status = match schema_a.syntax {
             SyntaxType::Utf8String => ValueSetUtf8::from_scim_json_put(value),
             SyntaxType::Uuid => ValueSetUuid::from_scim_json_put(value),

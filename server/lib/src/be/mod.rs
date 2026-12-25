@@ -1734,7 +1734,7 @@ impl<'a> BackendWriteTransaction<'a> {
         Ok(missing)
     }
 
-    fn create_idxs(&mut self) -> Result<(), OperationError> {
+    pub(crate) fn create_idxs(&mut self) -> Result<(), OperationError> {
         // Create name2uuid and uuid2name
         trace!("Creating index -> name2uuid");
         self.idlayer.create_name2uuid()?;
@@ -2005,7 +2005,9 @@ impl<'a> BackendWriteTransaction<'a> {
 
         let vr = self.verify();
         if vr.is_empty() {
-            Ok(())
+            // A backup can precede the schema already installed on other replicas.
+            // This node-local flag is outside the backup and is committed with the restore.
+            self.set_schema_publication_paused(true)
         } else {
             Err(OperationError::ConsistencyError(
                 vr.into_iter().filter_map(|v| v.err()).collect(),
@@ -2160,6 +2162,17 @@ impl<'a> BackendWriteTransaction<'a> {
 
     fn set_db_index_version(&mut self, v: i64) -> Result<(), OperationError> {
         self.get_idlayer().set_db_index_version(v)
+    }
+
+    pub(crate) fn schema_publication_paused(&mut self) -> Result<bool, OperationError> {
+        self.get_idlayer().schema_publication_paused()
+    }
+
+    pub(crate) fn set_schema_publication_paused(
+        &mut self,
+        paused: bool,
+    ) -> Result<(), OperationError> {
+        self.get_idlayer().set_schema_publication_paused(paused)
     }
 }
 

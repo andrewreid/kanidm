@@ -778,9 +778,11 @@ impl IdlArcSqliteWriteTransaction<'_> {
         self.db
             .write_identries_raw(entries)
             .and_then(|()| self.db.get_allids())
-            .map(|mut ids| {
-                // Update allids since we cleared them and need to reset it in the cache.
-                std::mem::swap(self.allids.deref_mut(), &mut ids);
+            .and_then(|ids| {
+                let max_id = self.db.get_id2entry_max_id()?;
+                *self.maxid = (*self.maxid).max(max_id);
+                *self.allids = ids;
+                Ok(())
             })
     }
 
@@ -1236,6 +1238,14 @@ impl IdlArcSqliteWriteTransaction<'_> {
 
     pub(crate) fn set_db_index_version(&self, v: i64) -> Result<(), OperationError> {
         self.db.set_db_index_version(v)
+    }
+
+    pub(crate) fn schema_publication_paused(&self) -> Result<bool, OperationError> {
+        self.db.schema_publication_paused()
+    }
+
+    pub(crate) fn set_schema_publication_paused(&self, paused: bool) -> Result<(), OperationError> {
+        self.db.set_schema_publication_paused(paused)
     }
 
     pub fn setup(&mut self) -> Result<(), OperationError> {

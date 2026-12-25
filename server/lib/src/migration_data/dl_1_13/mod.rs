@@ -5,6 +5,7 @@ mod key_providers;
 pub(crate) mod schema;
 mod system_config;
 
+pub(crate) use self::access::SCOPED_ACP_CREATE_CLASSES;
 use self::{
     access::*, accounts::*, groups::*, key_providers::e_key_provider_internal_dl6, schema::*,
     system_config::*,
@@ -12,6 +13,10 @@ use self::{
 use crate::{constants::UUID_SCHEMA_ATTR_EC_KEY_PRIVATE, prelude::*};
 use kanidm_proto::internal::OperationError;
 use uuid::Uuid;
+
+pub(crate) fn directory_schema_access_profile() -> EntryInitNew {
+    schema_manifest_access_profile().into()
+}
 
 pub fn phase_1_schema_attrs() -> Vec<SchemaAttribute> {
     vec![
@@ -27,6 +32,7 @@ pub fn phase_1_schema_attrs() -> Vec<SchemaAttribute> {
         SCHEMA_ATTR_CREDENTIAL_UPDATE_INTENT_TOKEN.clone(),
         SCHEMA_ATTR_ATTESTED_PASSKEYS.clone(),
         SCHEMA_ATTR_DOMAIN_DISPLAY_NAME.clone(),
+        SCHEMA_ATTR_DOMAIN_SCHEMA_MANIFEST.clone(),
         SCHEMA_ATTR_DOMAIN_LDAP_BASEDN.clone(),
         SCHEMA_ATTR_DOMAIN_NAME.clone(),
         SCHEMA_ATTR_LDAP_ALLOW_UNIX_PW_BIND.clone(),
@@ -263,7 +269,7 @@ pub fn phase_6_builtin_non_admin_entries() -> Result<Vec<EntryInitNew>, Operatio
 }
 
 pub fn phase_7_builtin_access_control_profiles() -> Vec<EntryInitNew> {
-    vec![
+    let mut profiles = vec![
         // Built in access controls.
         IDM_ACP_RECYCLE_BIN_SEARCH_V1.clone().into(),
         IDM_ACP_RECYCLE_BIN_REVIVE_V1.clone().into(),
@@ -333,7 +339,9 @@ pub fn phase_7_builtin_access_control_profiles() -> Vec<EntryInitNew> {
         IDM_ACP_FEATURE_MANAGE.clone().into(),
         // DL_1_13
         IDM_ACP_SELF_DISPLAY_NAME_WRITE.clone().into(),
-    ]
+    ];
+    profiles.push(directory_schema_access_profile());
+    profiles
 }
 
 pub fn phase_8_delete_uuids() -> Vec<Uuid> {

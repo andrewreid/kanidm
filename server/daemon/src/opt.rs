@@ -188,6 +188,14 @@ enum KanidmdOpt {
         /// Acknowledge that this database content will be refreshed from a supplier.
         #[clap(long = "i-want-to-refresh-this-servers-database")]
         proceed: bool,
+        /// Allow schema rollback using this exact configured supplier URL after restoring a backup.
+        #[clap(long, requires = "proceed")]
+        restore_schema_from: Option<String>,
+    },
+    /// Resume schema publication after verifying the restored directory.
+    ResumeSchemaPublication {
+        /// Hash verified against a current replica, or 'none' for a verified schema-free directory.
+        verified_hash: String,
     },
     // #[clap(name = "reset_server_id")]
     // ResetServerId,

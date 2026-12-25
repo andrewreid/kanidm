@@ -18,6 +18,8 @@ use std::collections::BTreeSet;
 use tracing::trace;
 use uuid::Uuid;
 
+pub mod manifest;
+
 // representations of schema that confines object types, classes
 // and attributes. This ties in deeply with "Entry".
 //

@@ -33,6 +33,8 @@ pub enum AdminTaskRequest {
     ShowReplicationCertificateMetadata,
     RenewReplicationCertificate,
     RefreshReplicationConsumer,
+    RestoreReplicationConsumerSchema { supplier: url::Url },
+    ResumeSchemaPublication { verified_hash: String },
     DomainShow,
     DomainUpgradeCheck,
     DomainRaise,
@@ -359,41 +361,46 @@ async fn renew_replication_certificate(ctrl_tx: &mut mpsc::Sender<ReplCtrl>) -> 
     }
 }
 
-async fn replication_consumer_refresh(ctrl_tx: &mut mpsc::Sender<ReplCtrl>) -> AdminTaskResponse {
-    let (tx, rx) = oneshot::channel();
-
-    if ctrl_tx
-        .send(ReplCtrl::RefreshConsumer { respond: tx })
-        .await
-        .is_err()
-    {
-        error!("replication control channel has shutdown");
+async fn replication_consumer_refresh(
+    ctrl_tx: &mut mpsc::Sender<ReplCtrl>,
+    restore_schema_from: Option<url::Url>,
+) -> AdminTaskResponse {
+    let (accepted, pending) = oneshot::channel();
+    let request = ctrl_tx.send(ReplCtrl::RefreshConsumer {
+        accepted,
+        restore_schema_from,
+    });
+    if !matches!(timeout(REPL_CTRL_TIMEOUT, request).await, Ok(Ok(()))) {
+        error!("unable to send request to the replication control channel");
         return AdminTaskResponse::Error;
     }
 
-    match timeout(REPL_CTRL_TIMEOUT, rx).await {
-        Ok(Ok(mut refresh_rx)) => match timeout(REPL_CTRL_TIMEOUT, refresh_rx.recv()).await {
-            Ok(Some(())) => {
-                info!("Replication refresh success");
-                AdminTaskResponse::Success
-            }
-            Ok(None) => {
-                error!("Replication refresh failed. Please inspect the logs.");
-                AdminTaskResponse::Error
-            }
-            Err(_) => {
-                error!("timed out waiting for replication refresh completion.");
-                AdminTaskResponse::Error
-            }
-        },
-        Ok(Err(_)) => {
-            error!("replication control channel did not respond with refresh status.");
-            AdminTaskResponse::Error
-        }
+    await_replication_refresh(pending, REPL_CTRL_TIMEOUT).await
+}
+
+pub(super) async fn await_replication_refresh(
+    mut accepted: oneshot::Receiver<oneshot::Receiver<()>>,
+    start_timeout: Duration,
+) -> AdminTaskResponse {
+    let outcome = match timeout(start_timeout, &mut accepted).await {
+        Ok(outcome) => outcome,
         Err(_) => {
-            error!("timed out waiting for replication refresh status.");
-            AdminTaskResponse::Error
+            // Close before checking acceptance again. A successful send racing with
+            // the timeout commits us to reporting the actual transaction outcome.
+            accepted.close();
+            accepted.await
         }
+    };
+    let Ok(outcome) = outcome else {
+        error!("Replication refresh stopped before applying changes. Please inspect the logs.");
+        return AdminTaskResponse::Error;
+    };
+    if outcome.await.is_ok() {
+        info!("Replication refresh success");
+        AdminTaskResponse::Success
+    } else {
+        error!("Replication refresh failed. Please inspect the logs.");
+        AdminTaskResponse::Error
     }
 }
 
@@ -458,13 +465,29 @@ async fn handle_client(
                     }
                 },
                 AdminTaskRequest::RefreshReplicationConsumer => match repl_ctrl_tx.as_mut() {
-                    Some(ctrl_tx) => replication_consumer_refresh(ctrl_tx).await,
+                    Some(ctrl_tx) => replication_consumer_refresh(ctrl_tx, None).await,
+                    None => {
+                        error!("replication not configured, unable to refresh consumer.");
+                        AdminTaskResponse::Error
+                    }
+                },
+                AdminTaskRequest::RestoreReplicationConsumerSchema { supplier } => match repl_ctrl_tx.as_mut() {
+                    Some(ctrl_tx) => replication_consumer_refresh(ctrl_tx, Some(supplier)).await,
                     None => {
                         error!("replication not configured, unable to refresh consumer.");
                         AdminTaskResponse::Error
                     }
                 },
 
+                AdminTaskRequest::ResumeSchemaPublication { verified_hash } => {
+                    match server_rw.handle_resume_schema_publication(&verified_hash, eventid).await {
+                        Ok(()) => AdminTaskResponse::Success,
+                        Err(err) => {
+                            error!(?err, "Failed to resume schema publication");
+                            AdminTaskResponse::Error
+                        }
+                    }
+                }
                 AdminTaskRequest::DomainShow => match server_ro.handle_domain_show(eventid).await {
                     Ok(domain_info) => AdminTaskResponse::DomainShow { domain_info },
                     Err(e) => {

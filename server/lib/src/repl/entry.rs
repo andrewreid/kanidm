@@ -167,6 +167,23 @@ impl EntryChangeState {
         }
     }
 
+    pub(crate) fn restore_ava(&mut self, previous: &Self, attr: &Attribute) {
+        let (
+            State::Live { changes, .. },
+            State::Live {
+                changes: original, ..
+            },
+        ) = (&mut self.st, &previous.st)
+        else {
+            unreachable!("restoring an attribute requires live entries");
+        };
+        if let Some(cid) = original.get(attr) {
+            changes.insert(attr.clone(), *cid);
+        } else {
+            changes.remove(attr);
+        }
+    }
+
     pub fn tombstone(&mut self, cid: &Cid) {
         match &mut self.st {
             State::Live { at: _, changes: _ } => self.st = State::Tombstone { at: *cid },

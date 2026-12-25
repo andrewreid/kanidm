@@ -21,6 +21,7 @@ use uuid::Uuid;
 
 const DBV_ID2ENTRY: &str = "id2entry";
 const DBV_INDEXV: &str = "indexv";
+const DBV_SCHEMA_PUBLICATION_PAUSED: &str = "schema_publication_paused";
 
 #[allow(clippy::needless_pass_by_value)] // needs to accept value from `map_err`
 pub(super) fn sqlite_error(e: rusqlite::Error) -> OperationError {
@@ -1453,8 +1454,8 @@ impl IdlSqliteWriteTransaction {
     // ===== inner helpers =====
     // Some of these are not self due to use in new()
     fn get_db_version_key(&self, key: &str) -> Result<i64, OperationError> {
-        self.get_conn().map(|conn| {
-            conn.query_row(
+        self.get_conn()?
+            .query_row(
                 &format!(
                     "SELECT version FROM {}.db_version WHERE id = :id",
                     self.get_db_name()
@@ -1462,11 +1463,9 @@ impl IdlSqliteWriteTransaction {
                 &[(":id", &key)],
                 |row| row.get(0),
             )
-            .unwrap_or({
-                // The value is missing, default to 0.
-                0
-            })
-        })
+            .optional()
+            .map(|value| value.unwrap_or_default())
+            .map_err(sqlite_error)
     }
 
     fn set_db_version_key(&self, key: &str, v: i64) -> Result<(), OperationError> {
@@ -1499,6 +1498,15 @@ impl IdlSqliteWriteTransaction {
 
     pub(crate) fn set_db_index_version(&self, v: i64) -> Result<(), OperationError> {
         self.set_db_version_key(DBV_INDEXV, v)
+    }
+
+    pub(crate) fn schema_publication_paused(&self) -> Result<bool, OperationError> {
+        self.get_db_version_key(DBV_SCHEMA_PUBLICATION_PAUSED)
+            .map(|value| value != 0)
+    }
+
+    pub(crate) fn set_schema_publication_paused(&self, paused: bool) -> Result<(), OperationError> {
+        self.set_db_version_key(DBV_SCHEMA_PUBLICATION_PAUSED, i64::from(paused))
     }
 
     pub fn setup(&self) -> Result<(), OperationError> {

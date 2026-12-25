@@ -367,6 +367,8 @@ pub struct ServerConfig {
     #[serde(rename = "replication")]
     /// Replication configuration, this is a development feature and not yet ready for production use.
     repl_config: Option<ReplicationConfiguration>,
+    schema_manifest_publisher: Option<Url>,
+    schema_manifest_local_origin: Option<Url>,
     /// An optional OpenTelemetry collector (GRPC) url to send trace and log data to, eg `localhost:4317`. If not set, disables the feature.
     otel_grpc_endpoint: Option<String>,
 }
@@ -456,6 +458,8 @@ pub struct ServerConfigV2 {
     #[serde(default)]
     #[serde(rename = "replication")]
     repl_config: Option<ReplicationConfiguration>,
+    schema_manifest_publisher: Option<Url>,
+    schema_manifest_local_origin: Option<Url>,
     otel_grpc_endpoint: Option<String>,
 }
 
@@ -504,6 +508,10 @@ pub struct Configuration {
     pub log_level: LogLevel,
     /// Replication settings.
     pub repl_config: Option<ReplicationConfiguration>,
+    /// The unique replication origin allowed to publish directory schema revisions.
+    pub schema_manifest_publisher: Option<Url>,
+    /// Override the publisher's local identity when its network origin changes.
+    pub schema_manifest_local_origin: Option<Url>,
     /// This allows internally setting some unsafe options for replication.
     pub integration_repl_config: Option<Box<IntegrationReplConfig>>,
     pub otel_grpc_endpoint: Option<String>,
@@ -539,6 +547,8 @@ impl Configuration {
             log_level: None,
             role: None,
             repl_config: None,
+            schema_manifest_publisher: None,
+            schema_manifest_local_origin: None,
             otel_grpc_endpoint: None,
         }
     }
@@ -567,6 +577,8 @@ impl Configuration {
             log_level: LogLevel::default(),
             role: ServerRole::WriteReplicaNoUI,
             repl_config: None,
+            schema_manifest_publisher: None,
+            schema_manifest_local_origin: None,
             integration_repl_config: None,
             otel_grpc_endpoint: None,
         }
@@ -681,6 +693,8 @@ pub struct ConfigurationBuilder {
     role: Option<ServerRole>,
     log_level: Option<LogLevel>,
     repl_config: Option<ReplicationConfiguration>,
+    schema_manifest_publisher: Option<Url>,
+    schema_manifest_local_origin: Option<Url>,
     otel_grpc_endpoint: Option<String>,
 }
 
@@ -916,6 +930,13 @@ impl ConfigurationBuilder {
             self.repl_config = config.repl_config;
         }
 
+        if config.schema_manifest_publisher.is_some() {
+            self.schema_manifest_publisher = config.schema_manifest_publisher;
+        }
+        if config.schema_manifest_local_origin.is_some() {
+            self.schema_manifest_local_origin = config.schema_manifest_local_origin;
+        }
+
         if config.otel_grpc_endpoint.is_some() {
             self.otel_grpc_endpoint = config.otel_grpc_endpoint;
         }
@@ -1008,6 +1029,13 @@ impl ConfigurationBuilder {
             self.repl_config = config.repl_config;
         }
 
+        if config.schema_manifest_publisher.is_some() {
+            self.schema_manifest_publisher = config.schema_manifest_publisher;
+        }
+        if config.schema_manifest_local_origin.is_some() {
+            self.schema_manifest_local_origin = config.schema_manifest_local_origin;
+        }
+
         if config.otel_grpc_endpoint.is_some() {
             self.otel_grpc_endpoint = config.otel_grpc_endpoint;
         }
@@ -1046,6 +1074,8 @@ impl ConfigurationBuilder {
             role,
             log_level,
             repl_config,
+            schema_manifest_publisher,
+            schema_manifest_local_origin,
             otel_grpc_endpoint,
         } = self;
 
@@ -1112,6 +1142,8 @@ impl ConfigurationBuilder {
             role,
             log_level,
             repl_config,
+            schema_manifest_publisher,
+            schema_manifest_local_origin,
             otel_grpc_endpoint,
             integration_repl_config: None,
             integration_test_config: None,

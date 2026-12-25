@@ -1,11 +1,33 @@
 use crate::{handle_client_error, DomainOpt, KanidmClientParser, OpType};
 use anyhow::{Context, Error};
 use kanidm_proto::internal::ImageValue;
-use std::fs::read;
+use std::fs::{read, read_to_string};
 
 impl DomainOpt {
     pub async fn exec(&self, opt: KanidmClientParser) {
         match self {
+            DomainOpt::ApplySchemaManifest { path } => {
+                let manifest = match read_to_string(path) {
+                    Ok(manifest) => manifest,
+                    Err(err) => {
+                        eprintln!("Failed to read schema manifest '{}': {err}", path.display());
+                        std::process::exit(1);
+                    }
+                };
+                let client = opt.to_client(OpType::Write).await;
+                match client.idm_domain_apply_schema_manifest(&manifest).await {
+                    Ok(()) => println!("Success"),
+                    Err(err) => handle_client_error(err, opt.output_mode),
+                }
+            }
+            DomainOpt::ShowSchemaManifest => {
+                let client = opt.to_client(OpType::Read).await;
+                match client.idm_domain_get_schema_manifest().await {
+                    Ok(Some(manifest)) => println!("{manifest}"),
+                    Ok(None) => println!("null"),
+                    Err(err) => handle_client_error(err, opt.output_mode),
+                }
+            }
             DomainOpt::SetDisplayname(dopt) => {
                 eprintln!(
                     "Attempting to set the domain's display name to: {:?}",

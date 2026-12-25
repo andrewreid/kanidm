@@ -1,0 +1,10 @@
+{
+  "formatVersion": 1,
+  "revision": 1,
+  "expectedHash": null,
+  "personAttributes": [
+    {"name": "ext_eyeColour", "syntax": "string"},
+    {"name": "ext_dogsName", "syntax": "string"},
+    {"name": "ext_favouriteDessert", "syntax": "string"}
+  ]
+}

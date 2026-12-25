@@ -68,6 +68,7 @@ use std::{
     fmt::{Display, Formatter},
     path::{Path, PathBuf},
     sync::{Arc, LazyLock},
+    time::Duration,
 };
 use tokio::{sync::broadcast, task};
 use tokio_rustls::TlsAcceptor;
@@ -116,7 +117,7 @@ async fn setup_qs_idms(
 ) -> Result<(QueryServer, IdmServer, IdmServerDelayed, IdmServerAudit), OperationError> {
     let curtime = duration_from_epoch_now();
     // Create a query_server implementation
-    let query_server = QueryServer::new(be, schema, config.domain.clone(), curtime)?;
+    let query_server = configured_query_server(be, schema, config, curtime)?;
 
     // TODO #62: Should the IDM parts be broken out to the IdmServer?
     // What's important about this initial setup here is that it also triggers
@@ -150,7 +151,7 @@ async fn setup_qs(
 ) -> Result<QueryServer, OperationError> {
     let curtime = duration_from_epoch_now();
     // Create a query_server implementation
-    let query_server = QueryServer::new(be, schema, config.domain.clone(), curtime)?;
+    let query_server = configured_query_server(be, schema, config, curtime)?;
 
     // TODO #62: Should the IDM parts be broken out to the IdmServer?
     // What's important about this initial setup here is that it also triggers
@@ -165,6 +166,191 @@ async fn setup_qs(
         .await?;
 
     Ok(query_server)
+}
+
+fn configured_query_server(
+    be: Backend,
+    schema: Schema,
+    config: &Configuration,
+    curtime: Duration,
+) -> Result<QueryServer, OperationError> {
+    let local_origin = config
+        .schema_manifest_local_origin
+        .as_ref()
+        .or_else(|| config.repl_config.as_ref().map(|repl| &repl.origin))
+        .unwrap_or(&config.origin);
+    if config.schema_manifest_local_origin.is_some()
+        && config.schema_manifest_publisher.as_ref() != Some(local_origin)
+    {
+        return Err(OperationError::InvalidSchemaState(
+            "schema_manifest_local_origin must match schema_manifest_publisher".into(),
+        ));
+    }
+    QueryServer::new(be, schema, config.domain.clone(), curtime).map(|server| {
+        server
+            .with_schema_manifest_publisher(config.schema_manifest_publisher.clone(), local_origin)
+    })
+}
+
+#[cfg(test)]
+mod schema_publisher_tests {
+    use super::*;
+    use kanidmd_lib::{constants::uuids::UUID_DOMAIN_INFO, schema::SchemaTransaction};
+
+    #[tokio::test]
+    async fn publisher_keeps_original_identity_when_replication_origin_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = Configuration::new_for_test();
+        config.db_path = Some(dir.path().join("publisher.db"));
+        let standalone_origin = config.origin.clone();
+        config.schema_manifest_publisher = Some(standalone_origin.clone());
+        let schema = Schema::new().unwrap();
+        let backend = setup_backend(&config, &schema).unwrap();
+        let server = setup_qs(backend, schema, &config).await.unwrap();
+        let mut edit: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../examples/person-schema-manifest.json"
+        ))
+        .unwrap();
+        let change = ModifyList::new_purge_and_set(
+            Attribute::DomainSchemaManifest,
+            Value::new_utf8(edit.to_string()),
+        );
+        let mut txn = server.write(duration_from_epoch_now()).await.unwrap();
+        txn.internal_modify_uuid(UUID_DOMAIN_INFO, &change).unwrap();
+        txn.commit().unwrap();
+        let initial = serde_json::to_value(
+            server
+                .read()
+                .await
+                .unwrap()
+                .supplier_provide_refresh()
+                .unwrap(),
+        )
+        .unwrap();
+        drop(server);
+
+        let replication_origin = "repl://replica.example.com:8444".parse().unwrap();
+        config.repl_config = Some(repl::config::ReplicationConfiguration {
+            origin: replication_origin,
+            ..Default::default()
+        });
+        let schema = Schema::new().unwrap();
+        let backend = setup_backend(&config, &schema).unwrap();
+        let replica = setup_qs(backend, schema, &config).await.unwrap();
+        let mut txn = replica.write(duration_from_epoch_now()).await.unwrap();
+        assert!(matches!(
+            txn.internal_modify_uuid(UUID_DOMAIN_INFO, &change),
+            Err(OperationError::AccessDenied)
+        ));
+        drop(txn);
+        drop(replica);
+
+        config.schema_manifest_local_origin = Some(standalone_origin);
+        let schema = Schema::new().unwrap();
+        let backend = setup_backend(&config, &schema).unwrap();
+        let publisher = setup_qs(backend, schema, &config).await.unwrap();
+        let mut txn = publisher.write(duration_from_epoch_now()).await.unwrap();
+        assert!(txn
+            .get_schema()
+            .get_attributes()
+            .contains_key(&Attribute::from("ext_eyecolour")));
+        edit["revision"] = 2.into();
+        edit["expectedHash"] = initial["withschema"]["manifest"]["hash"].clone();
+        edit["personAttributes"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({
+                "name": "ext_office", "syntax": "string"
+            }));
+        let next_change = ModifyList::new_purge_and_set(
+            Attribute::DomainSchemaManifest,
+            Value::new_utf8(edit.to_string()),
+        );
+        txn.internal_modify_uuid(UUID_DOMAIN_INFO, &next_change)
+            .unwrap();
+        txn.commit().unwrap();
+        let active = serde_json::to_value(
+            publisher
+                .read()
+                .await
+                .unwrap()
+                .supplier_provide_refresh()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(active["withschema"]["manifest"]["document"]["revision"], 2);
+        assert_eq!(
+            active["withschema"]["manifest"]["document"]["publisher"],
+            config.schema_manifest_publisher.as_ref().unwrap().as_str()
+        );
+        drop(publisher);
+
+        config.schema_manifest_local_origin = None;
+        config.schema_manifest_publisher =
+            Some(config.repl_config.as_ref().unwrap().origin.clone());
+        let schema = Schema::new().unwrap();
+        let backend = setup_backend(&config, &schema).unwrap();
+        assert!(matches!(
+            setup_qs(backend, schema, &config).await,
+            Err(OperationError::SchemaViolation(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn schema_free_backup_keeps_publication_paused_on_disk_until_confirmed() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = Configuration::new_for_test();
+        config.db_path = Some(dir.path().join("publisher.db"));
+        config.schema_manifest_publisher = Some(config.origin.clone());
+        let schema = Schema::new().unwrap();
+        let backend = setup_backend(&config, &schema).unwrap();
+        let server = setup_qs(backend, schema, &config).await.unwrap();
+        let mut backup = Vec::new();
+        server
+            .read()
+            .await
+            .unwrap()
+            .get_be_txn()
+            .backup(&mut backup, BackupCompression::Gzip)
+            .unwrap();
+        drop(server);
+
+        let schema = Schema::new().unwrap();
+        let backend = setup_backend(&config, &schema).unwrap();
+        let mut txn = backend.write().unwrap();
+        txn.restore(backup.as_slice(), BackupCompression::Gzip)
+            .unwrap();
+        txn.commit().unwrap();
+        drop(backend);
+
+        let schema = Schema::new().unwrap();
+        let backend = setup_backend(&config, &schema).unwrap();
+        let server = setup_qs(backend, schema, &config).await.unwrap();
+        let edit: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../examples/person-schema-manifest.json"
+        ))
+        .unwrap();
+        let change = ModifyList::new_purge_and_set(
+            Attribute::DomainSchemaManifest,
+            Value::new_utf8(edit.to_string()),
+        );
+        let mut txn = server.write(duration_from_epoch_now()).await.unwrap();
+        assert!(matches!(
+            txn.internal_modify_uuid(UUID_DOMAIN_INFO, &change),
+            Err(OperationError::SchemaViolation(_))
+        ));
+        assert!(txn
+            .resume_schema_publication(Some(&"0".repeat(64)))
+            .is_err());
+        txn.resume_schema_publication(None).unwrap();
+        txn.commit().unwrap();
+
+        let mut txn = server.write(duration_from_epoch_now()).await.unwrap();
+        txn.internal_modify_uuid(UUID_DOMAIN_INFO, &change).unwrap();
+        txn.commit().unwrap();
+        let mut txn = server.write(duration_from_epoch_now()).await.unwrap();
+        assert!(txn.resume_schema_publication(None).is_err());
+    }
 }
 
 macro_rules! dbscan_setup_be {
@@ -665,7 +851,7 @@ pub async fn verify_server_core(config: &Configuration) {
         }
     };
 
-    let server = match QueryServer::new(be, schema_mem, config.domain.clone(), curtime) {
+    let server = match configured_query_server(be, schema_mem, config, curtime) {
         Ok(qs) => qs,
         Err(err) => {
             error!(?err, "Failed to setup query server");

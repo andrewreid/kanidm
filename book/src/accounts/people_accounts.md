@@ -48,6 +48,127 @@ Also
 > Persons may change their own displayname, name and legal name at any time. You MUST NOT use these values as primary
 > keys in external systems. You MUST use the `uuid` attribute present on all entries as an external primary key.
 
+## Operator-defined person fields in the downstream fork
+
+Install the fork build and confirm domain level 1.13 on every replica. On every node set the same
+top-level `schema_manifest_publisher` in `server.toml`. Use the exact `[replication].origin` of the designated
+publisher. Give each replica a unique replication origin, even when they share the public HTTPS URL.
+A standalone server can use its HTTPS origin. Restart the daemons to apply the setting.
+
+```toml
+schema_manifest_publisher = "repl://idm-primary.example.com:8444"
+```
+
+Revision 1 pins the configured publisher identity in the manifest. Keep that identity on every replica
+when adding replication to a standalone server or changing the publisher's replication hostname or port.
+On the sole publisher, set `schema_manifest_local_origin` to that original identity before starting with
+the new network origin. For example, a server that originally published using its standalone HTTPS origin
+keeps these settings when it adds `[replication]` with its actual `repl://` address:
+
+```toml
+schema_manifest_publisher = "https://idm-primary.example.com/"
+schema_manifest_local_origin = "https://idm-primary.example.com/"
+```
+
+Set only `schema_manifest_publisher` on the other replicas. Keep the previous publisher offline if replacing
+the host. The local setting binds that publisher to the original identity and must appear on only one node.
+
+A member of `idm_schema_admins` can apply a
+[person schema manifest](https://github.com/andrewreid/kanidm/blob/HEAD/examples/person-schema-manifest.json)
+on the designated publisher. The manifest is stored in the domain database and extends the compiled schema.
+Format 1 permits up to 64 optional, single-valued text fields on persons. Choose names with an `ext_` prefix
+and a suffix beginning with a letter, followed by letters, digits or underscores. Use ASCII and at most
+64 characters per name. The publisher stores names in lowercase and assigns a stable UUID to each field.
+
+```sh
+kanidm system domain apply-schema-manifest examples/person-schema-manifest.json --name admin
+kanidm system domain show-schema-manifest --name admin
+```
+
+Set `expectedHash` to `null` for revision 1. For an update, use the next revision number and the active
+`hash` shown by `show-schema-manifest`. Include all previously published fields. The current format
+supports adding fields and preserves published field definitions. The publisher checks the expected hash
+inside the schema write transaction, so an edit based on an older revision is rejected.
+
+Replicas verify the SHA-256 hash of the canonical `document` before using it. Canonical JSON has no
+formatting whitespace, uses the field order `formatVersion`, `revision`, `publisher`, `personAttributes`,
+and sorts attributes by their lowercase names. Each attribute uses the field order `name`, `syntax`,
+`uuid`. Replicas load the schema and prepare its indexes before applying dependent values. A replica
+that is behind can catch up through normal replication. If two replicas report the same revision with
+different hashes, they report drift and stop applying that batch. The check also runs when a poll has
+no entry changes.
+
+Schema publication grants no access to field values. After the schema has reached all replicas, a member
+of `idm_access_control_admins` can grant permissions by creating a scoped access-control profile. For example,
+send this request body to `POST /v1/raw/create` to grant `idm_people_admins` access to `ext_eyecolour` on
+the person account named `example-person`.
+
+```json
+{
+  "entries": [{
+    "attrs": {
+      "class": ["access_control_profile", "access_control_search", "access_control_modify",
+                "access_control_receiver_group", "access_control_target_scope"],
+      "name": ["example_person_eye_colour"],
+      "acp_receiver_group": ["idm_people_admins"],
+      "acp_targetscope": ["{\"and\":[{\"eq\":[\"class\",\"person\"]},{\"eq\":[\"name\",\"example-person\"]}]}"],
+      "acp_search_attr": ["ext_eyecolour"],
+      "acp_modify_presentattr": ["ext_eyecolour"],
+      "acp_modify_removedattr": ["ext_eyecolour"]
+    }
+  }]
+}
+```
+
+To edit an authorised field, send a JSON array with one string to `PUT /v1/person/<id>/_attr/ext_eyecolour`.
+An empty array clears the value. Field values are stored independently of the person's display name.
+
+Direct publication requests to the configured publisher, such as by selecting its HTTPS endpoint in
+the client configuration. The other replicas continue using their installed schema while the publisher is down.
+
+`kanidmd database restore` and an explicit backup refresh pause publication on the restored database. The
+pause survives restarts and ordinary replication. To recover only the publisher, keep the other replicas and
+their newer data. Check their active revision and hash with `show-schema-manifest`. Perform an ordinary
+refresh of the restored publisher from a current replica to recover both the schema and the directory data.
+Before resuming, verify that the publisher's active revision and hash match the current replicas. If replicas
+disagree, resolve the drift before publishing.
+
+Once you have verified the hash, run the local administration command against the running publisher with the
+hash from the current replicas. The daemon checks it against the current database in its write transaction and
+logs the decision.
+
+```sh
+kanidmd resume-schema-publication <verified-hash>
+```
+
+Use `none` only after verifying that the authoritative directory has no installed manifest.
+Filesystem snapshots and direct database copies do not set the pause. Use the supported database restore or
+backup refresh workflow when replacing the publisher's database.
+
+Back up the domain before changing its schema. Ordinary same-domain refresh requires a supplier that has at least
+the consumer's current revision and all of its active fields. A matching revision must also have the same
+canonical hash. To recover the **entire directory** from an older
+backup, stop writes and shut down every replica. Restore the backup on the authoritative supplier. Start that
+supplier with outbound replication disabled and `allow-pull` entries for the consumers, then verify its restored
+data. Start each consumer with one `pull` entry pointing to the authoritative supplier. Keep all other replication
+links disabled until every replica has been recovered. Use daemon restarts to apply replication configuration
+changes. Use `kanidmd show-replication-certificate` to verify that the restored supplier's current certificate
+matches each consumer's `supplier_cert` and that each consumer's certificate matches the supplier's `consumer_cert`
+for that consumer. Run the local daemon administration command on each existing same-domain consumer using the
+supplier's exact configured replication URL:
+
+```sh
+kanidmd refresh-replication-consumer \
+  --i-want-to-refresh-this-servers-database \
+  --restore-schema-from repl://backup-supplier.example.com:8444
+```
+
+This replaces the entire consumer database, including any writes after the backup. If the command loses its
+connection, inspect the daemon logs and verify the database before retrying. Verify the restored schema and data
+on every replica before restoring the normal configuration and resuming writes. For whole-directory recovery or
+restoring a standalone server, use the verified hash from the intended backup state to resume publication on
+the running publisher. Keep the original `schema_manifest_publisher` setting on all nodes throughout recovery.
+
 ## Account Validity
 
 Kanidm supports accounts that are only able to authenticate between a pair of dates and times; the "valid from" and

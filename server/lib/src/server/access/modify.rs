@@ -443,6 +443,7 @@ fn modify_protected_entry_attrs<'a>(classes: &BTreeSet<String>) -> AccessModResu
             Attribute::IdVerificationEcKey,
             Attribute::DeniedName,
             Attribute::DomainDisplayName,
+            Attribute::DomainSchemaManifest,
             Attribute::Image,
             Attribute::DomainAllowEasterEggs,
             Attribute::DomainAllowAccountRecovery,

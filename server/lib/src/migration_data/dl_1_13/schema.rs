@@ -139,6 +139,15 @@ pub static SCHEMA_ATTR_DOMAIN_DISPLAY_NAME: LazyLock<SchemaAttribute> =
         ..Default::default()
     });
 
+pub static SCHEMA_ATTR_DOMAIN_SCHEMA_MANIFEST: LazyLock<SchemaAttribute> =
+    LazyLock::new(|| SchemaAttribute {
+        uuid: uuid!("00000000-0000-0000-0000-9a2542639600"),
+        name: Attribute::DomainSchemaManifest,
+        description: "The domain's versioned directory schema extensions".to_string(),
+        syntax: SyntaxType::Utf8String,
+        ..Default::default()
+    });
+
 pub static SCHEMA_ATTR_DOMAIN_UUID: LazyLock<SchemaAttribute> = LazyLock::new(|| SchemaAttribute {
     uuid: UUID_SCHEMA_ATTR_DOMAIN_UUID,
     name: Attribute::DomainUuid,
@@ -1293,6 +1302,7 @@ pub static SCHEMA_CLASS_DOMAIN_INFO_DL10: LazyLock<SchemaClass> = LazyLock::new(
         Attribute::DomainAllowEasterEggs,
         Attribute::DomainAllowAccountRecovery,
         Attribute::DomainDisplayName,
+        Attribute::DomainSchemaManifest,
     ],
     systemmust: vec![
         Attribute::Name,

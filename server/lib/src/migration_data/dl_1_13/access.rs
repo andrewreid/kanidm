@@ -344,6 +344,11 @@ pub static IDM_ACP_SCHEMA_WRITE_CLASSES_V1: LazyLock<BuiltinAcp> = LazyLock::new
     ..Default::default()
 });
 
+pub(crate) const SCOPED_ACP_CREATE_CLASSES: [EntryClass; 2] = [
+    EntryClass::AccessControlReceiverGroup,
+    EntryClass::AccessControlTargetScope,
+];
+
 pub static IDM_ACP_ACP_MANAGE_V1: LazyLock<BuiltinAcp> = LazyLock::new(|| BuiltinAcp {
     classes: vec![
         EntryClass::Object,
@@ -428,13 +433,16 @@ pub static IDM_ACP_ACP_MANAGE_V1: LazyLock<BuiltinAcp> = LazyLock::new(|| Builti
         EntryClass::AccessControlCreate,
         EntryClass::AccessControlDelete,
     ],
-    create_classes: vec![
+    create_classes: [
         EntryClass::AccessControlProfile,
         EntryClass::AccessControlSearch,
         EntryClass::AccessControlModify,
         EntryClass::AccessControlCreate,
         EntryClass::AccessControlDelete,
-    ],
+    ]
+    .into_iter()
+    .chain(SCOPED_ACP_CREATE_CLASSES)
+    .collect(),
     ..Default::default()
 });
 
@@ -697,6 +705,33 @@ pub static IDM_ACP_OAUTH2_MANAGE_BASIC: LazyLock<BuiltinAcp> = LazyLock::new(|| 
     modify_present_attrs: vec![Attribute::OAuth2ConsentPromptEnable],
     ..Default::default()
 });
+
+pub(super) fn schema_manifest_access_profile() -> BuiltinAcp {
+    BuiltinAcp {
+        classes: vec![
+            EntryClass::Object,
+            EntryClass::AccessControlProfile,
+            EntryClass::AccessControlSearch,
+            EntryClass::AccessControlModify,
+        ],
+        name: "idm_acp_schema_manifest_manage",
+        uuid: uuid!("00000000-0000-0000-0000-9a2542639601"),
+        description: "Manage the domain directory schema manifest.",
+        receiver: BuiltinAcpReceiver::Group(vec![UUID_IDM_SCHEMA_ADMINS]),
+        target: BuiltinAcpTarget::Filter(ProtoFilter::Eq(
+            Attribute::Uuid.to_string(),
+            STR_UUID_DOMAIN_INFO.to_string(),
+        )),
+        search_attrs: vec![
+            Attribute::Class,
+            Attribute::Uuid,
+            Attribute::DomainSchemaManifest,
+        ],
+        modify_removed_attrs: vec![Attribute::DomainSchemaManifest],
+        modify_present_attrs: vec![Attribute::DomainSchemaManifest],
+        ..Default::default()
+    }
+}
 
 pub static IDM_ACP_DOMAIN_ADMIN_DL9: LazyLock<BuiltinAcp> = LazyLock::new(|| BuiltinAcp {
     classes: vec![

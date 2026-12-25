@@ -1267,6 +1267,10 @@ pub enum DeniedNamesOpt {
 
 #[derive(Debug, Subcommand, Clone)]
 pub enum DomainOpt {
+    /// Apply a versioned directory schema manifest from a JSON file.
+    ApplySchemaManifest { path: PathBuf },
+    /// Show the active directory schema manifest as JSON.
+    ShowSchemaManifest,
     #[clap[name = "set-displayname"]]
     /// Set the domain display name
     SetDisplayname(OptSetDomainDisplayname),

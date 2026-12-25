@@ -247,6 +247,25 @@ impl QueryServer {
             )?;
         }
 
+        // Existing domains at the current level also need the downstream policies.
+        if write_txn.get_domain_version() >= crate::schema::manifest::DOMAIN_SCHEMA_MANIFEST_LEVEL {
+            use migration_data::dl_1_13::{
+                directory_schema_access_profile, SCOPED_ACP_CREATE_CLASSES,
+            };
+
+            write_txn.internal_migrate_or_create(directory_schema_access_profile())?;
+            let acp = write_txn.internal_search_uuid(UUID_IDM_ACP_ACP_MANAGE_V1)?;
+            let mut changes = ModifyList::new();
+            for class in SCOPED_ACP_CREATE_CLASSES {
+                if !acp.attribute_equality(Attribute::AcpCreateClass, &class.to_partialvalue()) {
+                    changes.push_mod(Modify::Present(Attribute::AcpCreateClass, class.to_value()));
+                }
+            }
+            if !changes.is_empty() {
+                write_txn.internal_modify_uuid(UUID_IDM_ACP_ACP_MANAGE_V1, &changes)?;
+            }
+        }
+
         // We are ready to run
         write_txn.set_phase(ServerPhase::Running);
 
