@@ -7,6 +7,7 @@ import type { AuthenticatedSession, Session } from "@/api/session";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { AppLayout } from "@/layout/AppLayout";
 import { PublicLayout } from "@/layout/PublicLayout";
+import { UnlockEditing } from "@/login/UnlockEditing";
 import { loginSearch } from "@/login/returnTo";
 import { SignedOutPage } from "@/pages/SignedOutPage";
 import { SessionCheck } from "./SessionCheck";
@@ -75,16 +76,18 @@ function SessionPages({ session, children }: { session: Session; children: React
   return (
     // The key discards everything that components hold for the previous account.
     <SessionContext key={session.uuid} value={session}>
-      <AppLayout
-        session={session}
-        checkedAt={dataUpdatedAt}
-        isSigningOut={signOut.isPending}
-        onSignOut={() => signOut.mutate()}
-      >
-        {error && <CheckError error={error} />}
-        {signOut.error && <SignOutError error={signOut.error} />}
-        {children}
-      </AppLayout>
+      <UnlockEditing session={session}>
+        <AppLayout
+          session={session}
+          checkedAt={dataUpdatedAt}
+          isSigningOut={signOut.isPending}
+          onSignOut={() => signOut.mutate()}
+        >
+          {error && <CheckError error={error} />}
+          {signOut.error && <SignOutError error={signOut.error} />}
+          {children}
+        </AppLayout>
+      </UnlockEditing>
     </SessionContext>
   );
 }

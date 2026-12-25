@@ -19,6 +19,7 @@
     "title": "Credentials"
   },
   "editing": {
+    "locked": "Editing has locked again",
     "readOnly": "Read-only session",
     "timeLeft": "Time left",
     "unlocked": "Editing unlocked"
@@ -118,9 +119,17 @@
     "system": "System"
   },
   "unlock": {
+    "cancel": "Not now",
+    "code": "Confirm it's you with your code and password. Editing stays unlocked for 10 minutes.",
     "credential": "What you signed in with can't be used to unlock editing. Sign out, then sign in again.",
     "failedTitle": "Editing is still locked",
-    "noEffect": "The server accepted your details, but didn't unlock editing. Try again."
+    "noEffect": "The server accepted your details, but didn't unlock editing. Try again.",
+    "passkey": "Confirm it's you with your passkey. Editing stays unlocked for 10 minutes.",
+    "password": "Confirm it's you with your password. Editing stays unlocked for 10 minutes.",
+    "securityKey": "Confirm it's you with your security key and password. Editing stays unlocked for 10 minutes.",
+    "submit": "Unlock",
+    "title": "Unlock editing",
+    "usePasskey": "Use passkey"
   },
   "unreachable": {
     "description": "Check your connection, then try again.",

@@ -34,7 +34,7 @@ test("privileges and expiry", async ({ page, api }) => {
   api.session = json(ALICE);
   await page.reload();
   await expect(page.getByText("You must confirm your identity first")).toBeVisible();
-  await expect(page.getByRole("banner")).toHaveText("Home");
+  await expect(page.getByRole("banner")).toHaveText("HomeUnlock editing");
 });
 
 test("editing is unlocked for a time", async ({ page, api }) => {
@@ -51,8 +51,9 @@ test("editing is unlocked for a time", async ({ page, api }) => {
   await expect(timer).toHaveText(/^(10:00|9:5\d)$/);
   await page.clock.runFor("01:00");
   await expect(timer).toHaveText(/^(9:00|8:5\d)$/);
-  // Changes of the time are not announced.
-  await expect(page.locator("[aria-live], [role=status], [role=alert], output")).toHaveCount(0);
+  // The state at first and changes of the time are not announced.
+  const announced = page.locator("[aria-live], [role=status], [role=alert], output");
+  await expect(announced).toHaveText([""]);
 
   // The server decides when it ends, even if the clock here is ahead.
   await page.clock.runFor("10:00");
@@ -61,7 +62,9 @@ test("editing is unlocked for a time", async ({ page, api }) => {
   await expect(timer).toHaveCount(0);
   api.session = json(ALICE);
   await page.evaluate(returnToPage);
-  await expect(status).toHaveText("Home");
+  await expect(status.getByRole("button", { name: "Unlock editing" })).toBeVisible();
+  await expect(timer).toHaveCount(0);
+  await expect(announced).toHaveText(["Editing has locked again"]);
 });
 
 test("editing is not shown as unlocked if the server cannot confirm it", async ({ page, api }) => {
@@ -75,7 +78,7 @@ test("editing is not shown as unlocked if the server cannot confirm it", async (
   await expect(status).toContainText("Editing unlocked");
   api.session = unreachable;
   await page.clock.runFor("00:40");
-  await expect(status).toHaveText("Home");
+  await expect(status).toHaveText("HomeEditing has locked again");
   await expect(page.getByRole("alert")).toContainText("Can't reach the server");
 });
 
