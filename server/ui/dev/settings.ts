@@ -19,12 +19,19 @@ export const STATE_DIR = join(import.meta.dirname, "..", ".kanidmd");
 export const CA_FILE = join(STATE_DIR, "ca.pem");
 export const CERT_FILE = join(STATE_DIR, "chain.pem");
 export const KEY_FILE = join(STATE_DIR, "key.pem");
-/** The name and password of a synthetic administrator. */
-export const LOGIN_FILE = join(STATE_DIR, "login.json");
+/** The names and passwords of the synthetic accounts. */
+export const LOGINS_FILE = join(STATE_DIR, "logins.json");
 
 export interface Login {
   username: string;
   password: string;
+}
+
+export interface Logins {
+  /** The built-in administrator of people and groups, whose sessions can always make changes. */
+  administrator: Login;
+  /** Someone who has to unlock editing to make changes. */
+  person: Login;
 }
 
 /**

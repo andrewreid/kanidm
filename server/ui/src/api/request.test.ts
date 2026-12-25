@@ -37,6 +37,30 @@ describe("request", () => {
     },
   );
 
+  it("sends a body as JSON", async () => {
+    const fetch = respond("null");
+    await request("POST", "/v1/test", v.null(), { body: { password: "secret" } });
+    expect(fetch).toHaveBeenCalledWith(
+      "/v1/test",
+      expect.objectContaining({
+        method: "POST",
+        headers: { Accept: "application/json", "Content-Type": "application/json" },
+        body: '{"password":"secret"}',
+      }),
+    );
+  });
+
+  it.each([
+    ['"invalidsessionstate"', "invalidsessionstate"],
+    ['{"invalidauthstate":"session already finalised!"}', "invalidauthstate"],
+    ['{"error":"a","conflicting_attributes":[]}', null],
+    ["null", null],
+    ["Internal error", null],
+  ])("reads the name of the error %s", async (body, code) => {
+    respond(body, 500);
+    await expect(get()).rejects.toMatchObject({ status: 500, code });
+  });
+
   it.each([401, 403, 500, 503])("reports status %i from Kanidm", async (status) => {
     respond('"accessdenied"', status);
     const error = await get().catch((e: unknown) => e);
@@ -76,9 +100,8 @@ describe("request", () => {
       expect(init.signal?.aborted).toBe(true);
       init.signal?.throwIfAborted();
     });
-    await expect(request("GET", "/v1/test", v.null(), controller.signal)).rejects.toHaveProperty(
-      "name",
-      "AbortError",
-    );
+    await expect(
+      request("GET", "/v1/test", v.null(), { signal: controller.signal }),
+    ).rejects.toHaveProperty("name", "AbortError");
   });
 });
