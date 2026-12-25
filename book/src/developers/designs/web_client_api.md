@@ -320,7 +320,9 @@ The request and response types of `/v1/auth` and `/v1/reauth` do not change, apa
 Starts reauthentication using `ReauthRequest::VerifyCredentials`. It confirms the user's credentials without granting
 elevation. The request and response otherwise match `/v1/reauth`, and `/v1/auth` continues it in the same way.
 
-Success replaces the session token with one that is not elevated. If the session was elevated, that elevation ends.
+Success issues a session token that is not elevated. In cookie mode it replaces the token of the browser, so an elevated
+browser has to elevate again. As with every replaced token, the server still accepts an earlier token. An elevated one
+keeps its elevation until that expires, or the session ends.
 
 ### In-progress login cookie
 
@@ -363,7 +365,8 @@ containing only the provider URL. A reauthentication never returns this state.
 { "sessionid": "...", "state": { "external": { "location": "https://provider.example/authorise?..." } } }
 ```
 
-The client navigates to it. The server refuses a location that is not `http` or `https`. Token mode continues to return
+The client navigates to it. The server refuses a location that is not `http` or `https`. The client accepts only
+`https`, so the authorisation endpoint of a provider must use it. Token mode continues to return
 `denied`, so the CLI and API clients never receive an unknown state.
 
 The provider returns the browser to `/oauth2/callback`. The server validates the response and exchanges the code and any
@@ -384,7 +387,9 @@ effect only when both of these are true:
 - The `state` value matches the one that the server created for that login. Another site can then not add a code of its
   own to a login that the browser began.
 
-The `state` is checked before the code is used. A login accepts one code, so a repeated callback fails. A callback that
+The `state` is checked before the code is used. A login accepts one code, so a repeated callback fails, without ending
+an exchange that is in progress. Requests to the provider do not follow redirects, because they contain the code and
+tokens. A callback that
 arrives during a login of another type does not count as a failed credential of that login, because any site can cause
 it. It only clears the cookie, after which the user has to begin again.
 
@@ -412,7 +417,7 @@ The server stores the destination in the in-progress cookie, and validates it bo
 value is refused with `400` and starts nothing. The value must:
 
 - be `/ui`, or begin with `/ui/` or `/ui?`
-- have at most 2048 bytes, all of them printable ASCII without spaces, backslashes or `#`
+- have at most 2048 bytes, all of them printable ASCII without spaces, backslashes, double quotes or `#`
 - contain no encoded control character or backslash
 - have no `.` or `..` segment and no encoded `.`, `/` or `%` in its path
 

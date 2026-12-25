@@ -1539,9 +1539,10 @@ impl AuthSession {
             }
             AuthSessionState::InProgress(ref mut handler) => {
                 // The answer of an external provider arrives by a navigation, which any site can
-                // cause. It must not count as a failed credential of some other type of login.
+                // cause. It must not count as a failed credential of some other type of login, and
+                // repeating it must not end a login while its first code is being exchanged.
                 if matches!(cred, AuthCredential::OAuth2AuthorisationResponse { .. })
-                    && !matches!(handler, CredHandler::OAuth2Trust { .. })
+                    && !matches!(handler, CredHandler::OAuth2Trust { handler } if handler.is_waiting_for_user())
                 {
                     return Err(OperationError::InvalidAuthState(
                         "session is not waiting for an external provider".to_string(),
@@ -3598,6 +3599,22 @@ mod tests {
             token_request.grant_type,
             GrantTypeReq::AuthorizationCode { redirect_uri, .. }
                 if redirect_uri == auth_req.redirect_uri
+        ));
+
+        // Repeating the response during the exchange has no effect on the login.
+        assert!(matches!(
+            session.validate_creds(
+                &AuthCredential::OAuth2AuthorisationResponse {
+                    code: "abcdefg1234".into(),
+                    state: auth_req.state.clone(),
+                },
+                current_time,
+                &async_tx,
+                &audit_tx,
+                &webauthn,
+                &pw_badlist_cache,
+            ),
+            Err(OperationError::InvalidAuthState(_))
         ));
 
         // Here we assume we submitted the token request to the token url, and

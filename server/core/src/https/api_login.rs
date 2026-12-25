@@ -68,8 +68,9 @@ impl TryFrom<String> for ReturnTo {
 
         let is_valid = value.len() <= RETURN_TO_MAX_LENGTH
             && (path == "/ui" || path.starts_with("/ui/"))
-            // No spaces or control characters.
-            && value.bytes().all(|b| b.is_ascii_graphic() && b != b'\\' && b != b'#')
+            // No spaces or control characters. Quotes would need escaping in the cookie, which
+            // could then be too large.
+            && value.bytes().all(|b| b.is_ascii_graphic() && !matches!(b, b'\\' | b'#' | b'"'))
             && !["%0", "%1", "%7f", "%5c"]
                 .iter()
                 .any(|encoded| lowercase.contains(encoded))
@@ -286,6 +287,8 @@ async fn submit_provider_request<Request: Serialize, Response: DeserializeOwned>
     // if anything.
     let client = reqwest::ClientBuilder::new()
         .timeout(PROVIDER_TIMEOUT)
+        // These requests contain codes and tokens, which are only for the configured address.
+        .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|err| {
             error!(?err, "Invalid oauth2 http client builder parameters");
@@ -313,8 +316,20 @@ async fn submit_provider_request<Request: Serialize, Response: DeserializeOwned>
         return Err(OperationError::InvalidState);
     }
 
-    response.json().await.map_err(|err| {
-        error!(?err, %url, "Response of external provider was not valid");
+    let body = response.bytes().await.map_err(|err| {
+        error!(?err, %url, "Unable to read response of external provider");
+        OperationError::InvalidState
+    })?;
+
+    serde_json::from_slice(&body).map_err(|err| {
+        // The error itself can contain values of the response, such as a token.
+        error!(
+            category = ?err.classify(),
+            line = err.line(),
+            column = err.column(),
+            %url,
+            "Response of external provider was not valid"
+        );
         OperationError::InvalidState
     })
 }
@@ -475,6 +490,7 @@ mod tests {
             "/ui/a\u{7f}",
             "/ui/\u{e9}",
             "/ui/#a",
+            "/ui/?a=\"b\"",
             "/ui/..",
             "/ui/../v1/logout",
             "/ui/a/../../v1/logout",

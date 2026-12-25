@@ -124,6 +124,12 @@ impl CredHandlerOAuth2Client {
         )
     }
 
+    /// Whether the user has yet to return from the provider. This is false once they have, even
+    /// while this server is still exchanging the code.
+    pub fn is_waiting_for_user(&self) -> bool {
+        matches!(self.session_state, SessionState::Init)
+    }
+
     pub fn validate(&mut self, cred: &AuthCredential, current_time: Duration) -> CredState {
         let (next_state, response) = match (self.session_state.clone(), cred) {
             (SessionState::Init, AuthCredential::OAuth2AuthorisationResponse { code, state }) => {

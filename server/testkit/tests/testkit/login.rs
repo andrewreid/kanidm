@@ -751,6 +751,8 @@ impl Provider {
         Ok(hyper::Response::builder()
             .status(status)
             .header(header::CONTENT_TYPE, "application/json")
+            // Only used with the status of a redirect.
+            .header(header::LOCATION, "/moved")
             .body(Full::from(body.to_string()))
             .expect("Invalid response"))
     }
@@ -990,6 +992,14 @@ async fn test_external_login_failures(rsclient: &KanidmClient) {
         (
             ProviderAnswers {
                 token_status: StatusCode::BAD_REQUEST,
+                ..Default::default()
+            },
+            1,
+        ),
+        // This server does not send the code to another address.
+        (
+            ProviderAnswers {
+                token_status: StatusCode::TEMPORARY_REDIRECT,
                 ..Default::default()
             },
             1,
