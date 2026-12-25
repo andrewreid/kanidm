@@ -30,6 +30,9 @@ async function submitCode(page: Page, code: string, password: string, submit: st
   await button(page, submit).click();
 }
 
+/** kanidmd refuses every attempt for 1 second after the first that failed. */
+const waitForLockout = (page: Page) => page.waitForTimeout(1_100);
+
 /** A code that is wrong now, and in the steps before and after. */
 function wrongCode(code: string): string {
   return code.replace(/^./, (digit) => String((Number(digit) + 5) % 10));
@@ -44,12 +47,10 @@ test("password, and unlocking editing", async ({ page }) => {
   await expect(page.getByRole("alert")).toHaveText("The password is wrong. Try again.");
   await expect(field(page, "Password")).toHaveValue("");
 
-  // kanidmd refuses every attempt for a moment.
-  await expect(async () => {
-    await field(page, "Password").fill(person.password);
-    await button(page, "Sign in").click();
-    await expect(heading(page)).toHaveText("Credentials", { timeout: 1_000 });
-  }).toPass();
+  await waitForLockout(page);
+  await field(page, "Password").fill(person.password);
+  await button(page, "Sign in").click();
+  await expect(heading(page)).toHaveText("Credentials");
   await expect(page).toHaveURL("/ui/credentials");
 
   await openUnlock(page);
@@ -83,10 +84,9 @@ test("password and code, and editing that locks again", async ({ page, accounts 
   await button(page, "Use password and code").click();
   await submitCode(page, wrongCode(totpCode(person.totp)), person.password, "Sign in");
   await expect(page.getByRole("alert")).toContainText("The code or password is wrong.");
-  await expect(async () => {
-    await submitCode(page, totpCode(person.totp), person.password, "Sign in");
-    await expect(heading(page)).toHaveText("Welcome, Synthetic Person", { timeout: 1_000 });
-  }).toPass();
+  await waitForLockout(page);
+  await submitCode(page, totpCode(person.totp), person.password, "Sign in");
+  await expect(heading(page)).toHaveText("Welcome, Synthetic Person");
 
   await openUnlock(page);
   await submitCode(page, totpCode(person.totp), person.password, "Unlock");
