@@ -66,7 +66,7 @@ test("code and password, with the keyboard only", async ({ page, api }) => {
     { step: { cred: { password: PASSWORD } } },
   ]);
   // Only signing in can go to another page.
-  expect(api.login.queries).toEqual(["", "", ""]);
+  expect(api.login.queries.join()).not.toContain("return_to");
 });
 
 test("password only", async ({ page, api }) => {
@@ -195,7 +195,7 @@ test("cancelled while waiting for a passkey", async ({ page, api }) => {
   ]);
 });
 
-test("cancelled after the password was sent", async ({ page, api }) => {
+test("too late to cancel after the password was sent", async ({ page, api }) => {
   api.login.unlockMethod = "password";
   await markPage(page);
   await unlock(page).click();
@@ -209,10 +209,11 @@ test("cancelled after the password was sent", async ({ page, api }) => {
   await password(page).fill(PASSWORD);
   await page.keyboard.press("Enter");
   await expect(submit(page)).toBeDisabled();
+  await expect(dialog(page).getByRole("button", { name: "Not now" })).toBeDisabled();
   await page.keyboard.press("Escape");
-  await expect(dialog(page)).toHaveCount(0);
+  await expect(dialog(page)).toBeVisible();
   resolve();
-  // This shows what the server did.
+  await expect(dialog(page)).toHaveCount(0);
   await expect(page.getByRole("timer")).toBeVisible();
   await expect(announcement(page)).toHaveText("Editing unlocked");
   await expectPageUnchanged(page);
@@ -302,6 +303,20 @@ test("another account that signs in while the dialog is open", async ({ page, ap
   await page.evaluate(returnToPage);
   await expect(heading(page)).toHaveText("Welcome, Bob");
   await expect(dialog(page)).toHaveCount(0);
+});
+
+test("another account that signed in before the dialog opened", async ({ page, api }) => {
+  await page.goto("/ui/");
+  await expect(unlock(page)).toBeVisible();
+  api.session = json({
+    ...ALICE,
+    uuid: "11111111-2222-4333-8444-666666666666",
+    display_name: "Bob",
+  });
+  await unlock(page).click();
+  await expect(heading(page)).toHaveText("Welcome, Bob");
+  await expect(dialog(page)).toHaveCount(0);
+  expect(api.login.requests).toEqual([]);
 });
 
 test("unlocked in another tab while the dialog is open", async ({ page, api }) => {

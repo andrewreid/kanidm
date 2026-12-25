@@ -42,6 +42,11 @@ it.each([
   "/ui/login",
   "/ui/login/external-failed",
   "/ui/x/../login?return_to=/ui",
+  // The router reads these as pages of the login too.
+  "/ui/LOGIN/external-failed",
+  "/ui//login/external-failed",
+  "/ui/%6Cogin/external-failed",
+  "/ui/%zz",
   // The server refuses these.
   "/ui/%2F%2Fevil.example",
   "/ui/a%252eb",

@@ -22,7 +22,7 @@ import {
 import { refreshSession } from "@/session/queries";
 import { CredentialForm } from "./CredentialForm";
 import { FailureNote } from "./FailureNote";
-import { LoginFlow } from "./LoginFlow";
+import { LoginFlow, type LoginState } from "./LoginFlow";
 import { useInitialFocus, useLoginState, usePageRestore } from "./useLogin";
 
 const UnlockContext = createContext<(() => void) | null>(null);
@@ -70,6 +70,10 @@ export function UnlockEditing({
     }
     const flow = new LoginFlow({
       purpose: "unlock",
+      isSameAccount: async () => {
+        const current = await refreshSession(client);
+        return current.state === "authenticated" && current.uuid === uuid;
+      },
       confirm: async () => {
         const current = await refreshSession(client);
         return (
@@ -85,10 +89,11 @@ export function UnlockEditing({
   }, [canUnlock, isOpen, client, uuid]);
 
   const changeOpen = (shouldOpen: boolean) => {
-    if (!shouldOpen && attempt?.flow.getState().waitingFor === "key") {
+    const state = attempt?.flow.getState();
+    if (!shouldOpen && state?.waitingFor === "key") {
       // Go back to the step before this one.
-      attempt.flow.cancelKey();
-    } else {
+      attempt?.flow.cancelKey();
+    } else if (shouldOpen || !state || !isSending(state)) {
       setIsOpen(shouldOpen);
     }
   };
@@ -107,6 +112,10 @@ export function UnlockEditing({
     </UnlockContext>
   );
 }
+
+/** Whether the server may already be unlocking editing, so that it is too late to cancel. */
+const isSending = ({ step, waitingFor }: LoginState) =>
+  waitingFor === "server" && step.name !== "opening";
 
 interface DialogProps {
   flow: LoginFlow;
@@ -142,7 +151,7 @@ function UnlockStep({ flow, username }: Omit<DialogProps, "opener">) {
   const isWaiting = waitingFor !== null;
   const note = <FailureNote state={state} purpose="unlock" />;
   const cancel = (
-    <DialogClose className={buttonVariants({ variant: "outline" })}>
+    <DialogClose disabled={isSending(state)} className={buttonVariants({ variant: "outline" })}>
       {t("unlock.cancel")}
     </DialogClose>
   );
@@ -198,7 +207,10 @@ function UnlockStep({ flow, username }: Omit<DialogProps, "opener">) {
               {isPasskey ? t("unlock.waitForPasskey") : t("unlock.waitForSecurityKey")}
             </WaitForKey>
             <Actions>
-              <DialogClose className={buttonVariants({ variant: "outline" })}>
+              <DialogClose
+                disabled={isSending(state)}
+                className={buttonVariants({ variant: "outline" })}
+              >
                 {t("actions.cancel")}
               </DialogClose>
             </Actions>

@@ -114,7 +114,10 @@ class MockLogin {
     if (answer) {
       return answer(route);
     }
-    return (url.pathname === "/v1/reauth" ? this.#reauth() : this.#auth(body))(route);
+    if (url.pathname === "/v1/reauth") {
+      return this.#reauth()(route);
+    }
+    return this.#auth(body, url.searchParams.get("sessionid"))(route);
   };
 
   #reauth(): Handler {
@@ -123,8 +126,11 @@ class MockLogin {
     return this.#next();
   }
 
-  #auth(body: unknown): Handler {
+  #auth(body: unknown, id: string | null): Handler {
     const { step } = v.parse(STEP, body);
+    if (id !== ("init2" in step ? null : LOGIN_ID)) {
+      return json("invalidsessionstate", 500);
+    }
     if ("init2" in step) {
       this.#isUnlock = false;
       return step.init2.username === "alice"

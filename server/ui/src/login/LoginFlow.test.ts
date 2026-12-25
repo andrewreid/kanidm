@@ -16,6 +16,7 @@ const CHALLENGE = {
     timeout: 60_000,
     allowCredentials: [{ type: "public-key", id: "_-7dzA" }],
     userVerification: "required",
+    hints: ["security-key", "future"],
     extensions: { uvm: true },
   },
 };
@@ -31,6 +32,7 @@ type Answer = () => Response | Promise<Response>;
 let answers: Answer[];
 let requests: { path: string; body: { step?: unknown } | string }[];
 let confirm: ReturnType<typeof vi.fn<LoginOptions["confirm"]>>;
+let isSameAccount: ReturnType<typeof vi.fn<() => Promise<boolean>>>;
 
 const respond = (body: unknown, status = 200): Answer =>
   function answer() {
@@ -54,7 +56,9 @@ const password = { cred: { password: PASSWORD } };
 
 function create(purpose: LoginOptions["purpose"]) {
   return new LoginFlow(
-    purpose === "signIn" ? { purpose, returnTo: "/ui/credentials", confirm } : { purpose, confirm },
+    purpose === "signIn"
+      ? { purpose, returnTo: "/ui/credentials", confirm }
+      : { purpose, isSameAccount, confirm },
   );
 }
 
@@ -71,6 +75,7 @@ beforeEach(() => {
   answers = [];
   requests = [];
   confirm = vi.fn<LoginOptions["confirm"]>(async () => true);
+  isSameAccount = vi.fn<() => Promise<boolean>>(async () => true);
   vi.stubGlobal("fetch", async (path: string, options: { body: string; signal: AbortSignal }) => {
     requests.push({ path, body: JSON.parse(options.body) });
     const answer = answers.shift();
@@ -132,6 +137,7 @@ describe("signing in", () => {
       timeout: 60_000,
       allowCredentials: [{ type: "public-key", id: Uint8Array.of(0xff, 0xee, 0xdd, 0xcc) }],
       userVerification: "required",
+      hints: ["security-key"],
     });
     expect(sent()).toEqual([init, { begin: "passkey" }, { cred: { passkey: ASSERTION } }]);
     expect(flow.getState().step).toEqual({ name: "done" });
@@ -370,6 +376,16 @@ describe("an unexpected answer", () => {
 });
 
 describe("an interrupted login", () => {
+  it("is recognised by the server, because every later step names its login", async () => {
+    answers = [choose("passwordmfa"), next("totp"), next("password"), success];
+    const flow = create("signIn");
+    await flow.submitUsername("alice");
+    await flow.submitForm(FORM);
+    expect(requests.slice(1).map(({ path }) => path)).toEqual(
+      Array.from({ length: 3 }, () => `/v1/auth?sessionid=${LOGIN_ID}`),
+    );
+  });
+
   it.each([
     ["is unknown to the server", respond("invalidsessionstate", 500)],
     ["has ended", respond({ invalidauthstate: "session already finalised!" }, 500)],
@@ -410,6 +426,7 @@ describe("the outcome", () => {
       step: { name: "form" },
       failure: { kind: "noEffect" },
     });
+    expect(confirm).toHaveBeenCalledOnce();
   });
 
   it("is not a success if the session can't be checked", async () => {
@@ -603,6 +620,28 @@ describe("a passkey that is not used", () => {
 });
 
 describe("unlocking", () => {
+  it("does not begin for another account", async () => {
+    isSameAccount.mockResolvedValue(false);
+    const flow = create("unlock");
+    await flow.open();
+    expect(requests).toEqual([]);
+    expect(flow.getState()).toMatchObject({
+      step: { name: "opening" },
+      failure: { kind: "interrupted" },
+    });
+  });
+
+  it("checks the account again for every attempt", async () => {
+    answers = [next("password"), denied("incorrect password")];
+    const flow = create("unlock");
+    await flow.open();
+    await flow.submitForm(FORM);
+    expect(sent()).toEqual(["reauth", password]);
+    isSameAccount.mockResolvedValue(false);
+    await flow.submitForm(FORM);
+    expect(sent()).toEqual([]);
+  });
+
   it("asks for the kind of credential that the server chose", async () => {
     answers = [next("totp")];
     const flow = create("unlock");

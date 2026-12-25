@@ -3,6 +3,11 @@ const LOGIN = "/ui/login";
 
 const isWithin = (path: string, parent: string) => path === parent || path.startsWith(`${parent}/`);
 
+/** The router ignores case, encoding and repeated slashes. */
+function isLoginPage(path: string): boolean {
+  return isWithin(decodeURIComponent(path).replaceAll(/\/+/g, "/").toLowerCase(), LOGIN);
+}
+
 /**
  * Where to go after signing in: a page of this client, and otherwise the home page. The value comes
  * from the address, so another site can choose it.
@@ -16,8 +21,10 @@ export function safeReturnTo(value: unknown): string {
   if (
     url?.origin !== window.location.origin ||
     !isWithin(url.pathname, HOME) ||
+    // A percent sign that encodes nothing.
+    /%(?![0-9a-f]{2})/i.test(url.pathname) ||
     // This would return here for ever.
-    isWithin(url.pathname, LOGIN)
+    isLoginPage(url.pathname)
   ) {
     return HOME;
   }

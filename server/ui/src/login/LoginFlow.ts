@@ -88,7 +88,11 @@ export type LoginOptions = (
       /** The page to show after an external provider returns the browser. */
       returnTo: string;
     }
-  | { purpose: "unlock" }
+  | {
+      purpose: "unlock";
+      /** Get the session from the server again, and return whether it is still the same account's. */
+      isSameAccount: () => Promise<boolean>;
+    }
 ) & {
   /** Get the session from the server again, and return whether the login had its effect. */
   confirm: () => Promise<boolean>;
@@ -224,6 +228,7 @@ export class LoginFlow {
           await this.#answerBeforePassword(credential, signal);
         }
         await this.#answerLast({ password }, signal);
+        return true;
       });
     });
   }
@@ -379,6 +384,12 @@ export class LoginFlow {
     const method = this.#method;
     let response: AuthResponse;
     if (this.#options.purpose === "unlock") {
+      // Another account can have signed in since, in another tab.
+      const isSameAccount = await this.#options.isSameAccount();
+      signal.throwIfAborted();
+      if (!isSameAccount) {
+        throw new FlowError({ kind: "interrupted" });
+      }
       response = await startUnlock(signal);
       signal.throwIfAborted();
     } else {
@@ -392,7 +403,7 @@ export class LoginFlow {
           return;
         }
       }
-      response = await this.#continue(chooseMethod(method, signal), signal);
+      response = await this.#continue((id) => chooseMethod(id, method, signal), signal);
     }
 
     const { sessionid, state } = response;
@@ -423,17 +434,22 @@ export class LoginFlow {
     await this.#authenticate(signal, async () => {
       if (challenge.kind === "passkey") {
         await this.#answerLast({ passkey: assertion }, signal);
-      } else {
-        await this.#answerBeforePassword({ securitykey: assertion }, signal);
-        this.#set({ step: { name: "form", code: null, isAfterKey: true } });
+        return true;
       }
+      await this.#answerBeforePassword({ securitykey: assertion }, signal);
+      this.#set({ step: { name: "form", code: null, isAfterKey: true } });
+      return false;
     });
   }
 
-  /** Send credentials. After an error other than a denial, only the session shows the outcome. */
-  async #authenticate(signal: AbortSignal, send: () => Promise<void>): Promise<void> {
+  /**
+   * Send credentials, and check the session if `send` returns that they were the last ones. After an
+   * error other than a denial, only the session shows the outcome.
+   */
+  async #authenticate(signal: AbortSignal, send: () => Promise<boolean>): Promise<void> {
+    let isLast: boolean;
     try {
-      await send();
+      isLast = await send();
     } catch (error) {
       if (error instanceof DeniedError) {
         throw error;
@@ -444,11 +460,23 @@ export class LoginFlow {
         throw error;
       }
       this.#set({ step: { name: "done" } });
+      return;
+    }
+    if (isLast) {
+      const hasEffect = await this.#options.confirm();
+      signal.throwIfAborted();
+      if (!hasEffect) {
+        throw new FlowError({ kind: "noEffect" });
+      }
+      this.#set({ step: { name: "done" } });
     }
   }
 
   async #answerBeforePassword(credential: Credential, signal: AbortSignal): Promise<void> {
-    const { sessionid, state } = await this.#continue(sendCredential(credential), signal);
+    const { sessionid, state } = await this.#continue(
+      (id) => sendCredential(id, credential),
+      signal,
+    );
     const challenge = expectChallenge(state);
     if (challenge.kind !== "password") {
       throw unexpected();
@@ -457,28 +485,27 @@ export class LoginFlow {
   }
 
   async #answerLast(credential: Credential, signal: AbortSignal): Promise<void> {
-    const { state } = await this.#continue(sendCredential(credential), signal);
+    const { state } = await this.#continue((id) => sendCredential(id, credential), signal);
     if (state.kind === "denied") {
       throw new DeniedError(state.reason);
     }
     if (state.kind !== "success") {
       throw unexpected();
     }
-    const hasEffect = await this.#options.confirm();
-    signal.throwIfAborted();
-    if (!hasEffect) {
-      throw new FlowError({ kind: "noEffect" });
-    }
-    this.#set({ step: { name: "done" } });
   }
 
-  /** Wait for the answer to a later step, which must be from the same login. */
-  async #continue(answer: Promise<AuthResponse>, signal: AbortSignal): Promise<AuthResponse> {
-    const id = this.#position?.id;
+  /** Take a later step of the current login. The server refuses it if another tab has begun one. */
+  async #continue(
+    step: (id: string) => Promise<AuthResponse>,
+    signal: AbortSignal,
+  ): Promise<AuthResponse> {
+    if (!this.#position) {
+      throw unexpected();
+    }
+    const { id } = this.#position;
     try {
-      const response = await answer;
+      const response = await step(id);
       signal.throwIfAborted();
-      // Tabs share the cookie, so a login that began in another one replaces this one.
       if (response.sessionid !== id) {
         throw new FlowError({ kind: "interrupted" });
       }

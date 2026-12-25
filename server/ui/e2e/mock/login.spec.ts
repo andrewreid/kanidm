@@ -384,7 +384,7 @@ for (const reason of ["Account is temporarily locked", "Credential is temporaril
     await password(page).fill(PASSWORD);
     await page.keyboard.press("Enter");
     await expect(alert(page)).toHaveText(
-      "Too many failed attempts. Wait a few minutes, then try again.",
+      "Too many failed attempts. Wait a moment, then try again.",
     );
     await expect(password(page)).toBeFocused();
     await expect(password(page)).toHaveValue("");

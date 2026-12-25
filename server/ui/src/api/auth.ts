@@ -17,6 +17,7 @@ export type Method = (typeof METHODS)[number];
 const Binary = v.pipe(v.string(), v.transform(decodeBase64Url));
 
 const TRANSPORTS = ["ble", "hybrid", "internal", "nfc", "usb"] as const;
+const HINTS = ["security-key", "client-device", "hybrid"] as const;
 
 /** What to ask of a passkey or security key. Options that browsers do not support are left out. */
 const KeyRequest = v.pipe(
@@ -38,6 +39,13 @@ const KeyRequest = v.pipe(
         }),
       ),
       userVerification: v.picklist(["required", "preferred", "discouraged"]),
+      /** Which prompt the browser should prefer. */
+      hints: v.exactOptional(
+        v.pipe(
+          v.array(v.string()),
+          v.transform((names) => HINTS.filter((name) => names.includes(name))),
+        ),
+      ),
     }),
   }),
   v.transform(({ publicKey }) => publicKey),
@@ -97,7 +105,10 @@ const AuthState = v.union([
 export type AuthState = v.InferOutput<typeof AuthState>;
 
 const AuthResponse = v.object({
-  /** Identifies this login. The server finds it by its cookie, so this is only for comparison. */
+  /**
+   * Identifies this login. The server finds it by its cookie, which all tabs share. Every later step
+   * has this too, so that the server refuses it if another tab has begun a login since.
+   */
   sessionid: v.string(),
   state: AuthState,
 });
@@ -123,8 +134,12 @@ export type Credential =
   | { passkey: KeyAssertion }
   | { securitykey: KeyAssertion };
 
-function step(body: unknown, signal?: AbortSignal, query = ""): Promise<AuthResponse> {
-  return request("POST", `/v1/auth${query}`, AuthResponse, {
+function step(
+  body: unknown,
+  query: Record<string, string>,
+  signal?: AbortSignal,
+): Promise<AuthResponse> {
+  return request("POST", `/v1/auth?${new URLSearchParams(query)}`, AuthResponse, {
     body: { step: body },
     ...(signal && { signal }),
   });
@@ -133,18 +148,18 @@ function step(body: unknown, signal?: AbortSignal, query = ""): Promise<AuthResp
 /** `returnTo` is only used if an external provider returns the browser to the server. */
 export function startLogin(username: string, returnTo: string, signal: AbortSignal) {
   const init2 = { username, issue: "cookie", privileged: false };
-  return step({ init2 }, signal, `?${new URLSearchParams({ return_to: returnTo })}`);
+  return step({ init2 }, { return_to: returnTo }, signal);
 }
 
 export function startUnlock(signal: AbortSignal): Promise<AuthResponse> {
   return request("POST", "/v1/reauth", AuthResponse, { body: "cookie", signal });
 }
 
-export function chooseMethod(method: Method, signal: AbortSignal) {
-  return step({ begin: method }, signal);
+export function chooseMethod(sessionid: string, method: Method, signal: AbortSignal) {
+  return step({ begin: method }, { sessionid }, signal);
 }
 
 /** This can't be aborted, because the server may already have acted on it. */
-export function sendCredential(credential: Credential) {
-  return step({ cred: credential });
+export function sendCredential(sessionid: string, credential: Credential) {
+  return step({ cred: credential }, { sessionid });
 }
