@@ -482,7 +482,9 @@ impl QueryServerWriteTransaction<'_> {
                     error!(?err, "Failed to reload schema");
                 })?;
             }
-        } else {
+        } else if ctx_domain_version != self.get_domain_version() {
+            // Same-level batches already have the compiled schema. Reloading it here
+            // sets the schema-change flag and rebuilds all indexes at commit.
             self.reload_schema().inspect_err(|err| {
                 error!(?err, "Failed to reload schema");
             })?;
