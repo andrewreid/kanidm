@@ -47,6 +47,7 @@ it.each([
   "/ui//login/external-failed",
   "/ui/%6Cogin/external-failed",
   "/ui/%zz",
+  "/ui/%FF",
   // The server refuses these.
   "/ui/%2F%2Fevil.example",
   "/ui/a%252eb",

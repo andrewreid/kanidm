@@ -219,6 +219,32 @@ test("too late to cancel after the password was sent", async ({ page, api }) => 
   await expectPageUnchanged(page);
 });
 
+test("cancelled while trying again, before the password was sent", async ({ page, api }) => {
+  api.login.unlockMethod = "password";
+  await markPage(page);
+  await unlock(page).click();
+  await expect(password(page)).toBeFocused();
+  await password(page).fill("wrong");
+  await page.keyboard.press("Enter");
+  await expect(alert(page)).toBeVisible();
+  expect(api.login.requests).toHaveLength(2);
+
+  const { promise, resolve } = Promise.withResolvers<void>();
+  api.login.answers.push(async (route) => {
+    await promise;
+    await state({ continue: ["password"] })(route);
+  });
+  await password(page).fill(PASSWORD);
+  await page.keyboard.press("Enter");
+  await expect(submit(page)).toBeDisabled();
+  await page.keyboard.press("Escape");
+  await expect(dialog(page)).toHaveCount(0);
+  resolve();
+  await expectPageUnchanged(page);
+  // The password is never sent.
+  expect(api.login.requests).toHaveLength(3);
+});
+
 test("wrong password, then right", async ({ page, api }) => {
   await markPage(page);
   await unlock(page).click();
@@ -316,7 +342,8 @@ test("another account that signed in before the dialog opened", async ({ page, a
   await unlock(page).click();
   await expect(heading(page)).toHaveText("Welcome, Bob");
   await expect(dialog(page)).toHaveCount(0);
-  expect(api.login.requests).toEqual([]);
+  // No credentials.
+  expect(api.login.requests).toHaveLength(1);
 });
 
 test("unlocked in another tab while the dialog is open", async ({ page, api }) => {

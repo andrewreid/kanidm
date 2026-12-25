@@ -97,6 +97,7 @@ describe("signing in", () => {
     expect(flow.getState()).toEqual({
       step: { name: "method", methods: ["passkey", "passwordmfa", "oauth2trust", "password"] },
       waitingFor: null,
+      isSending: false,
       failure: null,
       hasOtherMethods: true,
     });
@@ -218,6 +219,7 @@ describe("a denied login", () => {
     expect(flow.getState()).toEqual({
       step: { name: "form", code: "totp", isAfterKey: false },
       waitingFor: null,
+      isSending: false,
       failure: { kind: "denied", reason },
       hasOtherMethods: false,
     });
@@ -369,6 +371,7 @@ describe("an unexpected answer", () => {
     expect(flow.getState()).toEqual({
       step: { name: "username" },
       waitingFor: null,
+      isSending: false,
       failure: { kind: "error", error: expect.any(InvalidResponseError) },
       hasOtherMethods: false,
     });
@@ -439,6 +442,26 @@ describe("the outcome", () => {
       step: { name: "form" },
       failure: { kind: "error", error },
     });
+
+    // Another attempt does not use up another code.
+    sent();
+    await flow.submitForm(FORM);
+    expect(flow.getState().failure).toEqual({ kind: "error", error });
+    confirm.mockResolvedValue(true);
+    await flow.submitForm(FORM);
+    expect(sent()).toEqual([]);
+    expect(flow.getState()).toMatchObject({ step: { name: "done" }, failure: null });
+  });
+
+  it("is forgotten if the user changes the username", async () => {
+    confirm.mockRejectedValue(new ServerUnreachableError(""));
+    const flow = await signInWith("password", "password");
+    answers = [success];
+    await flow.submitForm(FORM);
+    flow.changeUsername();
+    answers = [choose("password", "passkey")];
+    await flow.submitUsername("bob");
+    expect(flow.getState()).toMatchObject({ step: { name: "method" }, failure: null });
   });
 
   it.each([true, false])("comes from the session if the answer was lost: %s", async (isDone) => {
@@ -561,6 +584,7 @@ describe("a passkey that is not used", () => {
     expect(flow.getState()).toEqual({
       step: { name: "method", methods: ["passkey"] },
       waitingFor: null,
+      isSending: false,
       failure: unused,
       hasOtherMethods: false,
     });
@@ -620,11 +644,16 @@ describe("a passkey that is not used", () => {
 });
 
 describe("unlocking", () => {
-  it("does not begin for another account", async () => {
-    isSameAccount.mockResolvedValue(false);
+  it("does not ask for the credentials of another account", async () => {
+    // It signed in just before the server began to unlock editing.
+    answers = [
+      () => {
+        isSameAccount.mockResolvedValue(false);
+        return next("password")();
+      },
+    ];
     const flow = create("unlock");
     await flow.open();
-    expect(requests).toEqual([]);
     expect(flow.getState()).toMatchObject({
       step: { name: "opening" },
       failure: { kind: "interrupted" },
@@ -638,8 +667,25 @@ describe("unlocking", () => {
     await flow.submitForm(FORM);
     expect(sent()).toEqual(["reauth", password]);
     isSameAccount.mockResolvedValue(false);
+    answers = [next("password")];
     await flow.submitForm(FORM);
-    expect(sent()).toEqual([]);
+    expect(sent()).toEqual(["reauth"]);
+  });
+
+  it("knows when credentials were sent", async () => {
+    answers = [next("password"), denied("incorrect password")];
+    const flow = create("unlock");
+    await flow.open();
+    await flow.submitForm(FORM);
+    const [begin, end] = [Promise.withResolvers<Response>(), Promise.withResolvers<Response>()];
+    answers = [() => begin.promise, () => end.promise];
+    const attempt = flow.submitForm(FORM);
+    expect(flow.getState()).toMatchObject({ waitingFor: "server", isSending: false });
+    begin.resolve(await next("password")());
+    await vi.waitFor(() => expect(flow.getState().isSending).toBe(true));
+    end.resolve(await success());
+    await attempt;
+    expect(flow.getState()).toMatchObject({ step: { name: "done" }, isSending: false });
   });
 
   it("asks for the kind of credential that the server chose", async () => {
