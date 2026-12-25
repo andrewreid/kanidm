@@ -169,6 +169,72 @@ fn create_manifest_test_person(txn: &mut QueryServerWriteTransaction<'_>) -> Uui
     person
 }
 
+fn create_reindex_marker(txn: &mut QueryServerWriteTransaction<'_>) -> String {
+    // A full reindex drops index tables outside the active schema. Ordinary
+    // entry indexing leaves this table alone.
+    let marker = Attribute::from("reindex_marker");
+    let index_type = IndexType::Equality;
+    txn.get_be_txn()
+        .get_idlayer()
+        .create_idx(&marker, index_type)
+        .unwrap();
+    format!("idx_{}_{}", index_type.as_idx_str(), marker.as_str())
+}
+
+#[qs_pair_test(domain_level = DOMAIN_LEVEL_1_13)]
+async fn test_repl_increment_person_edit_keeps_indexes(
+    server_a: &QueryServer,
+    server_b: &QueryServer,
+) {
+    let ct = duration_from_epoch_now();
+    let mut writer = server_a.write(ct).await.unwrap();
+    let person = create_manifest_test_person(&mut writer);
+    writer.commit().unwrap();
+
+    let mut replica = server_b.write(ct).await.unwrap();
+    repl_initialise(&mut server_a.read().await.unwrap(), &mut replica).unwrap();
+    replica.commit().unwrap();
+    let mut replica = server_b.write(ct).await.unwrap();
+    let marker = create_reindex_marker(&mut replica);
+    replica.commit().unwrap();
+
+    let mut writer = server_a.write(ct).await.unwrap();
+    writer
+        .internal_modify_uuid(
+            person,
+            &ModifyList::new_purge_and_set(
+                Attribute::DisplayName,
+                Value::new_utf8s("Updated Person"),
+            ),
+        )
+        .unwrap();
+    writer.commit().unwrap();
+
+    let mut replica = server_b.write(ct).await.unwrap();
+    repl_incremental(&mut server_a.read().await.unwrap(), &mut replica);
+    replica.commit().unwrap();
+
+    let mut replica = server_b.read().await.unwrap();
+    assert!(replica
+        .get_be_txn()
+        .list_indexes()
+        .unwrap()
+        .contains(&marker));
+    let person_id = replica.internal_search_uuid(person).unwrap().get_id();
+    let index = replica
+        .get_be_txn()
+        .list_index_content("idx_eq_displayname")
+        .unwrap();
+    assert_eq!(
+        index
+            .iter()
+            .find(|(key, _)| key == "Updated Person")
+            .map(|(_, ids)| ids),
+        Some(&[person_id].into_iter().collect())
+    );
+    assert!(index.iter().all(|(key, _)| key != "Manifest Person"));
+}
+
 #[qs_pair_test(domain_level = DOMAIN_LEVEL_1_13)]
 async fn test_repl_domain_schema_manifest_scim_batch_publication_authority(
     server_a: &QueryServer,
@@ -315,6 +381,7 @@ async fn test_repl_domain_schema_manifest_before_person_updates(
         .get_ava_single_utf8(Attribute::from("ext_eyecolour"))
         .is_none());
 
+    let marker = create_reindex_marker(&mut replica);
     let changes = serde_json::from_slice(&wire).unwrap();
     assert!(matches!(
         replica.consumer_apply_changes(changes).unwrap(),
@@ -334,6 +401,11 @@ async fn test_repl_domain_schema_manifest_before_person_updates(
     replica.commit().unwrap();
 
     let mut replica = server_b.read().await.unwrap();
+    assert!(!replica
+        .get_be_txn()
+        .list_indexes()
+        .unwrap()
+        .contains(&marker));
     assert_eq!(
         replica.domain_schema_manifest().unwrap(),
         source.domain_schema_manifest().unwrap()
