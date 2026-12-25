@@ -1,7 +1,7 @@
 /**
- * Run a disposable kanidmd for the web client, with an empty database and a synthetic
- * administrator. Its origin is the address of the client, so that the request origin check sees
- * what it would see in production.
+ * Run a disposable kanidmd for the web client, with an empty database and synthetic accounts.
+ * Its origin is the address of the client, so that the request origin check sees what it would see
+ * in production.
  */
 
 import { spawn, type ChildProcess } from "node:child_process";
@@ -11,17 +11,19 @@ import { request } from "node:https";
 import { createServer } from "node:net";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { Accounts } from "./accounts.ts";
 import {
   CA_FILE,
   CERT_FILE,
   CLIENT_ORIGIN,
   KEY_FILE,
   LOCK_PORT,
-  LOGIN_FILE,
+  LOGINS_FILE,
   SERVER_ORIGIN,
   SERVER_PORT,
   STATE_DIR,
   type Login,
+  type Logins,
 } from "./settings.ts";
 
 const REPOSITORY = join(import.meta.dirname, "..", "..", "..");
@@ -130,8 +132,16 @@ async function run(): Promise<void> {
       }
       await sleep(250);
     }
-    await writeFile(LOGIN_FILE, JSON.stringify(await resetPassword(), null, 2), { mode: 0o600 });
-    console.log(`Ready. The administrator's name and password are in ${LOGIN_FILE}`);
+    const administrator = await resetPassword();
+    const accounts = await Accounts.signIn(administrator);
+    // These are the simplest to use in development. The default policy requires more.
+    await accounts.allowPasswordsAlone();
+    const logins: Logins = {
+      administrator,
+      person: await accounts.createWithPassword("alice", "Alice"),
+    };
+    await writeFile(LOGINS_FILE, JSON.stringify(logins, null, 2), { mode: 0o600 });
+    console.log(`Ready. The names and passwords of the accounts are in ${LOGINS_FILE}`);
   } catch (error) {
     server.kill("SIGTERM");
     throw error;

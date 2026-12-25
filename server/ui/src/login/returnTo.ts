@@ -21,7 +21,11 @@ export function safeReturnTo(value: unknown): string {
   ) {
     return HOME;
   }
-  return url.pathname + url.search;
+  // The server refuses a login with such an address, and no page needs one.
+  const address = url.pathname + url.search;
+  const isRefused =
+    address.length > 2048 || /%(?:[01]|7f|5c)/i.test(address) || /%2[ef5]/i.test(url.pathname);
+  return isRefused ? HOME : address;
 }
 
 /** The current page, for returning to it later. */

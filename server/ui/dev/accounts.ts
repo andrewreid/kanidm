@@ -1,0 +1,150 @@
+import { createHmac, randomBytes } from "node:crypto";
+import { once } from "node:events";
+import { readFileSync } from "node:fs";
+import { request } from "node:https";
+import { json, text } from "node:stream/consumers";
+import * as v from "valibot";
+import { CA_FILE, CLIENT_ORIGIN, SERVER_ORIGIN, type Login } from "./settings.ts";
+
+const TOTP = v.object({
+  secret: v.array(v.number()),
+  algo: v.picklist(["sha1", "sha256", "sha512"]),
+  step: v.number(),
+  digits: v.number(),
+});
+const UPDATE = v.tuple([v.object({ token: v.string() }), v.unknown()]);
+// The browser checks these.
+const CREATION_OPTIONS = v.custom<PublicKeyCredentialCreationOptionsJSON>(
+  (value) => typeof value === "object" && value !== null,
+);
+const STATUS = v.object({
+  can_commit: v.boolean(),
+  mfaregstate: v.union([
+    v.literal("None"),
+    v.object({ TotpCheck: TOTP }),
+    v.object({ BackupCodes: v.array(v.string()) }),
+    v.object({ Passkey: v.object({ publicKey: CREATION_OPTIONS }) }),
+  ]),
+});
+
+type Totp = v.InferOutput<typeof TOTP>;
+type Status = v.InferOutput<typeof STATUS>;
+
+/** The code that an authenticator app shows now, from RFC 6238. */
+export function totpCode({ secret, algo, step, digits }: Totp): string {
+  const counter = Buffer.alloc(8);
+  counter.writeBigUInt64BE(BigInt(Math.floor(Date.now() / 1000 / step)));
+  const hash = createHmac(algo, Buffer.from(secret)).update(counter).digest();
+  const offset = (hash.at(-1) ?? 0) & 0xf;
+  const code = (hash.readUInt32BE(offset) & 0x7fffffff) % 10 ** digits;
+  return String(code).padStart(digits, "0");
+}
+
+/** Creates synthetic accounts in the development kanidmd, as an administrator. */
+export class Accounts {
+  readonly #ca = readFileSync(CA_FILE);
+  readonly #cookies = new Map<string, string>();
+
+  private constructor() {}
+
+  static async signIn({ username, password }: Login): Promise<Accounts> {
+    const accounts = new Accounts();
+    for (const step of [
+      { init2: { username, issue: "cookie", privileged: false } },
+      { begin: "password" },
+      { cred: { password } },
+    ]) {
+      await accounts.#send("POST", "/v1/auth", { step });
+    }
+    return accounts;
+  }
+
+  async #send(method: string, path: string, body?: unknown): Promise<unknown> {
+    const message = request(SERVER_ORIGIN + path, {
+      method,
+      ca: this.#ca,
+      headers: {
+        "Content-Type": "application/json",
+        Cookie: Array.from(this.#cookies, (cookie) => cookie.join("=")).join("; "),
+        // The request origin check needs this.
+        Origin: CLIENT_ORIGIN,
+      },
+    });
+    message.end(body === undefined ? undefined : JSON.stringify(body));
+    const [response] = await once(message, "response");
+    for (const cookie of response.headers["set-cookie"] ?? []) {
+      const [, name, value] = /^([^=]+)=([^;]*)/.exec(cookie) ?? [];
+      if (name) {
+        this.#cookies.set(name, value ?? "");
+      }
+    }
+    if (response.statusCode !== 200) {
+      throw new Error(`${method} ${path}: ${response.statusCode} ${await text(response)}`);
+    }
+    return json(response);
+  }
+
+  /** Let people have a password without a second factor. */
+  async allowPasswordsAlone(): Promise<void> {
+    await this.#send("PUT", "/v1/group/idm_all_persons/_attr/credential_type_minimum", ["any"]);
+  }
+
+  /** Create a person without credentials, and choose a password for them. */
+  async create(username: string, displayName: string): Promise<Login> {
+    await this.#send("POST", "/v1/person", {
+      attrs: { name: [username], displayname: [displayName] },
+    });
+    return { username, password: randomBytes(18).toString("base64url") };
+  }
+
+  /** Change the credentials of a person. The function gets one to send each change with. */
+  async update<Result>(
+    { username }: Login,
+    change: (send: (request: unknown) => Promise<Status>) => Promise<Result>,
+  ): Promise<Result> {
+    const answer = await this.#send("GET", `/v1/person/${username}/_credential/_update`);
+    const [session] = v.parse(UPDATE, answer);
+    const result = await change(async (update) =>
+      v.parse(STATUS, await this.#send("POST", "/v1/credential/_update", [update, session])),
+    );
+    await this.#send("POST", "/v1/credential/_commit", session);
+    return result;
+  }
+
+  /** Create a person with a password. */
+  async createWithPassword(username: string, displayName: string): Promise<Login> {
+    const person = await this.create(username, displayName);
+    await this.update(person, (send) => send({ password: person.password }));
+    return person;
+  }
+
+  /** Create a person with a password, an authenticator app and backup codes. */
+  async createWithTotp(
+    username: string,
+    displayName: string,
+  ): Promise<Login & { totp: Totp; backupCodes: string[] }> {
+    const person = await this.create(username, displayName);
+    return this.update(person, async (send) => {
+      await send({ password: person.password });
+      const { mfaregstate: app } = await send("totpgenerate");
+      if (typeof app !== "object" || !("TotpCheck" in app)) {
+        throw new Error("kanidmd did not return a secret");
+      }
+      const totp = app.TotpCheck;
+      await send({ totpverify: [Number(totpCode(totp)), "app"] });
+      const { mfaregstate: codes } = await send("backupcodegenerate");
+      if (typeof codes !== "object" || !("BackupCodes" in codes)) {
+        throw new Error("kanidmd did not return backup codes");
+      }
+      return { ...person, totp, backupCodes: codes.BackupCodes };
+    });
+  }
+
+  /** Let the sessions of a person make changes only for some seconds after they are unlocked. */
+  async limitPrivileges({ username }: Login, seconds: number): Promise<void> {
+    const group = `${username}_policy`;
+    await this.#send("POST", "/v1/group", { attrs: { name: [group], member: [username] } });
+    await this.#send("POST", `/v1/group/${group}/_attr/class`, ["account_policy"]);
+    await this.#send("PUT", `/v1/group/${group}/_attr/privilege_expiry`, [String(seconds)]);
+  }
+}

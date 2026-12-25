@@ -11,8 +11,7 @@ it.each([
   "/ui/credentials",
   "/ui/people/alice?tab=groups",
   "/ui/logins",
-  // This is only text in a path.
-  "/ui/%2F%2Fevil.example",
+  "/ui/people?name=%C3%A9%20100%25",
 ])("allows %s", (path) => {
   expect(safeReturnTo(path)).toBe(path);
 });
@@ -43,6 +42,13 @@ it.each([
   "/ui/login",
   "/ui/login/external-failed",
   "/ui/x/../login?return_to=/ui",
+  // The server refuses these.
+  "/ui/%2F%2Fevil.example",
+  "/ui/a%252eb",
+  "/ui/a?b=%0D%0Ac",
+  "/ui/a?b=%5C",
+  "/ui/a%7F",
+  `/ui/${"a".repeat(2048)}`,
 ])("replaces %j with the home page", (value) => {
   expect(safeReturnTo(value)).toBe("/ui");
 });
