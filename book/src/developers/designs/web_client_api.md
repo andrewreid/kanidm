@@ -384,8 +384,8 @@ implementation of this exchange. A request to a provider ends after 30 seconds.
   or invalid cookie, a state that does not match, and a failed exchange. The address contains nothing from the provider,
   no reason and no destination. The reason is logged without codes, secrets or tokens.
 
-The callback is a navigation from another site, so the request origin check does not apply to it. Instead, it has an
-effect only when both of these are true:
+The callback is a navigation from another site, so the request origin check does not apply to it. Instead, it can
+complete a login only when both of these are true:
 
 - The browser has the signed cookie of the login. Someone who begins a login and sends its callback address to another
   person can then not log that person in to their own account.
@@ -394,9 +394,10 @@ effect only when both of these are true:
 
 The `state` is checked before the code is used. A login accepts one code, so a repeated callback fails, without ending
 an exchange that is in progress. Requests to the provider do not follow redirects, because they contain the code and
-tokens. A callback that
-arrives during a login of another type does not count as a failed credential of that login, because any site can cause
-it. It only clears the cookie, after which the user has to begin again.
+tokens.
+
+Any site can cause a callback that fails, which ends a login that is waiting for the provider. During a login of another
+type it only clears the cookie, and does not count as a failed credential. In both cases the user has to begin again.
 
 #### Address registered with the provider
 

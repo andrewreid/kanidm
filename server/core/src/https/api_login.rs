@@ -371,7 +371,8 @@ pub(crate) struct ProviderResponse {
     operation_id = "oauth2_callback_get"
 )]
 /// An external provider returns the browser here. This is a navigation from another site, so it
-/// has no effect without the in-progress login cookie and the state value of the same login.
+/// can't log in without the in-progress login cookie and the state value of the same login. Any
+/// failure clears that cookie, and the login has to begin again.
 pub(crate) async fn oauth2_callback_get(
     State(state): State<ServerState>,
     Extension(kopid): Extension<KOpId>,
