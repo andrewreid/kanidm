@@ -275,7 +275,7 @@ async fn test_cookie_login_password(rsclient: &KanidmClient) {
     let step = json!({ "step": { "cred": { "password": NOT_ADMIN_TEST_PASSWORD } } });
     let refused = async |cookie: &str| {
         let response = browser
-            .bare(Method::POST, "/v1/auth", Some(cookie))
+            .bare(Method::POST, &step_path(cookie), Some(cookie))
             .header(SAME_ORIGIN.0, SAME_ORIGIN.1)
             .json(&step)
             .send()

@@ -2978,7 +2978,9 @@ async fn begin_reauth(
 )]
 /// Take the next step of a login. If it begins with `"issue": "cookie"`, the session token and the
 /// state of the login are only present in cookies, and `success` is empty. Every later step must
-/// then have the `sessionid` of the first response in its query.
+/// then have the `sessionid` of the first response in its query, also if it began with a
+/// reauthentication. A step that names another login than the one in the cookie fails with status
+/// 500 and `"invalidsessionstate"`, and changes neither.
 pub async fn auth(
     State(state): State<ServerState>,
     VerifiedClientInformation(client_auth_info): VerifiedClientInformation,
