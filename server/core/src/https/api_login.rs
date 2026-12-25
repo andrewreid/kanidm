@@ -91,8 +91,8 @@ impl TryFrom<String> for ReturnTo {
 #[derive(Debug, Deserialize, IntoParams)]
 #[into_params(parameter_in = Query)]
 pub(crate) struct LoginQuery {
-    /// Where to continue after an external provider returns the browser. This is only used by the
-    /// request that begins a login with `cookie`. It must be `/ui` or a path below it, and may
+    /// Where to continue after an external provider returns the browser. This is only used by
+    /// `init2` with `"issue": "cookie"`. It must be `/ui` or a path below it, and may
     /// have a query. The default is `/ui/`.
     #[param(value_type = Option<String>)]
     pub(crate) return_to: Option<ReturnTo>,

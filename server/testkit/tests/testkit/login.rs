@@ -608,54 +608,55 @@ async fn test_return_destination(rsclient: &KanidmClient) {
         .await;
     recorded_sessions(&browser, &bearer, 1).await;
 
+    let begin = async |path: &str, body: &Value, query: &[(&str, &str)]| {
+        browser
+            .bare(Method::POST, path, Some(&bearer))
+            .header(SAME_ORIGIN.0, SAME_ORIGIN.1)
+            .query(query)
+            .json(body)
+            .send()
+            .await
+            .expect("Failed to send request")
+    };
+    let stored = |response: &Response| {
+        assert_eq!(response.status(), StatusCode::OK);
+        let cookies = set_cookies(response);
+        let cookie = assert_login_started(&cookies, AuthIssueSession::Cookie);
+        cookie_content(cookie)["return_to"].clone()
+    };
     let init = json!({
         "step": { "init2": { "username": NOT_ADMIN_TEST_USERNAME, "issue": "cookie" } }
     });
-    let reauth = json!("cookie");
-    for (path, body) in [
-        ("/v1/auth", &init),
-        ("/v1/reauth", &reauth),
-        ("/v1/reauth/_verify", &reauth),
+
+    for invalid in [
+        "",
+        "/",
+        "/v1/logout",
+        "https://example.com/ui/",
+        "//example.com/ui/",
+        "/\\example.com/ui/",
+        "/ui/../v1/logout",
+        "/ui/%2e%2e/v1/logout",
+        "/ui/a\r\nb",
     ] {
-        let begin = async |query: &[(&str, &str)]| {
-            browser
-                .bare(Method::POST, path, Some(&bearer))
-                .header(SAME_ORIGIN.0, SAME_ORIGIN.1)
-                .query(query)
-                .json(body)
-                .send()
-                .await
-                .expect("Failed to send request")
-        };
+        let response = begin("/v1/auth", &init, &[("return_to", invalid)]).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{invalid}");
+        assert!(set_cookies(&response).is_empty());
+    }
+    let repeated = [("return_to", "/ui/a"), ("return_to", "/ui/b")];
+    let response = begin("/v1/auth", &init, &repeated).await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
 
-        for invalid in [
-            "",
-            "/",
-            "/v1/logout",
-            "https://example.com/ui/",
-            "//example.com/ui/",
-            "/\\example.com/ui/",
-            "/ui/../v1/logout",
-            "/ui/%2e%2e/v1/logout",
-            "/ui/a\r\nb",
-        ] {
-            let response = begin(&[("return_to", invalid)]).await;
-            assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{invalid}");
-            assert!(set_cookies(&response).is_empty());
-        }
-        let response = begin(&[("return_to", "/ui/a"), ("return_to", "/ui/b")]).await;
-        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let response = begin("/v1/auth", &init, &[]).await;
+    assert_eq!(stored(&response), "/ui/");
+    let valid = [("return_to", "/ui/a?b=%20c")];
+    let response = begin("/v1/auth", &init, &valid).await;
+    assert_eq!(stored(&response), "/ui/a?b=%20c");
 
-        for (query, expect) in [
-            (vec![], "/ui/"),
-            (vec![("return_to", "/ui/a?b=%20c")], "/ui/a?b=%20c"),
-        ] {
-            let response = begin(&query).await;
-            assert_eq!(response.status(), StatusCode::OK);
-            let cookies = set_cookies(&response);
-            let cookie = assert_login_started(&cookies, AuthIssueSession::Cookie);
-            assert_eq!(cookie_content(cookie)["return_to"], expect);
-        }
+    // A reauthentication never leaves the web client, so it has no destination.
+    for path in ["/v1/reauth", "/v1/reauth/_verify"] {
+        let response = begin(path, &json!("cookie"), &valid).await;
+        assert_eq!(stored(&response), "/ui/");
     }
 }
 
@@ -901,6 +902,52 @@ async fn test_external_login(rsclient: &KanidmClient) {
         let session = browser.session(Some(&bearer)).await;
         assert_eq!(session["state"], "authenticated");
     }
+}
+
+/// External providers are only for logging in. Their sessions can't be elevated.
+#[kanidmd_testkit::test(role = ServerRole::WriteReplica)]
+async fn test_external_login_is_read_only(rsclient: &KanidmClient) {
+    let browser = Browser::new(rsclient);
+    let provider = Provider::setup(rsclient).await;
+    let (login, _) = Login::begin(&browser, EXTERNAL_USER).await;
+    let external = login.external().await;
+    let path = callback(&external, "code1");
+    let response = navigate(&browser, &path, &login.cookies()).await;
+    let bearer = assert_session_issued(&set_cookies(&response));
+    provider.take_requests();
+
+    let read_only = json!({ "state": "read_only" });
+    let session = browser.session(Some(&bearer)).await;
+    assert_eq!(session["state"], "authenticated");
+    assert_eq!(session["privilege"], read_only);
+
+    for path in ["/v1/reauth", "/v1/reauth/_verify"] {
+        for issue in [AuthIssueSession::Cookie, AuthIssueSession::Token] {
+            // Until the session is recorded, this fails for that reason instead.
+            let mut error = Value::Null;
+            for _ in 0..50 {
+                let response = browser
+                    .bare(Method::POST, path, Some(&bearer))
+                    .header(SAME_ORIGIN.0, SAME_ORIGIN.1)
+                    .json(&issue)
+                    .send()
+                    .await
+                    .expect("Failed to send request");
+                assert!(!response.status().is_success());
+                assert!(set_cookies(&response).is_empty());
+                error = response.json().await.expect("Invalid error");
+                if error == "sessionmaynotreauth" {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
+            assert_eq!(error, "sessionmaynotreauth");
+        }
+    }
+
+    // The session is as it was, and the provider was not involved.
+    assert_eq!(browser.session(Some(&bearer)).await["privilege"], read_only);
+    assert!(provider.take_requests().is_empty());
 }
 
 #[kanidmd_testkit::test(role = ServerRole::WriteReplica)]

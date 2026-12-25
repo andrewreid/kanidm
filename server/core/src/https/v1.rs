@@ -1,7 +1,7 @@
 //! The V1 API things!
 
 use super::{
-    api_login::{CookieLogin, LoginQuery},
+    api_login::{CookieLogin, LoginQuery, ReturnTo},
     errors::WebError,
     middleware::{
         caching::{cache_me_short, dont_cache_me},
@@ -2898,7 +2898,6 @@ pub async fn applinks_get(
         (status=200, content_type=APPLICATION_JSON, body=AuthResponse),
         ApiResponseWithout200,
     ),
-    params(LoginQuery),
     request_body = AuthIssueSession,
     security(("token_jwt" = []), ("bearer_cookie" = [])),
     tag = "auth",
@@ -2910,11 +2909,10 @@ pub async fn reauth(
     VerifiedClientInformation(client_auth_info): VerifiedClientInformation,
     jar: CookieJar,
     Extension(kopid): Extension<KOpId>,
-    Query(query): Query<LoginQuery>,
     Json(obj): Json<AuthIssueSession>,
 ) -> Result<Response, WebError> {
     let reauth_req = ReauthRequest::GrantReadWrite;
-    begin_reauth(state, client_auth_info, jar, kopid, query, obj, reauth_req).await
+    begin_reauth(state, client_auth_info, jar, kopid, obj, reauth_req).await
 }
 
 #[utoipa::path(
@@ -2924,7 +2922,6 @@ pub async fn reauth(
         (status=200, content_type=APPLICATION_JSON, body=AuthResponse),
         ApiResponseWithout200,
     ),
-    params(LoginQuery),
     request_body = AuthIssueSession,
     security(("token_jwt" = []), ("bearer_cookie" = [])),
     tag = "auth",
@@ -2937,11 +2934,10 @@ pub async fn reauth_verify(
     VerifiedClientInformation(client_auth_info): VerifiedClientInformation,
     jar: CookieJar,
     Extension(kopid): Extension<KOpId>,
-    Query(query): Query<LoginQuery>,
     Json(obj): Json<AuthIssueSession>,
 ) -> Result<Response, WebError> {
     let reauth_req = ReauthRequest::VerifyCredentials;
-    begin_reauth(state, client_auth_info, jar, kopid, query, obj, reauth_req).await
+    begin_reauth(state, client_auth_info, jar, kopid, obj, reauth_req).await
 }
 
 async fn begin_reauth(
@@ -2949,13 +2945,12 @@ async fn begin_reauth(
     client_auth_info: ClientAuthInfo,
     jar: CookieJar,
     kopid: KOpId,
-    query: LoginQuery,
     issue: AuthIssueSession,
     reauth_req: ReauthRequest,
 ) -> Result<Response, WebError> {
     let cookie_login = match issue {
         AuthIssueSession::Token => None,
-        AuthIssueSession::Cookie => Some(CookieLogin::Begin(query.return_to.unwrap_or_default())),
+        AuthIssueSession::Cookie => Some(CookieLogin::Begin(ReturnTo::default())),
     };
 
     // This may change in the future ...

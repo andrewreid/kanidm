@@ -312,7 +312,8 @@ The client uses `/v1/auth` and `/v1/reauth` in cookie mode. For passkeys and sec
 challenge to the browser's WebAuthn API and returns the result.
 
 The request and response types of `/v1/auth` and `/v1/reauth` do not change, apart from the additional
-[state for external providers](#external-providers). The body of `/v1/reauth` remains `"cookie"` or `"token"`.
+[state for external providers](#external-providers) of `/v1/auth`. The body of `/v1/reauth` remains `"cookie"` or
+`"token"`.
 
 ### `POST /v1/reauth/_verify`
 
@@ -352,7 +353,11 @@ instead.
 
 ### External providers
 
-When cookie mode reaches an external provider step, the API returns a new state containing only the provider URL:
+External providers are only for logging in. The resulting session is `read_only`, and `/v1/reauth` and
+`/v1/reauth/_verify` refuse it.
+
+When a login that began with `init2` in cookie mode reaches an external provider step, the API returns a new state
+containing only the provider URL. A reauthentication never returns this state.
 
 ```json
 { "sessionid": "...", "state": { "external": { "location": "https://provider.example/authorise?..." } } }
@@ -399,8 +404,9 @@ cutover, when the second address is removed.
 ### Return destinations
 
 After login or elevation, the client may return only to a path within `/ui`. After an external provider, the server
-redirects there itself. The optional query parameter `return_to` sets this destination on the request that starts a
-cookie-mode flow: `/v1/auth` with `init2`, `/v1/reauth` or `/v1/reauth/_verify`. Without it, the destination is `/ui/`.
+redirects there itself. The optional query parameter `return_to` of `/v1/auth` sets this destination when `init2` begins
+a cookie-mode login. Without it, the destination is `/ui/`. The reauthentication endpoints do not have this parameter,
+because the browser stays in the client.
 
 The server stores the destination in the in-progress cookie, and validates it both then and when it is used. An invalid
 value is refused with `400` and starts nothing. The value must:
@@ -618,6 +624,7 @@ Slice 2 requires tests for:
 - every login method in cookie mode, including failures, and an external provider that returns an error
 - the attributes and content of the in-progress login cookie, and keeping it separate from token mode
 - elevation, and `/v1/reauth/_verify` not granting it
+- a session from an external provider being `read_only`, and reauthentication refusing it
 - token mode remaining unchanged, including an external provider being denied
 - the validation of return destinations
 - a callback that is repeated, or used in a browser that did not begin the login, or that has an invalid cookie or state
