@@ -28,6 +28,7 @@ use kanidmd_lib::{
     idm::{
         authentication::{AuthCredential, AuthExternal, AuthState, AuthStep, ReauthRequest},
         event::AuthResult,
+        oauth2_client::OAuth2ClientLanding,
     },
     prelude::{OperationError, *},
 };
@@ -477,6 +478,7 @@ pub async fn view_login_begin_post(
                 username: username.clone(),
                 issue: AuthIssueSession::Cookie,
                 privileged: false,
+                landing: OAuth2ClientLanding::WebUi,
             },
             kopid.eventid,
             client_auth_info.clone(),

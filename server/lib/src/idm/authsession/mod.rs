@@ -14,7 +14,7 @@ use crate::{
             AuthSessionRecord, BackupCodeRemoval, DelayedAction, PasswordUpgrade,
             WebauthnCounterIncrement,
         },
-        oauth2_client::OAuth2ClientProvider,
+        oauth2_client::{OAuth2ClientLanding, OAuth2ClientProvider},
     },
     prelude::*,
     server::keys::KeyObject,
@@ -1099,7 +1099,8 @@ pub(crate) struct AuthSessionData<'a> {
     pub(crate) ct: Duration,
     pub(crate) client_auth_info: ClientAuthInfo,
 
-    pub(crate) oauth2_client_provider: Option<&'a OAuth2ClientProvider>,
+    /// The provider that the account can use, and where it returns the user to.
+    pub(crate) oauth2_client_provider: Option<(&'a OAuth2ClientProvider, OAuth2ClientLanding)>,
 }
 
 #[derive(Clone)]
@@ -1223,11 +1224,12 @@ impl AuthSession {
                     }
                 };
 
-                if let Some(oauth2_client_provider) = asd.oauth2_client_provider {
+                if let Some((oauth2_client_provider, landing)) = asd.oauth2_client_provider {
                     if let Some(trust_user) = asd.account.oauth2_client_provider() {
                         let handler = Arc::new(CredHandlerOAuth2Client::new(
                             oauth2_client_provider,
                             trust_user,
+                            landing,
                         ));
                         handlers.push(CredHandler::OAuth2Trust { handler })
                     }
@@ -1536,6 +1538,16 @@ impl AuthSession {
                 ));
             }
             AuthSessionState::InProgress(ref mut handler) => {
+                // The answer of an external provider arrives by a navigation, which any site can
+                // cause. It must not count as a failed credential of some other type of login.
+                if matches!(cred, AuthCredential::OAuth2AuthorisationResponse { .. })
+                    && !matches!(handler, CredHandler::OAuth2Trust { .. })
+                {
+                    return Err(OperationError::InvalidAuthState(
+                        "session is not waiting for an external provider".to_string(),
+                    ));
+                }
+
                 match handler.validate(
                     cred,
                     time,
@@ -1783,7 +1795,7 @@ mod tests {
                 BAD_PASSWORD_MSG, BAD_TOTP_MSG, BAD_WEBAUTHN_MSG, PW_BADLIST_MSG,
             },
             delayed::DelayedAction,
-            oauth2_client::OAuth2ClientProvider,
+            oauth2_client::{OAuth2ClientLanding, OAuth2ClientProvider},
         },
         migration_data::{BUILTIN_ACCOUNT_ANONYMOUS, BUILTIN_ACCOUNT_TEST_PERSON},
         prelude::*,
@@ -1796,7 +1808,8 @@ mod tests {
     use kanidm_proto::{
         internal::{UatPurpose, UserAuthToken},
         oauth2::{
-            AccessTokenIntrospectResponse, AccessTokenResponse, AccessTokenType, IssuedTokenType,
+            AccessTokenIntrospectResponse, AccessTokenResponse, AccessTokenType, GrantTypeReq,
+            IssuedTokenType,
         },
         v1::{AuthAllowed, AuthIssueSession, AuthMech},
     };
@@ -1942,6 +1955,23 @@ mod tests {
 
         let (mut session, pw_badlist_cache) =
             start_password_session!(&mut audit, account, &webauthn, privileged);
+
+        // The answer of an external provider has no effect on this login.
+        let attempt = AuthCredential::OAuth2AuthorisationResponse {
+            code: "code".to_string(),
+            state: None,
+        };
+        assert!(matches!(
+            session.validate_creds(
+                &attempt,
+                Duration::from_secs(0),
+                &async_tx,
+                &audit_tx,
+                &webauthn,
+                &pw_badlist_cache,
+            ),
+            Err(OperationError::InvalidAuthState(_))
+        ));
 
         let attempt = AuthCredential::Password("test_password".to_string());
         let uat: UserAuthToken = match session.validate_creds(
@@ -3493,7 +3523,7 @@ mod tests {
             webauthn: &webauthn,
             ct: current_time,
             client_auth_info: Source::Internal.into(),
-            oauth2_client_provider: Some(&oauth2_client_provider),
+            oauth2_client_provider: Some((&oauth2_client_provider, OAuth2ClientLanding::Api)),
         };
         let key_object = KeyObjectInternal::new_test();
 
@@ -3528,6 +3558,11 @@ mod tests {
             unreachable!()
         };
 
+        assert_eq!(
+            auth_req.redirect_uri.as_str(),
+            "https://idm.example.com/oauth2/callback"
+        );
+
         // Forge a response and submit it.
         // The response from oauth2 is a redirection to our landing pad url
         // with a query parameter of "code" and optionally "state".
@@ -3552,11 +3587,18 @@ mod tests {
             token_url: _token_url,
             client_id: _,
             client_secret: _,
-            request: _token_request,
+            request: token_request,
         }) = state
         else {
             unreachable!()
         };
+
+        // This must be the same address as in the authorisation request.
+        assert!(matches!(
+            token_request.grant_type,
+            GrantTypeReq::AuthorizationCode { redirect_uri, .. }
+                if redirect_uri == auth_req.redirect_uri
+        ));
 
         // Here we assume we submitted the token request to the token url, and
         // it gave us back an access token response.

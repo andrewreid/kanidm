@@ -6,6 +6,29 @@ use std::{collections::BTreeSet, fmt};
 // I'm pretty sure this can preserve query strings if we wanted to stash info or flag things?
 pub const OAUTH2_CLIENT_AUTHORISATION_RESPONSE_PATH: &str = "/ui/login/oauth2_landing";
 
+/// Where a provider returns the browser to when the login began with the HTTP API.
+pub const OAUTH2_CLIENT_CALLBACK_PATH: &str = "/oauth2/callback";
+
+/// The handler that a provider returns the browser to. This is chosen when a login begins and is
+/// kept for its duration, as the authorisation request and the code exchange must use the same
+/// address.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OAuth2ClientLanding {
+    /// The HTTP API.
+    Api,
+    /// The server rendered web UI.
+    WebUi,
+}
+
+impl OAuth2ClientLanding {
+    fn path(self) -> &'static str {
+        match self {
+            Self::Api => OAUTH2_CLIENT_CALLBACK_PATH,
+            Self::WebUi => OAUTH2_CLIENT_AUTHORISATION_RESPONSE_PATH,
+        }
+    }
+}
+
 #[derive(Clone)]
 pub enum OAuth2SubjectVerifier {
     None,
@@ -19,7 +42,7 @@ pub struct OAuth2ClientProvider {
     pub(crate) client_id: String,
     pub(crate) client_basic_secret: String,
     /// This is the origin of THIS kanidm server.
-    pub(crate) client_redirect_uri: Url,
+    pub(crate) client_origin: Url,
     pub(crate) request_scopes: BTreeSet<String>,
     pub(crate) authorisation_endpoint: Url,
     pub(crate) token_endpoint: Url,
@@ -37,6 +60,12 @@ impl fmt::Debug for OAuth2ClientProvider {
 }
 
 impl OAuth2ClientProvider {
+    pub(crate) fn client_redirect_uri(&self, landing: OAuth2ClientLanding) -> Url {
+        let mut client_redirect_uri = self.client_origin.clone();
+        client_redirect_uri.set_path(landing.path());
+        client_redirect_uri
+    }
+
     #[cfg(test)]
     pub fn new_test<'a, I: IntoIterator<Item = &'a str>>(
         client_id: &str,
@@ -44,10 +73,7 @@ impl OAuth2ClientProvider {
         request_scopes: I,
         introspect_url: &str,
     ) -> Self {
-        // In prod will be build from our true origin + the actual landing pad.
-        let mut client_redirect_uri =
-            Url::parse("https://idm.example.com").expect("invalid test data");
-        client_redirect_uri.set_path(OAUTH2_CLIENT_AUTHORISATION_RESPONSE_PATH);
+        let client_origin = Url::parse("https://idm.example.com").expect("invalid test data");
 
         let mut domain = Url::parse(domain).expect("invalid test data");
 
@@ -69,7 +95,7 @@ impl OAuth2ClientProvider {
             uuid: Uuid::new_v4(),
             client_id: client_id.to_string(),
             client_basic_secret,
-            client_redirect_uri,
+            client_origin,
             request_scopes,
             authorisation_endpoint,
             token_endpoint,
@@ -89,9 +115,6 @@ impl IdmServerProxyWriteTransaction<'_> {
         // Preprocess
         let mut oauth2_client_provider_structs =
             Vec::with_capacity(oauth2_client_provider_entries.len());
-
-        let mut client_redirect_uri = self.origin.clone();
-        client_redirect_uri.set_path(OAUTH2_CLIENT_AUTHORISATION_RESPONSE_PATH);
 
         for provider_entry in oauth2_client_provider_entries {
             let uuid = provider_entry.get_uuid();
@@ -142,7 +165,7 @@ impl IdmServerProxyWriteTransaction<'_> {
                 uuid,
                 client_id,
                 client_basic_secret,
-                client_redirect_uri: client_redirect_uri.clone(),
+                client_origin: self.origin.clone(),
                 request_scopes,
                 authorisation_endpoint,
                 token_endpoint,
