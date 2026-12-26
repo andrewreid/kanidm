@@ -740,8 +740,8 @@ Both return a credential session, whose token is only kept in the memory of the 
   tab, with a command line tool or by using a backup code. Otherwise it would undo that change, and could restore a
   credential that was removed because it was compromised. This applies to every client, but not to credentials that the
   session has no access to, as saving does not write these.
-- The user can only save changes that they have seen. If the answer to a change was lost, the client first asks the
-  server what was prepared, and shows it. New backup codes have to be shown before they can be saved.
+- The user can only save changes that they have seen. If the answer to a change was lost, the client asks the server
+  what was prepared, and shows it. New backup codes have to be shown before they can be saved.
 
 The client shows what the server reports in `CUStatus`, and never predicts policy. It creates QR codes and the
 fingerprints of SSH keys itself.

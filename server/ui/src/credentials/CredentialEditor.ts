@@ -43,6 +43,8 @@ export type EditorState =
       changes: Summary;
       /** The user would lose something by leaving, even if `changes` does not show it yet. */
       hasChanges: boolean;
+      /** The answer to the last change was lost. `check` finds out what became of it. */
+      isUnsure: boolean;
       /** A change is in progress, so `changes` is about to be out of date. */
       isPreparing: boolean;
       /** Everything waits while the changes are saved. */
@@ -233,6 +235,25 @@ export class CredentialEditor {
     return wasPrepared;
   }
 
+  /** Find out whether the server prepared the change whose answer was lost, and show it if so. */
+  async check(): Promise<void> {
+    const session = this.#session;
+    if (!session || session.isSaving) {
+      return;
+    }
+    session.preparing += 1;
+    this.#show(session);
+    try {
+      const hasAnotherChange = await this.#enqueue(async () => this.#findLost(session));
+      this.#update(session, { hasAnotherChange: hasAnotherChange === true });
+    } catch (error) {
+      this.#update(session, { error });
+    } finally {
+      session.preparing -= 1;
+      this.#show(session);
+    }
+  }
+
   /** Forget the passkey or authenticator that is being added, if there is one. */
   cancelRegistration(): void {
     void this.#enqueue(async (session) => {
@@ -376,6 +397,7 @@ export class CredentialEditor {
       status,
       changes: summarise(before, status, replaced),
       hasChanges: status.isDirty || session.preparing > 0 || session.lost !== null,
+      isUnsure: session.lost !== null,
       isPreparing: session.preparing > 0,
       isSaving,
       hasUnseenCodes,

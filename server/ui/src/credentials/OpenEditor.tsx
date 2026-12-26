@@ -28,7 +28,7 @@ interface Props {
 /** Credentials that the user can change. Leaving asks before it loses any changes. */
 export function OpenEditor({ editor, state, onDiscard, children }: Props) {
   const { t } = useTranslation();
-  const { status, hasChanges, isSaving, isPreparing, hasUnseenCodes, error } = state;
+  const { status, hasChanges, isUnsure, isSaving, isPreparing, hasUnseenCodes, error } = state;
   const [dialog, setDialog] = useState<DialogName | "discard" | null>(null);
   const close = () => setDialog(null);
   const blocker = useBlocker({
@@ -39,6 +39,14 @@ export function OpenEditor({ editor, state, onDiscard, children }: Props) {
   // Signing out does not change the address, but also ends the editor.
   const [signOut, setSignOut] = useState<(() => void) | null>(null);
   useLeaveGuard(hasChanges ? (leave) => setSignOut(() => leave) : null);
+  const check = async () => {
+    await editor.check();
+    const next = editor.getState();
+    if (next.name === "open" && !next.hasChanges) {
+      // The button is gone.
+      document.querySelector<HTMLElement>("h1")?.focus();
+    }
+  };
   const isBlocked = blocker.status === "blocked";
   const leave = isBlocked ? blocker.proceed : signOut;
   const settle = useEffectEvent(() => {
@@ -75,21 +83,30 @@ export function OpenEditor({ editor, state, onDiscard, children }: Props) {
         {error !== null && <ErrorNote error={error} />}
         {hasUnseenCodes && <Note>{t("credentials.backupCodes.notShown")}</Note>}
         {state.hasAnotherChange && <Note>{t("credentials.changes.another")}</Note>}
-        {status.isDirty && (
+        {(status.isDirty || isUnsure) && (
           <div className="flex flex-wrap items-center gap-3 rounded-xl border bg-card px-5 py-3.5 shadow-floating">
             <output className="flex-[1_1_12.5rem]">
               <span className="block font-semibold">{t("credentials.changes.title")}</span>
               <ChangeSummary changes={state.changes} />
+              {isUnsure && (
+                <span className="block text-muted-foreground">
+                  {t("credentials.changes.unsure")}
+                </span>
+              )}
             </output>
             <Button variant="outline" disabled={isSaving} onClick={() => setDialog("discard")}>
               {t("credentials.discard.action")}
             </Button>
+            {/* The user can only save what they have seen. */}
             <Button
               focusableWhenDisabled
-              disabled={isSaving || isPreparing || hasUnseenCodes || !status.canCommit}
-              onClick={() => void editor.save()}
+              disabled={
+                isSaving || isPreparing || (!isUnsure && (hasUnseenCodes || !status.canCommit))
+              }
+              onClick={() => void (isUnsure ? check() : editor.save())}
             >
-              {isSaving ? t("actions.saving") : t("credentials.changes.save")}
+              {isUnsure && t("credentials.changes.check")}
+              {!isUnsure && (isSaving ? t("actions.saving") : t("credentials.changes.save"))}
             </Button>
           </div>
         )}

@@ -192,6 +192,23 @@ describe("CredentialEditor", () => {
     expect(editor.getState().name).toBe("saved");
   });
 
+  it("can find out what became of the only change", async () => {
+    const removed = { ...DIRTY, passkeys: [] };
+    const editor = await openEditor(unreachable, answer(STATUS), unreachable, answer(removed));
+    await editor.apply({ passkeyremove: "1" });
+    expect(editor.getState()).toMatchObject({ isUnsure: true, hasChanges: true });
+    await editor.check();
+    expect(editor.getState()).toMatchObject({ isUnsure: false, hasChanges: false, error: null });
+    await editor.apply({ passkeyremove: "1" });
+    await editor.check();
+    expect(editor.getState()).toMatchObject({
+      changes: [{ kind: "passkeysRemoved", count: 1 }],
+      hasAnotherChange: true,
+      isUnsure: false,
+    });
+    expect(actions()).toEqual(["_update", "_status", "_update", "_status"]);
+  });
+
   it("knows whether a password whose answer was lost was replaced", async () => {
     const replaced = { ...DIRTY, primary: { uuid: "b", type_: "Password" } };
     const editor = await openEditor(unreachable, answer(replaced));

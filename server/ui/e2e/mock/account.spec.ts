@@ -267,7 +267,16 @@ test.describe("setting credentials", () => {
     await expect(field(page, "Code")).toHaveValue("");
   });
 
-  test("a page that the browser has kept", async ({ page, api }) => {
+  test("a code on a page that the browser has kept", async ({ page }) => {
+    await page.goto(LINKS.reset);
+    await expect(field(page, "Code")).toHaveValue(INTENT_CODE);
+    await page.evaluate(() => {
+      window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true }));
+    });
+    await expect(field(page, "Code")).toHaveValue("");
+  });
+
+  test("an editor on a page that the browser has kept", async ({ page, api }) => {
     await page.goto(LINKS.reset);
     await button(page, "Continue").click();
     await expect(page.getByRole("heading", { name: "Passkeys" })).toBeVisible();

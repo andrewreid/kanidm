@@ -26,10 +26,9 @@ export function CredentialsPage() {
   const endText = useEndText();
   const [toast, say] = useToast();
   const isUnlocked = privilege.state === "active";
-  const { editor, state } = useCredentialEditor(
-    () => openOwn(uuid),
-    (stopped) => isUnlocked && void stopped.start(),
-  );
+  const { editor, state } = useCredentialEditor(() => openOwn(uuid), {
+    onReturn: (stopped) => isUnlocked && void stopped.start(),
+  });
   const { name } = state;
 
   // Once open, the editor stays open when editing locks again. The server allows that too.

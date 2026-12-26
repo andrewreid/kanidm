@@ -81,7 +81,8 @@
     },
     "changedElsewhere": "Your credentials were changed somewhere else, so your changes weren't saved. Start again.",
     "changes": {
-      "another": "Your last change went through after all. Check the changes, then save again.",
+      "another": "Your last change went through after all. Check the changes, then save.",
+      "check": "Check",
       "backupCodesCreated": "backup codes created",
       "backupCodesRemoved": "backup codes removed",
       "passkeysAdded_one": "{{count}} passkey added",
@@ -102,7 +103,8 @@
       "totpRemoved_one": "{{count}} authenticator removed",
       "totpRemoved_other": "{{count}} authenticators removed",
       "unixPasswordChanged": "UNIX password changed",
-      "unixPasswordRemoved": "UNIX password removed"
+      "unixPasswordRemoved": "UNIX password removed",
+      "unsure": "Your last change may be missing here."
     },
     "discard": {
       "action": "Discard",

@@ -443,15 +443,41 @@ test("changes in progress can't be saved yet", async ({ page, api }) => {
   resolve();
   await expect(alert(page)).toContainText("Can't reach the server");
 
-  await button(page, "Save changes").click();
+  await button(page, "Check").click();
   await expect(alert(page)).toHaveText(
-    "Your last change went through after all. Check the changes, then save again.",
+    "Your last change went through after all. Check the changes, then save.",
   );
   await expect(changes(page)).toContainText("1 passkey removed, 1 SSH key removed");
   expect(api.credentials.requests.map(({ action }) => action)).not.toContain("_commit");
   await button(page, "Save changes").click();
   await expect(page.getByText("Credentials saved")).toBeVisible();
   expect(api.credentials.saved).toMatchObject({ passkeys: [], sshkeys: {} });
+});
+
+test("the answer to the only change is lost", async ({ page, api }) => {
+  api.unlock();
+  await open(page);
+  api.credentials.answers.push(unreachable);
+  await button(page, "Remove passkey MacBook").click();
+  await expect(changes(page)).toContainText("Your last change may be missing here.");
+  await expect(button(page, "Save changes")).toHaveCount(0);
+  // The server did not get it.
+  await button(page, "Check").click();
+  await expect(changes(page)).toHaveCount(0);
+  await expect(alert(page)).toHaveCount(0);
+  await expect(page.getByRole("heading", { level: 1 })).toBeFocused();
+
+  api.credentials.answers.push(api.credentials.lose);
+  await button(page, "Remove passkey MacBook").click();
+  api.credentials.answers.push(unreachable);
+  await button(page, "Check").click();
+  await expect(alert(page)).toContainText("Can't reach the server");
+  await button(page, "Check").click();
+  await expect(changes(page)).toContainText("1 passkey removed");
+  await expect(button(page, "Save changes")).toBeFocused();
+  await button(page, "Save changes").click();
+  await expect(page.getByText("Credentials saved")).toBeVisible();
+  expect(api.credentials.saved.passkeys).toEqual([]);
 });
 
 test("a problem with saving shows beside the button", async ({ page, api }) => {

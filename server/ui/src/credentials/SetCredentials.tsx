@@ -30,16 +30,15 @@ export function SetCredentials({ initialCode, startsAtOnce = false }: Props) {
   // The editor keeps the first function that it gets.
   const latestCode = useRef(initialCode);
   const [hasLeft, setHasLeft] = useState(false);
-  const [returns, setReturns] = useState(0);
-  const { editor, state } = useCredentialEditor(
-    () => openWithCode(latestCode.current),
-    () => {
-      // This can be somebody else, who must not get the code or use it by going back.
+  const [hides, setHides] = useState(0);
+  const { editor, state } = useCredentialEditor(() => openWithCode(latestCode.current), {
+    onHide: () => {
+      // Somebody else can come back to this page, and must not get the code or use it.
       latestCode.current = "";
       setCode("");
-      setReturns((count) => count + 1);
+      setHides((count) => count + 1);
     },
-  );
+  });
 
   useEffect(() => {
     if (startsAtOnce) {
@@ -92,7 +91,7 @@ export function SetCredentials({ initialCode, startsAtOnce = false }: Props) {
   return (
     <PublicLayout>
       <CodeForm
-        key={returns}
+        key={hides}
         initialCode={code}
         state={state}
         onSubmit={(value) => {
