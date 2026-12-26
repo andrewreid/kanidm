@@ -180,6 +180,7 @@ impl CredHandlerOAuth2Client {
         let code_verifier = Some(self.pkce_secret.verifier().to_string());
 
         let grant_type_req = GrantTypeReq::AuthorizationCode {
+            resource: Vec::new(),
             code: code.into(),
             redirect_uri: self.client_redirect_url.clone(),
             code_verifier,

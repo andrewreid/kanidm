@@ -83,7 +83,7 @@ pub(crate) struct ResolvedAccountPolicy {
 }
 
 impl ResolvedAccountPolicy {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test"))]
     pub(crate) fn test_policy() -> Self {
         ResolvedAccountPolicy {
             privilege_expiry: DEFAULT_AUTH_PRIVILEGE_EXPIRY,

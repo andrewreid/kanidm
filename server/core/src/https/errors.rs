@@ -63,6 +63,15 @@ impl IntoResponse for WebError {
                     ],
                 )
                     .into_response(),
+                Oauth2Error::TemporarilyUnavailable => (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    [(ACCESS_CONTROL_ALLOW_ORIGIN, "*")],
+                    Json(ErrorResponse {
+                        error: error.to_string(),
+                        ..Default::default()
+                    }),
+                )
+                    .into_response(),
                 Oauth2Error::InvalidToken => (
                     StatusCode::UNAUTHORIZED,
                     [
@@ -99,6 +108,9 @@ impl IntoResponse for WebError {
                 .into_response(),
             WebError::OperationError(inner) => {
                 let (code, headers) = match &inner {
+                    OperationError::TemporarilyUnavailable => {
+                        (StatusCode::SERVICE_UNAVAILABLE, None)
+                    }
                     OperationError::NotAuthenticated | OperationError::SessionExpired => {
                         // https://datatracker.ietf.org/doc/html/rfc7235#section-4.1
                         (
@@ -163,6 +175,47 @@ impl IntoResponse for WebError {
 #[cfg(test)]
 mod tests {
     use kanidm_proto::attribute::Attribute;
+
+    #[tokio::test]
+    async fn temporary_error_mapping_preserves_status_body_and_headers() {
+        use super::*;
+        for (error, expected) in [
+            (
+                WebError::OAuth2(Oauth2Error::TemporarilyUnavailable),
+                serde_json::to_value(ErrorResponse {
+                    error: "temporarily_unavailable".to_string(),
+                    ..Default::default()
+                })
+                .unwrap(),
+            ),
+            (
+                WebError::OperationError(OperationError::TemporarilyUnavailable),
+                serde_json::json!("temporarilyunavailable"),
+            ),
+        ] {
+            let response = error.into_response();
+            assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+            assert!(!response.headers().contains_key(WWW_AUTHENTICATE));
+            assert!(!response.headers().contains_key(hyper::header::RETRY_AFTER));
+            let body = axum::body::to_bytes(response.into_body(), 1024)
+                .await
+                .unwrap();
+            let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(json, expected);
+        }
+        assert_eq!(
+            WebError::OperationError(OperationError::NotAuthenticated)
+                .into_response()
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            WebError::OperationError(OperationError::AccessDenied)
+                .into_response()
+                .status(),
+            StatusCode::FORBIDDEN
+        );
+    }
 
     #[test]
     fn test_attributeuniqueness_error_response() {

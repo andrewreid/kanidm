@@ -67,6 +67,8 @@ pub enum OperationError {
     // Logic errors, or "soft" errors. These are to guide the user or user-interface
     // in some way.
     SessionExpired,
+    /// The local service is temporarily unable to serve this operation.
+    TemporarilyUnavailable,
     DuplicateKey,
     DuplicateLabel,
     EmptyRequest,
@@ -405,6 +407,7 @@ impl OperationError {
     /// Return the message associated with the error if there is one.
     pub fn message(&self) -> Option<String> {
         match self {
+            Self::TemporarilyUnavailable => Some("The service is temporarily unavailable.".into()),
             Self::SessionExpired => None,
             Self::EmptyRequest => None,
             Self::Backend => None,

@@ -917,31 +917,19 @@ pub async fn restore_server_core(
     config: &Configuration,
     dst_path: &Path,
 ) -> Result<(), OperationError> {
-    // An unavailable backup must not alter the database or this host's activation.
-    let input = match std::fs::File::open(dst_path) {
-        Ok(output) => output,
-        Err(err) => {
-            error!(?err, "File::open error reading {}", dst_path.display());
-            return Err(OperationError::FsError);
-        }
-    };
-
-    // Unix permits opening a directory read-only, but it cannot be backup input.
-    // Do not require a regular file: existing non-directory inputs may be pipes.
-    match input.metadata() {
-        Ok(metadata) if metadata.is_dir() => {
-            error!("Backup input is a directory: {}", dst_path.display());
-            return Err(OperationError::FsError);
-        }
-        Ok(_) => {}
-        Err(err) => {
-            error!(
-                ?err,
-                "Unable to inspect backup input {}",
-                dst_path.display()
-            );
-            return Err(OperationError::FsError);
-        }
+    // Inspect backup input before touching a database or creating a DCR hold.
+    let input = std::fs::File::open(dst_path).map_err(|error| {
+        error!(?error, path = %dst_path.display(), "File::open error reading backup input");
+        OperationError::FsError
+    })?;
+    let metadata = input.metadata().map_err(|error| {
+        error!(?error, path = %dst_path.display(), "Unable to inspect backup input");
+        OperationError::FsError
+    })?;
+    // Existing non-directory inputs may be pipes; do not require a regular file.
+    if metadata.is_dir() {
+        error!(path = %dst_path.display(), "Backup input is a directory");
+        return Err(OperationError::FsError);
     }
 
     // If it's an in memory database, we don't need to touch anything
@@ -993,9 +981,9 @@ pub async fn restore_server_core(
         .and_then(|_| retire_restored_designations(config, &mut be_wr_txn))
         .and_then(|_| be_wr_txn.commit());
 
-    if let Err(err) = r {
-        error!("Failed to restore database: {:?}", err);
-        return Err(err);
+    if let Err(error) = r {
+        error!(?error, "Failed to restore database");
+        return Err(error);
     }
     info!("Database loaded successfully");
 
@@ -1550,9 +1538,12 @@ impl Drop for CoreHandle {
 
 #[allow(clippy::result_unit_err)]
 pub async fn create_server_core(
-    config: Configuration,
+    mut config: Configuration,
     config_test: bool,
 ) -> Result<CoreHandle, ()> {
+    config.validate_oauth2_relay().map_err(|reason| {
+        error!(%reason, "Invalid oauth2_relay configuration");
+    })?;
     // Until this point, we probably want to write to the log macro fns.
     let (mut broadcast_tx, _broadcast_rx) = broadcast::channel(4);
 
@@ -1870,9 +1861,14 @@ async fn launch_server_tasks(
         let maybe_repl_ctrl_tx = match &config.repl_config {
             Some(rc) => {
                 // ⚠️  only start the sockets and listeners in non-config-test modes.
-                let repl_server_handles =
-                    repl::create_repl_server(idms_arc.clone(), rc, broadcast_tx.subscribe())
-                        .await?;
+                let repl_server_handles = repl::create_repl_server(
+                    idms_arc.clone(),
+                    rc,
+                    config.oauth2_relay.as_ref(),
+                    server_write_ref.oauth_relay.clone(),
+                    broadcast_tx.subscribe(),
+                )
+                .await?;
 
                 let ReplicationServerHandles {
                     repl_handle,

@@ -15,7 +15,7 @@ use axum::{
     body::Body,
     extract::{
         rejection::{PathRejection, QueryRejection},
-        Path, Query, State,
+        Path, Query, RawQuery, State,
     },
     handler::Handler,
     http::{header::AUTHORIZATION, Request, StatusCode},
@@ -82,7 +82,7 @@ impl EndedTransactions {
 #[derive(Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ConsentDecision {
-    /// From the `consent` step of the same transaction.
+    /// From the `consent` or `dynamic_consent` step of the same transaction.
     consent_token: String,
 }
 
@@ -158,11 +158,22 @@ pub(crate) async fn authorise_begin_get(
     VerifiedClientInformation(client_auth_info): VerifiedClientInformation,
     jar: CookieJar,
     auth_req: Result<Query<AuthorisationRequest>, QueryRejection>,
+    RawQuery(raw): RawQuery,
 ) -> Response {
     let eventid = kopid.eventid;
 
     let result = match auth_req {
-        Ok(Query(auth_req)) => begin(&state, jar, client_auth_info, auth_req, eventid).await,
+        Ok(Query(auth_req)) => {
+            begin(
+                &state,
+                jar,
+                client_auth_info,
+                auth_req,
+                oauth2::authorisation_query_capture(raw.as_deref()),
+                eventid,
+            )
+            .await
+        }
         Err(_) => {
             // The reason can contain the values of the parameters.
             warn!("A parameter of the authorisation request is missing or malformed");
@@ -181,12 +192,14 @@ async fn begin(
     jar: CookieJar,
     client_auth_info: ClientAuthInfo,
     auth_req: AuthorisationRequest,
+    capture: kanidm_proto::oauth2::DpopJktCapture,
     eventid: Uuid,
 ) -> Result<Response, OperationError> {
-    let transaction = AuthoriseTransaction::new(auth_req, duration_from_epoch_now());
-    let step = state
+    let transaction =
+        AuthoriseTransaction::new(auth_req, duration_from_epoch_now()).with_dpop_jkt(capture);
+    let (transaction, step) = state
         .qe_r_ref
-        .handle_oauth2_transaction(client_auth_info, &transaction, eventid)
+        .handle_oauth2_transaction_begin(client_auth_info, transaction, eventid)
         .await?;
 
     match step {
@@ -194,10 +207,11 @@ async fn begin(
         AuthoriseStep::Login { .. }
         | AuthoriseStep::Verify { .. }
         | AuthoriseStep::Consent { .. }
+        | AuthoriseStep::DynamicConsent { .. }
         | AuthoriseStep::Denied { .. } => {
             let jar = cookies::add_authorise(jar, state, &transaction).inspect_err(|_| {
                 warn!(
-                    client_id = %transaction.client_id(),
+                    transaction = %transaction.id(),
                     "Unable to store the authorisation request. Its state, nonce and other parameters may be too long"
                 );
             })?;

@@ -82,7 +82,17 @@ fn authorise_endpoints() {
         .iter()
         .map(|step| step["properties"]["step"]["enum"][0].as_str().unwrap())
         .collect();
-    assert_eq!(steps, ["login", "verify", "consent", "redirect", "denied"]);
+    assert_eq!(
+        steps,
+        [
+            "login",
+            "verify",
+            "consent",
+            "dynamic_consent",
+            "redirect",
+            "denied"
+        ]
+    );
 }
 
 #[test]

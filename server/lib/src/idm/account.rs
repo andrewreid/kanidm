@@ -22,8 +22,8 @@ use kanidm_lib_crypto::CryptoPolicy;
 use kanidm_proto::{
     internal::{CredentialStatus, UatPurpose, UiHint, UserAuthToken},
     v1::{
-        OAuth2Session as ProtoOAuth2Session, UatStatus, UatStatusState, UnixGroupToken,
-        UnixUserToken,
+        OAuth2DynamicSession, OAuth2Session as ProtoOAuth2Session, UatStatus, UatStatusState,
+        UnixGroupToken, UnixUserToken,
     },
 };
 use kanidmd_lib_bindings::session::AuthenticatedSessionMetadata;
@@ -1246,6 +1246,10 @@ impl IdmServerProxyReadTransaction<'_> {
             .map(|session_map| {
                 session_map
                     .iter()
+                    // An unfinished authorisation isn't a session yet.
+                    .filter(|(_, session)| {
+                        !session.dynamic.as_ref().is_some_and(|grant| grant.pending)
+                    })
                     .filter(|(_, session)| {
                         !lse.active_only
                             || match session.state {
@@ -1301,6 +1305,12 @@ impl IdmServerProxyReadTransaction<'_> {
                     .get(&s.rs_uuid)
                     .cloned()
                     .unwrap_or_else(|| s.rs_uuid.to_string()),
+                dynamic: s.dynamic.as_ref().map(|grant| OAuth2DynamicSession {
+                    registration: grant.registration,
+                    unverified_label: grant.label.clone(),
+                    scopes: grant.scopes.clone(),
+                    authorised_at: grant.authorised_at,
+                }),
             })
             .collect())
     }

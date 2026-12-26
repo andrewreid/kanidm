@@ -722,6 +722,65 @@ pub enum DbValueOauth2Session {
         #[serde(rename = "r")]
         rs_uuid: Uuid,
     },
+    /// Required provenance for format-2 dynamic grants. Not a mixed-version activation gate.
+    V5 {
+        #[serde(rename = "u")]
+        refer: Uuid,
+        #[serde(rename = "p")]
+        parent: Option<Uuid>,
+        #[serde(rename = "e")]
+        state: DbValueSessionStateV1,
+        #[serde(rename = "i")]
+        issued_at: String,
+        #[serde(rename = "r")]
+        rs_uuid: Uuid,
+        #[serde(rename = "f")]
+        profile: crate::value::OAuth2DynamicProfile,
+        #[serde(rename = "d")]
+        dynamic: Box<DbValueOauth2DynamicGrant>,
+    },
+    /// Only for historical dynamically registered clients.
+    V4 {
+        #[serde(rename = "u")]
+        refer: Uuid,
+        #[serde(rename = "p")]
+        parent: Option<Uuid>,
+        #[serde(rename = "e")]
+        state: DbValueSessionStateV1,
+        #[serde(rename = "i")]
+        issued_at: String,
+        #[serde(rename = "r")]
+        rs_uuid: Uuid,
+        #[serde(rename = "d")]
+        dynamic: Box<DbValueOauth2DynamicGrant>,
+    },
+}
+
+#[skip_serializing_none]
+#[derive(Serialize, Deserialize, Debug, PartialEq, Eq)]
+pub struct DbValueOauth2DynamicGrant {
+    #[serde(rename = "v", default)]
+    pub(crate) eligibility: Option<BTreeMap<Uuid, Cid>>,
+    #[serde(rename = "b", default)]
+    pub(crate) binding: Option<crate::value::OAuth2ProofBinding>,
+    #[serde(rename = "c")]
+    pub client_digest: Vec<u8>,
+    #[serde(rename = "r")]
+    pub registration: Uuid,
+    #[serde(rename = "g")]
+    pub generation: Uuid,
+    #[serde(rename = "k")]
+    pub key_id: String,
+    #[serde(rename = "a")]
+    pub authorised_at: String,
+    #[serde(rename = "s")]
+    pub scopes: BTreeSet<String>,
+    #[serde(rename = "l")]
+    pub label: Option<String>,
+    #[serde(rename = "p")]
+    pub pending: bool,
+    #[serde(rename = "w", default)]
+    pub(crate) writer: Option<Uuid>,
 }
 
 // Internal representation of an image
@@ -886,6 +945,8 @@ pub enum DbValueSetV2 {
     JwsKeyRs256(Vec<Zeroizing<Vec<u8>>>),
     #[serde(rename = "OZ")]
     Oauth2Session(Vec<DbValueOauth2Session>),
+    #[serde(rename = "OD")]
+    Oauth2DcrState(crate::value::OAuth2DcrState),
     #[serde(rename = "UH")]
     UiHint(Vec<u16>),
     #[serde(rename = "TO")]
@@ -981,6 +1042,7 @@ impl DbValueSetV2 {
             | DbValueSetV2::UuidSingle(_)
             | DbValueSetV2::Json(_)
             | DbValueSetV2::Message(_)
+            | DbValueSetV2::Oauth2DcrState(_)
             | DbValueSetV2::AsymmetricAlg(_) => 1,
         }
     }
@@ -997,7 +1059,43 @@ mod tests {
     use serde_with::skip_serializing_none;
     use uuid::Uuid;
 
-    use super::{DbBackupCodeV1, DbCred, DbPasswordV1, DbTotpV1, DbWebauthnV1};
+    use super::{
+        DbBackupCodeV1, DbCred, DbPasswordV1, DbTotpV1, DbValueOauth2Session, DbWebauthnV1,
+    };
+
+    #[test]
+    fn test_oauth2_session_v4_storage_fixture() {
+        let json = serde_json::json!({
+            "V4": {
+                "u": "00000000-0000-0000-0000-000000000001",
+                "p": "00000000-0000-0000-0000-000000000002",
+                "e": "nv",
+                "i": "1970-01-01T00:00:00Z",
+                "r": "00000000-0000-0000-0000-000000000003",
+                "d": {
+                    "v": {},
+                    "c": [1, 2, 3],
+                    "r": "00000000-0000-0000-0000-000000000004",
+                    "g": "00000000-0000-0000-0000-000000000005",
+                    "k": "synthetic-key",
+                    "a": "1970-01-01T00:00:00Z",
+                    "s": ["openid"],
+                    "l": "Synthetic client",
+                    "p": false,
+                    "w": "00000000-0000-0000-0000-000000000006"
+                }
+            }
+        });
+        let session: DbValueOauth2Session = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&session).unwrap(), json);
+        // Captured from the unboxed V4 representation. Boxing must preserve both formats.
+        let cbor = general_purpose::STANDARD.decode("oWJWNKZhdVAAAAAAAAAAAAAAAAAAAAABYXBQAAAAAAAAAAAAAAAAAAAAAmFlYm52YWl0MTk3MC0wMS0wMVQwMDowMDowMFphclAAAAAAAAAAAAAAAAAAAAADYWSqYXagYWODAQIDYXJQAAAAAAAAAAAAAAAAAAAABGFnUAAAAAAAAAAAAAAAAAAAAAVha21zeW50aGV0aWMta2V5YWF0MTk3MC0wMS0wMVQwMDowMDowMFphc4Fmb3BlbmlkYWxwU3ludGhldGljIGNsaWVudGFw9GF3UAAAAAAAAAAAAAAAAAAAAAY=").unwrap();
+        assert_eq!(serde_cbor::to_vec(&session).unwrap(), cbor);
+        assert_eq!(
+            serde_cbor::from_slice::<DbValueOauth2Session>(&cbor).unwrap(),
+            session
+        );
+    }
 
     fn dbcred_type_default_pw() -> DbCredTypeV1 {
         DbCredTypeV1::Pw

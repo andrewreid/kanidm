@@ -54,6 +54,7 @@ pub use self::{
     message::ValueSetMessage,
     nsuniqueid::ValueSetNsUniqueId,
     oauth::{OauthClaimMapping, ValueSetOauthClaimMap, ValueSetOauthScope, ValueSetOauthScopeMap},
+    oauth2_dcr::ValueSetOauth2DcrState,
     s256::ValueSetSha256,
     secret::ValueSetSecret,
     session::{ValueSetApiTokenSet, ValueSetOauth2Session, ValueSetSession},
@@ -92,6 +93,7 @@ mod key_internal;
 mod message;
 mod nsuniqueid;
 mod oauth;
+mod oauth2_dcr;
 mod s256;
 mod secret;
 mod session;
@@ -618,6 +620,10 @@ pub trait ValueSetT: std::fmt::Debug + DynClone {
         None
     }
 
+    fn as_oauth2_dcr_state(&self) -> Option<&crate::value::OAuth2DcrState> {
+        None
+    }
+
     fn as_oauth2session_map(&self) -> Option<&BTreeMap<Uuid, OAuth2Session>> {
         debug_assert!(false);
         None
@@ -896,6 +902,7 @@ pub fn from_result_value_iter(
         Value::SecretValue(u) => ValueSetSecret::new(u),
         Value::Spn(n, d) => ValueSetSpn::new((n, d)),
         Value::Cid(u) => ValueSetCid::new(u),
+        Value::OAuth2DcrState(state) => ValueSetOauth2DcrState::new(state),
         Value::JsonFilt(u) => ValueSetJsonFilter::new(u),
         Value::Nsuniqueid(u) => ValueSetNsUniqueId::new(u),
         Value::Url(u) => ValueSetUrl::new(u),
@@ -969,6 +976,7 @@ pub fn from_value_iter(mut iter: impl Iterator<Item = Value>) -> Result<ValueSet
         Value::SecretValue(u) => ValueSetSecret::new(u),
         Value::Spn(n, d) => ValueSetSpn::new((n, d)),
         Value::Cid(u) => ValueSetCid::new(u),
+        Value::OAuth2DcrState(state) => ValueSetOauth2DcrState::new(state),
         Value::JsonFilt(u) => ValueSetJsonFilter::new(u),
         Value::Nsuniqueid(u) => ValueSetNsUniqueId::new(u),
         Value::Url(u) => ValueSetUrl::new(u),
@@ -1074,6 +1082,7 @@ pub fn from_db_valueset_v2(dbvs: DbValueSetV2) -> Result<ValueSet, OperationErro
         DbValueSetV2::Session(set) => ValueSetSession::from_dbvs2(&set),
         DbValueSetV2::ApiTokenSet(set) => ValueSetApiTokenSet::from_dbvs2(set),
         DbValueSetV2::Oauth2Session(set) => ValueSetOauth2Session::from_dbvs2(set),
+        DbValueSetV2::Oauth2DcrState(state) => ValueSetOauth2DcrState::from_dbvs2(state),
         DbValueSetV2::JwsKeyEs256(set) => ValueSetJwsKeyEs256::from_dbvs2(&set),
         DbValueSetV2::JwsKeyRs256(set) => ValueSetJwsKeyEs256::from_dbvs2(&set),
         DbValueSetV2::UiHint(set) => ValueSetUiHint::from_dbvs2(set),

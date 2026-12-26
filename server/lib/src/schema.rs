@@ -295,7 +295,7 @@ impl SchemaAttribute {
 
             // SyntaxType::Json => matches!(v, PartialValue::Json),
             // Should not be queried
-            SyntaxType::Json | SyntaxType::Message => false,
+            SyntaxType::Json | SyntaxType::Message | SyntaxType::Oauth2DcrState => false,
         };
         if r {
             Ok(())
@@ -368,6 +368,9 @@ impl SchemaAttribute {
                 SyntaxType::Session => matches!(v, Value::Session(_, _)),
                 SyntaxType::ApiToken => matches!(v, Value::ApiToken(_, _)),
                 SyntaxType::Oauth2Session => matches!(v, Value::OAuth2Session(_, _)),
+                SyntaxType::Oauth2DcrState => {
+                    matches!(v, Value::OAuth2DcrState(state) if state.validate())
+                }
                 SyntaxType::JwsKeyEs256 => matches!(v, Value::JwsKeyEs256(_)),
                 SyntaxType::JwsKeyRs256 => matches!(v, Value::JwsKeyRs256(_)),
                 SyntaxType::UiHint => matches!(v, Value::UiHint(_)),

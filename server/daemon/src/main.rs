@@ -41,6 +41,15 @@ use kanidmd_core::{
     scim_outbound::ActivationStore,
     vacuum_server_core, verify_server_core, CoreAction,
 };
+use kanidmd_lib::{
+    be::{
+        dcr_restore::{
+            DcrCopyDeclaration, DcrRecoveryAttestation, DcrRecoveryError, DcrRecoveryResolution,
+        },
+        Backend,
+    },
+    prelude::Uuid,
+};
 use serde::Serialize;
 use sketching::{pipeline::TracingPipelineGuard, tracing_forest::util::*};
 use std::{fmt, io::Read, path::PathBuf, process::ExitCode};
@@ -71,6 +80,78 @@ fn display_json_success_output<T: Serialize>(data: T) {
         "output": data,
     });
     println!("{json_output}");
+}
+
+fn display_dcr_recovery_error(error: &DcrRecoveryError) -> ExitCode {
+    // Deliberately omit wrapped storage errors and supplied request values.
+    let reason = match error {
+        DcrRecoveryError::InvalidArguments => "InvalidArguments",
+        DcrRecoveryError::InvalidMetadata => "InvalidMetadata",
+        DcrRecoveryError::NotHeld => "NotHeld",
+        DcrRecoveryError::HoldMismatch => "HoldMismatch",
+        DcrRecoveryError::StorageFailure(_) => "StorageFailure",
+    };
+    println!(
+        "{}",
+        serde_json::json!({ "status": "error", "reason": reason })
+    );
+    ExitCode::FAILURE
+}
+
+fn dcr_recovery(config: &Configuration, command: &DcrRecoveryCommand) -> ExitCode {
+    let Some(database) = config.db_path.as_deref() else {
+        error!("An existing on-disk database is required for local DCR recovery");
+        return ExitCode::FAILURE;
+    };
+    let result = match command {
+        DcrRecoveryCommand::Status => Backend::dcr_restore_inspection_at_path(database)
+            .map_err(DcrRecoveryError::StorageFailure),
+        DcrRecoveryCommand::MarkCopy { attest_isolated } => Backend::mark_dcr_copy_at_path(
+            database,
+            &DcrCopyDeclaration {
+                isolated: *attest_isolated,
+            },
+        ),
+        DcrRecoveryCommand::Release {
+            hold_id,
+            evidence_ref,
+            attest_isolated,
+            resolution,
+            attest_recovery_complete,
+        } => {
+            let Ok(hold_id) = Uuid::parse_str(hold_id) else {
+                return display_dcr_recovery_error(&DcrRecoveryError::InvalidArguments);
+            };
+            let resolution = match resolution {
+                DcrRecoveryResolutionOpt::Reconciled => DcrRecoveryResolution::Reconciled,
+                DcrRecoveryResolutionOpt::Invalidated => DcrRecoveryResolution::Invalidated,
+            };
+            #[cfg(unix)]
+            let operator_uid = Some(get_effective_uid());
+            #[cfg(not(unix))]
+            let operator_uid = None;
+            Backend::release_dcr_restore_at_path(
+                database,
+                hold_id,
+                &DcrRecoveryAttestation {
+                    isolated: *attest_isolated,
+                    recovery_complete: *attest_recovery_complete,
+                    evidence_ref: evidence_ref.clone(),
+                    resolution,
+                    operator_uid,
+                },
+            )
+        }
+    };
+    match result {
+        Ok(inspection) => {
+            // Mutation APIs return their committed result. Never reinspect optional
+            // identity metadata or risk reporting failure after a successful write.
+            display_json_success_output(inspection);
+            ExitCode::SUCCESS
+        }
+        Err(error) => display_dcr_recovery_error(&error),
+    }
 }
 
 fn display_json_error<E, M>(error: E, message: M)
@@ -495,26 +576,49 @@ async fn scripting_command(cmd: ScriptingCommand, config: Configuration) -> Exit
 // We have to do this because we can't use tracing until we've started the logging pipeline, and we can't start the logging pipeline until the tokio runtime's doing its thing.
 async fn start_daemon(opt: KanidmdParser, config: Configuration) -> ExitCode {
     // Local metadata maintenance must stay offline, including any telemetry exporter.
-    let offline_local_metadata = matches!(
+    let dcr_recovery_command = matches!(
         opt.commands,
         KanidmdOpt::Database {
-            commands: DbCommands::MarkScimRestored
+            commands: DbCommands::DcrRecovery { .. }
         }
     );
+    let offline_local_metadata = dcr_recovery_command
+        || matches!(
+            opt.commands,
+            KanidmdOpt::Database {
+                commands: DbCommands::MarkScimRestored
+            }
+        );
     let telemetry = if offline_local_metadata {
         &None
     } else {
         &config.otel_grpc_endpoint
     };
 
-    let (provider, logging_subscriber) =
+    let (provider, logging_subscriber) = if dcr_recovery_command {
+        // Keep the machine-readable local inspection alone on stdout. This local
+        // subscriber has no exporter and never reads telemetry environment values.
+        let filter = sketching::tracing_subscriber::EnvFilter::builder()
+            .with_default_directive(config.log_level.into())
+            .parse_lossy("");
+        let subscriber = sketching::tracing_subscriber::fmt()
+            .with_env_filter(filter)
+            .with_writer(std::io::stderr)
+            .with_ansi(false)
+            .finish();
+        (
+            None,
+            Box::new(subscriber) as Box<dyn tracing::Subscriber + Send + Sync>,
+        )
+    } else {
         match sketching::pipeline::start_logging_pipeline(telemetry, config.log_level) {
             Err(err) => {
                 eprintln!("Error starting logger - {err:} - Bailing on startup!");
                 return ExitCode::FAILURE;
             }
             Ok(val) => val,
-        };
+        }
+    };
 
     if let Err(err) = tracing::subscriber::set_global_default(logging_subscriber).map_err(|err| {
         eprintln!("Error starting logger - {err:} - Bailing on startup!");
@@ -542,7 +646,13 @@ async fn start_daemon(opt: KanidmdParser, config: Configuration) -> ExitCode {
     let database = if let Some(db_path) = config.db_path.as_ref() {
         let db_pathbuf = db_path.to_path_buf();
         // We can't check the db_path permissions because it may not exist yet!
-        if let Some(db_parent_path) = db_pathbuf.parent() {
+        if let Some(db_parent_path) = db_pathbuf.parent().map(|parent| {
+            if parent.as_os_str().is_empty() {
+                std::path::Path::new(".")
+            } else {
+                parent
+            }
+        }) {
             if !db_parent_path.exists() {
                 warn!(
                     "DB folder {} may not exist, server startup may FAIL!",
@@ -607,8 +717,8 @@ async fn start_daemon(opt: KanidmdParser, config: Configuration) -> ExitCode {
         | KanidmdOpt::DisableAccount { .. } => None,
         _ => {
             // Normal startup may use legitimate group or root access to the database.
-            // A maintenance user can reuse an existing lock, but only the database
-            // owner may create one or mark a host copy as restored.
+            // Local DCR metadata maintenance still requires the database owner.
+            // New ordinary locks preserve that owner's access for later recovery.
             let can_create = match metadata(database) {
                 Ok(db) => {
                     if offline_local_metadata && !db.is_file() {
@@ -617,8 +727,10 @@ async fn start_daemon(opt: KanidmdParser, config: Configuration) -> ExitCode {
                     }
                     #[cfg(unix)]
                     {
-                        matches!(opt.commands, KanidmdOpt::Server)
-                            || db.uid() == get_effective_uid()
+                        db.uid() == get_effective_uid()
+                            || (!offline_local_metadata
+                                && (matches!(opt.commands, KanidmdOpt::Server)
+                                    || get_effective_uid() == 0))
                     }
                     #[cfg(not(unix))]
                     {
@@ -640,13 +752,31 @@ async fn start_daemon(opt: KanidmdParser, config: Configuration) -> ExitCode {
                 return ExitCode::FAILURE;
             }
             let klock_path = database.with_extension("klock");
-            let flock = match File::options()
-                .write(true)
-                .create(can_create)
-                .truncate(false)
-                .open(&klock_path)
-            {
-                Ok(flock) => flock,
+            // Discover creation atomically; never unlink a persistent lock or
+            // change ownership of an existing lock opened by another process.
+            let opened = if can_create {
+                match File::options()
+                    .write(true)
+                    .create_new(true)
+                    .open(&klock_path)
+                {
+                    Ok(file) => Ok((file, true)),
+                    Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                        File::options()
+                            .write(true)
+                            .open(&klock_path)
+                            .map(|file| (file, false))
+                    }
+                    Err(error) => Err(error),
+                }
+            } else {
+                File::options()
+                    .write(true)
+                    .open(&klock_path)
+                    .map(|file| (file, false))
+            };
+            let (flock, _created) = match opened {
+                Ok(opened) => opened,
                 Err(err) => {
                     error!(
                         "Unable to open the exclusive lock at {}. Run maintenance as the database owner. If ownership changed, stop all database processes and check the owner and permissions of the database and its lock file. Do not delete the lock file",
@@ -669,6 +799,61 @@ async fn start_daemon(opt: KanidmdParser, config: Configuration) -> ExitCode {
                 }
             };
 
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let prepared = (|| -> std::io::Result<()> {
+                    // With no DB yet, this process is SQLite's future creator.
+                    // Keep its actual identity; a later service-user change is
+                    // an explicit operator handoff of both DB and lock.
+                    let database_owner = match metadata(database) {
+                        Ok(owner) => owner,
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+                        Err(error) => return Err(error),
+                    };
+                    let current_uid = get_effective_uid();
+                    if _created {
+                        let uid = (current_uid == 0).then_some(database_owner.uid());
+                        // Best effort: matching group metadata can preserve
+                        // shared access, but is not proof of user membership.
+                        match std::os::unix::fs::fchown(&flock, uid, Some(database_owner.gid())) {
+                            Ok(()) => {
+                                // Never add group writes to an unrelated group
+                                // if aligning the stored database gid failed.
+                                if let Err(error) =
+                                    flock.set_permissions(std::fs::Permissions::from_mode(
+                                        0o600 | (database_owner.mode() & 0o060),
+                                    ))
+                                {
+                                    warn!(?error, "Unable to align the new lock permissions");
+                                }
+                            }
+                            Err(error) => warn!(?error, "Unable to align the new lock owner/group"),
+                        }
+                    }
+                    // Root can recover its own DB; an unprivileged DB owner
+                    // which just opened this handle has directly proven access.
+                    if database_owner.uid() == 0 || database_owner.uid() == current_uid {
+                        return Ok(());
+                    }
+                    let lock = flock.metadata()?;
+                    let shared_rw = (database_owner.mode() & 0o600) >> 3;
+                    let compatible_group =
+                        lock.gid() == database_owner.gid() && lock.mode() & shared_rw == shared_rw;
+                    if lock.uid() != database_owner.uid() && (lock.uid() == 0 || !compatible_group)
+                    {
+                        return Err(std::io::Error::new(
+                            std::io::ErrorKind::PermissionDenied,
+                            "persistent lock needs an explicit database-owner handoff",
+                        ));
+                    }
+                    Ok(())
+                })();
+                if let Err(error) = prepared {
+                    error!(?error, "Unable to preserve database-owner lock access; stop all database processes and repair ownership/permissions without deleting the lock");
+                    return ExitCode::FAILURE;
+                }
+            }
             Some(flock)
         }
     };
@@ -1013,6 +1198,9 @@ async fn kanidm_main(config: Configuration, opt: KanidmdParser) -> ExitCode {
             }
             info!("Cleared local outbound SCIM activations and verified the restore marker. Keep provider access blocked during recovery");
         }
+        KanidmdOpt::Database {
+            commands: DbCommands::DcrRecovery { command },
+        } => return dcr_recovery(&config, command),
         KanidmdOpt::ResumeSchemaPublication { verified_hash } => {
             return submit_admin_req_human(
                 config.adminbindpath.as_str(),

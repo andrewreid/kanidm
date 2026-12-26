@@ -430,6 +430,8 @@ pub trait IdlArcSqliteTransaction {
         idx_key: &str,
     ) -> Result<Option<IDLBitRange>, OperationError>;
 
+    fn dcr_restore_status(&self) -> Result<super::dcr_restore::DcrRestoreStatus, OperationError>;
+
     fn get_db_s_uuid(&self) -> Result<Option<Uuid>, OperationError>;
 
     fn get_db_d_uuid(&self) -> Result<Option<Uuid>, OperationError>;
@@ -488,6 +490,10 @@ impl IdlArcSqliteTransaction for IdlArcSqliteReadTransaction<'_> {
         idx_key: &str,
     ) -> Result<Option<IDLBitRange>, OperationError> {
         get_idl!(self, attr, itype, idx_key)
+    }
+
+    fn dcr_restore_status(&self) -> Result<super::dcr_restore::DcrRestoreStatus, OperationError> {
+        super::dcr_restore::read(&self.db)
     }
 
     fn get_db_s_uuid(&self) -> Result<Option<Uuid>, OperationError> {
@@ -583,6 +589,10 @@ impl IdlArcSqliteTransaction for IdlArcSqliteWriteTransaction<'_> {
         idx_key: &str,
     ) -> Result<Option<IDLBitRange>, OperationError> {
         get_idl!(self, attr, itype, idx_key)
+    }
+
+    fn dcr_restore_status(&self) -> Result<super::dcr_restore::DcrRestoreStatus, OperationError> {
+        super::dcr_restore::read(&self.db)
     }
 
     fn get_db_s_uuid(&self) -> Result<Option<Uuid>, OperationError> {

@@ -108,6 +108,8 @@ impl QueryServerWriteTransaction<'_> {
 
         trace!("modify: candidates -> {:?}", candidates);
 
+        self.guard_oauth2_policies(&me.ident, pre_candidates.iter().map(AsRef::as_ref))?;
+        self.guard_oauth2_policies(&me.ident, candidates.iter())?;
         self.guard_outbound_records(&me.ident, pre_candidates.iter().map(AsRef::as_ref))?;
         self.guard_outbound_records(&me.ident, candidates.iter())?;
         // Did any of the candidates now become masked?
