@@ -9,14 +9,15 @@ import {
   TX,
   ended,
   expect,
+  expectSignedIn,
   json,
   loginStep,
   redirect,
   returnToPage,
   state,
   test as base,
-  unreachable,
   type MockApi,
+  unreachable,
 } from "./api.ts";
 import { Authenticator } from "../authenticator.ts";
 import { checkAccessibility } from "./accessibility.ts";
@@ -95,7 +96,10 @@ test("consent, with the keyboard only", async ({ page, api, visits }) => {
   const main = page.getByRole("main");
   await expect(main).toContainText("You're signed in as alice@example.com Not you?");
   await expect(main).toContainText("Forgejo will be able to see:");
-  await expect(seen(page)).toHaveText(["Your name and username", "Your email address"]);
+  await expect(seen(page)).toHaveText([
+    "Your name and username",
+    "Your email address alice@example.com",
+  ]);
   await expect(main).toContainText("If it asks for anything else later, you'll be asked again.");
   await expect(main).not.toContainText("It also asked for");
   expect(await exposed(page)).not.toContain("synthetic-token");
@@ -145,13 +149,19 @@ test("every known scope, and others by name", async ({ page, api }) => {
   await page.goto(PAGE);
   await expect(seen(page)).toHaveText([
     "Your name and username",
-    "Your email address",
+    "Your email address alice@example.com",
     "The groups you're in",
     "Your SSH public keys",
   ]);
   await expect(page.getByText("It also asked for:")).toHaveText(
     "It also asked for: read, <b>supplement</b>",
   );
+});
+
+test("an account without an email address", async ({ page, api }) => {
+  api.authorise.next = api.authorise.consent({ email: null });
+  await page.goto(PAGE);
+  await expect(seen(page)).toHaveText(["Your name and username", "Your email address"]);
 });
 
 test("a name is only text", async ({ page, api }) => {
@@ -361,7 +371,7 @@ test.describe("switching account", () => {
         await json(null)(route);
       };
       await page.goto(PAGE);
-      await expect(page.getByText("alice@example.com")).toBeVisible();
+      await expect(page.getByText("alice@example.com").first()).toBeVisible();
       await button(page, link).click();
       await expect(heading(page)).toHaveText("Sign in to Example");
       await expect(page.getByText("to continue to Forgejo")).toBeVisible();
@@ -431,7 +441,7 @@ test.describe("consent that can't be used", () => {
 
   test("another account signed in in another tab", async ({ page, api, visits }) => {
     await page.goto(PAGE);
-    await expect(page.getByText("alice@example.com")).toBeVisible();
+    await expect(page.getByText("signed in as alice@example.com")).toBeVisible();
     api.session = json(BOB);
     api.authorise.account = BOB;
     await page.evaluate(returnToPage);
@@ -523,15 +533,15 @@ test.describe("a transaction that has ended", () => {
     await expect(page.getByRole("main")).toContainText(
       "It took too long, or you started another one in this browser. Go back to the application and sign in again.",
     );
-    await expect(page.getByRole("link", { name: "Go to the home page" })).toBeVisible();
+    await expect(page.getByRole("link", { name: "Go to applications" })).toBeVisible();
   }
 
   test("before the page opened", async ({ page, api }) => {
     api.authorise.next = ended;
     await page.goto(PAGE);
     await expectEnded(page);
-    await page.getByRole("link", { name: "Go to the home page" }).click();
-    await expect(heading(page)).toHaveText("Welcome, Alice");
+    await page.getByRole("link", { name: "Go to applications" }).click();
+    await expectSignedIn(page);
   });
 
   test("replaced in another tab", async ({ page, api, visits }) => {
@@ -648,7 +658,7 @@ test.describe("an invalid request", () => {
       "It sent a request that the server doesn't accept. Give its administrator this operation ID:",
     );
     await expect(main).toContainText(OPERATION_ID);
-    await expect(page.getByRole("link", { name: "Go to the home page" })).toBeVisible();
+    await expect(page.getByRole("link", { name: "Go to applications" })).toBeVisible();
   });
 
   for (const opid of ["Call 555-0100", "<b>x</b>", `${OPERATION_ID}0`, ""]) {

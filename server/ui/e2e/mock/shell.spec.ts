@@ -1,7 +1,7 @@
 import type { Page } from "@playwright/test";
 import { CONTENT_SECURITY_POLICY } from "../../dev/settings.ts";
 import { NARROW, checkAccessibility as check } from "./accessibility.ts";
-import { ALICE, SITE, expect, json, test, unreachable } from "./api.ts";
+import { ALICE, SITE, expect, expectSignedIn, json, test, unreachable } from "./api.ts";
 
 const heading = (page: Page) => page.getByRole("heading", { level: 1 });
 const navigation = (page: Page) => page.getByRole("navigation", { name: "Main menu" });
@@ -20,7 +20,7 @@ test("the policy is enforced", async ({ page, problems }) => {
 
 test("navigation", async ({ page }) => {
   await page.goto("/ui/");
-  await expect(navigation(page).getByRole("link", { name: "Home" })).toHaveAttribute(
+  await expect(navigation(page).getByRole("link", { name: "Applications" })).toHaveAttribute(
     "aria-current",
     "page",
   );
@@ -33,32 +33,32 @@ test("navigation", async ({ page }) => {
   await page.reload();
   await expect(heading(page)).toHaveText("Credentials");
   await page.goBack();
-  await expect(heading(page)).toHaveText("Welcome, Alice");
+  await expectSignedIn(page);
 
   await page.goto("/ui/credentials");
-  await navigation(page).getByRole("link", { name: "Home" }).click();
+  await navigation(page).getByRole("link", { name: "Applications" }).click();
   await expect(page).toHaveURL(/\/ui\/?$/);
   await page.reload();
-  await expect(heading(page)).toHaveText("Welcome, Alice");
+  await expectSignedIn(page);
 });
 
 test("navigation shows only what the session supports", async ({ page, api }) => {
   // Including hints that this client doesn't know.
   api.session = json({ ...ALICE, ui_hints: ["posixaccount", "future"] });
   await page.goto("/ui/");
-  await expect(navigation(page).getByRole("link")).toHaveText(["Home"]);
+  await expect(navigation(page).getByRole("link")).toHaveText(["Applications", "Profile"]);
 });
 
 test("address without a trailing slash", async ({ page }) => {
   expect((await page.goto("/ui"))?.status()).toBe(200);
-  await expect(heading(page)).toHaveText("Welcome, Alice");
+  await expectSignedIn(page);
 });
 
 test("page not found", async ({ page }) => {
   await page.goto("/ui/missing/page");
   await expect(heading(page)).toHaveText("Page not found");
-  await page.getByRole("link", { name: "Go to the home page" }).click();
-  await expect(heading(page)).toHaveText("Welcome, Alice");
+  await page.getByRole("link", { name: "Go to applications" }).click();
+  await expectSignedIn(page);
 });
 
 test("theme", async ({ page }) => {

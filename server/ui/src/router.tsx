@@ -8,13 +8,19 @@ import {
 import type { TFunction } from "i18next";
 import { parseUuid } from "@/api/uuid";
 import { PublicLayout } from "@/layout/PublicLayout";
+import { ApplicationsPage } from "@/pages/ApplicationsPage";
 import { AuthoriseFailedPage, AuthorisePage } from "@/pages/AuthorisePage";
 import { CredentialsPage } from "@/pages/CredentialsPage";
 import { ErrorPage } from "@/pages/ErrorPage";
 import { ExternalFailedPage } from "@/pages/ExternalFailedPage";
-import { HomePage } from "@/pages/HomePage";
 import { LoginPage } from "@/pages/LoginPage";
 import { NotFoundPage } from "@/pages/NotFoundPage";
+import { ProfilePage } from "@/pages/ProfilePage";
+import { RecoverPage } from "@/pages/RecoverPage";
+import { ResetPage } from "@/pages/ResetPage";
+import { RevokePage } from "@/pages/RevokePage";
+import { SignupPage } from "@/pages/SignupPage";
+import { VerifySignupPage } from "@/pages/VerifySignupPage";
 import { SessionGate } from "@/session/SessionGate";
 
 const rootRoute = createRootRoute();
@@ -35,11 +41,18 @@ const sessionRoute = createRoute({
   ),
 });
 
-const homeRoute = createRoute({
+const applicationsRoute = createRoute({
   getParentRoute: () => sessionRoute,
   path: "/",
-  component: HomePage,
-  staticData: { title: (t) => t("app.home") },
+  component: ApplicationsPage,
+  staticData: { title: (t) => t("applications.title") },
+});
+
+const profileRoute = createRoute({
+  getParentRoute: () => sessionRoute,
+  path: "/profile",
+  component: ProfilePage,
+  staticData: { title: (t) => t("profile.title") },
 });
 
 const credentialsRoute = createRoute({
@@ -94,14 +107,50 @@ const authoriseFailedRoute = createRoute({
   validateSearch: validateOperationId,
 });
 
+const recoverRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/recover",
+  component: RecoverPage,
+});
+
+const signupRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/signup",
+  component: SignupPage,
+});
+
+// `takeLinkToken` has removed the tokens from these addresses.
+const verifySignupRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/signup/verify",
+  component: VerifySignupPage,
+});
+
+const resetRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/reset",
+  component: ResetPage,
+});
+
+const revokeRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/revoke",
+  component: RevokePage,
+});
+
 export function createAppRouter() {
   return createRouter({
     routeTree: rootRoute.addChildren([
-      sessionRoute.addChildren([homeRoute, credentialsRoute, notFoundRoute]),
+      sessionRoute.addChildren([applicationsRoute, profileRoute, credentialsRoute, notFoundRoute]),
       loginRoute,
       externalFailedRoute,
       authoriseRoute,
       authoriseFailedRoute,
+      recoverRoute,
+      signupRoute,
+      verifySignupRoute,
+      resetRoute,
+      revokeRoute,
     ]),
     basepath: "/ui",
     defaultErrorComponent: ({ error, reset }: ErrorComponentProps) => (

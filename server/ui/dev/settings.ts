@@ -34,6 +34,8 @@ export interface Logins {
   domainAdministrator: Login;
   /** Someone who has to unlock editing to make changes. */
   person: Login;
+  /** The same, with a POSIX account, so they can have SSH keys and a UNIX password. */
+  posixPerson: Login;
 }
 
 /**

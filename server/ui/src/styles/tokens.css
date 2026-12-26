@@ -23,6 +23,8 @@
   --link: #2b4aa0;
   --destructive: #b3261e;
   --destructive-soft: #fcebea;
+  /* Behind white text, the same in both themes. */
+  --destructive-solid: #b3261e;
   --success: #1d6b45;
   --success-soft: #e2f3ea;
   --border: #d9deea;
@@ -49,8 +51,15 @@
   /* The background of pages without a session, the same in both themes. */
   --hero: #2a3455;
   --hero-line: #ffffff1c;
+  --hero-foreground: #ffffff;
+  --hero-muted: #ccd5ef;
   /* Behind the logo, which is made for a light background. */
   --logo: #ffffff;
+
+  /* Messages that disappear by themselves, the same in both themes. */
+  --toast: #1b2340;
+  --toast-foreground: #ffffff;
+  --toast-border: #56618a;
 }
 
 .dark {
@@ -97,9 +106,13 @@
   --spacing-sidebar: 15.5rem;
   --container-page: 66.25rem;
   --container-message: 26.25rem;
+  /* A page without the sidebar. */
+  --container-narrow-page: 53.75rem;
+  --container-form: 35rem;
   --container-dialog: 28.75rem;
 
   --shadow-dialog: 0 1.5rem 3.75rem #0c102059;
+  --shadow-floating: 0 0.625rem 1.875rem #0c102033;
 }
 
 @theme inline {
@@ -120,6 +133,7 @@
   --color-link: var(--link);
   --color-destructive: var(--destructive);
   --color-destructive-soft: var(--destructive-soft);
+  --color-destructive-solid: var(--destructive-solid);
   --color-success: var(--success);
   --color-success-soft: var(--success-soft);
   --color-border: var(--border);
@@ -139,5 +153,10 @@
   --color-sidebar-muted: var(--sidebar-muted);
   --color-hero: var(--hero);
   --color-hero-line: var(--hero-line);
+  --color-hero-foreground: var(--hero-foreground);
+  --color-hero-muted: var(--hero-muted);
   --color-logo: var(--logo);
+  --color-toast: var(--toast);
+  --color-toast-foreground: var(--toast-foreground);
+  --color-toast-border: var(--toast-border);
 }

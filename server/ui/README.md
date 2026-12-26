@@ -42,12 +42,13 @@ certificate: `kanidmd` sends `Strict-Transport-Security`, which browsers then ap
 Sign in with one of the synthetic accounts, whose passwords are in `.kanidmd/logins.json`:
 
 - `alice` is a person, who has to unlock editing to make changes.
+- `bob` is the same, with a POSIX account. Only such people can have SSH keys and a UNIX password.
 - `idm_admin` is the built-in administrator of people and groups. Its sessions can always make changes.
 - `admin` is the built-in administrator of the domain, who configures external providers.
 
-To try other methods, add credentials to `alice` in the current UI at <https://localhost:8453/ui/profile>. Browsers
-share cookies between the ports of a host, so you are signed in there too. A passkey has to be added in this client,
-which is not possible yet: `kanidmd` only accepts passkeys from its configured origin, `https://localhost:5173`.
+To try other methods, add them on the credentials page. Requesting an account and recovering one are turned on, but the
+development `kanidmd` sends no email. To try the page that sets credentials with a link, use "Use another device" on the
+credentials page.
 
 ### Applications
 
@@ -88,6 +89,9 @@ Install the browser once with `pnpm exec playwright install chromium`. Stop `pnp
 | `src/api`           | Requests, and models that validate every response                                       |
 | `src/login`         | Signing in, unlocking editing and verifying, and the addresses to return to afterwards  |
 | `src/authorise`     | Signing in to an application, and consent                                               |
+| `src/credentials`   | Preparing changes to credentials, and saving them together                              |
+| `src/profile`       | Editing the details of a person                                                         |
+| `src/account`       | Requesting and recovering an account, and the links in email                            |
 | `src/session`       | The current session, signing out, and removing the data of an account                   |
 | `src/layout`        | The sidebar, top bar and messages, and the page used without a session                  |
 | `src/pages`         | One component for each page                                                             |

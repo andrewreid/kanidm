@@ -48,7 +48,7 @@ export function EditingStatus({ privilege, checkedAt }: Props) {
         </p>
       )}
       {privilege.state === "reauth_required" && (
-        <Button variant="outline" onClick={unlock}>
+        <Button variant="outline" onClick={() => unlock()}>
           <LockIcon className="size-4.5" strokeWidth={1.8} aria-hidden />
           {t("unlock.title")}
         </Button>

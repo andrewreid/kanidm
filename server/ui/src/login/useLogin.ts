@@ -1,4 +1,4 @@
-import { useEffect, useRef, useSyncExternalStore } from "react";
+import { useEffect, useSyncExternalStore } from "react";
 import type { LoginFlow, LoginState } from "./LoginFlow";
 
 /** Follow the state of a login, and go to an external provider when it asks for that. */
@@ -24,11 +24,4 @@ export function usePageRestore(onRestore: () => void): void {
     window.addEventListener("pageshow", handler);
     return () => window.removeEventListener("pageshow", handler);
   }, [onRestore]);
-}
-
-/** Move the focus to an element when it appears. */
-export function useInitialFocus<Element extends HTMLElement>() {
-  const element = useRef<Element>(null);
-  useEffect(() => element.current?.focus(), []);
-  return element;
 }

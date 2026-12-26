@@ -1,6 +1,6 @@
 import type { Page } from "@playwright/test";
 import { expect, test } from "./provider.ts";
-import { button, enterUsername, heading } from "./pages.ts";
+import { button, enterUsername, expectSignedIn, heading } from "./pages.ts";
 
 const follow = (page: Page, name: string) => page.getByRole("link", { name }).click();
 
@@ -34,7 +34,7 @@ test("the provider refuses", async ({ page, provider }) => {
   await follow(page, "Try again");
   await enterUsername(page, provider.person.username);
   await follow(page, "Allow");
-  await expect(heading(page)).toHaveText("Welcome, Synthetic Person");
+  await expectSignedIn(page, provider.person.username);
 });
 
 test("the provider returns the browser twice", async ({ page, provider }) => {
@@ -53,5 +53,5 @@ test("the provider returns the browser twice", async ({ page, provider }) => {
   expect(provider.exchanges).toBe(1);
 
   exchange.resolve();
-  await expect(heading(page)).toHaveText("Welcome, Synthetic Person");
+  await expectSignedIn(page, provider.person.username);
 });

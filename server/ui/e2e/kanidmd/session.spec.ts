@@ -1,7 +1,7 @@
 import type { Page } from "@playwright/test";
 import { CLIENT_ORIGIN } from "../../dev/settings.ts";
 import { logins, expect, returnToPage, test } from "./accounts.ts";
-import { heading, signIn } from "./pages.ts";
+import { expectSignedIn, heading, signIn } from "./pages.ts";
 
 async function bearerToken(page: Page) {
   const cookies = await page.context().cookies();
@@ -19,7 +19,6 @@ async function sessionState(page: Page, token: string) {
 
 test("sign in and out", async ({ page }) => {
   await signIn(page, logins().administrator);
-  await expect(page.getByRole("definition").first()).toHaveText("idm_admin@localhost");
   const token = (await bearerToken(page)) ?? "";
   expect(await sessionState(page, token)).toBe("authenticated");
 
@@ -81,5 +80,5 @@ test("the origin check applies through the development proxy", async ({ page, br
   await context.close();
 
   await page.reload();
-  await expect(heading(page)).toHaveText(/^Welcome, /);
+  await expectSignedIn(page, logins().administrator.username);
 });

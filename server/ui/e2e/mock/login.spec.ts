@@ -8,6 +8,7 @@ import {
   PASSWORD,
   denied,
   expect,
+  expectSignedIn,
   json,
   returnToPage,
   state,
@@ -57,7 +58,7 @@ test("password and code, with the keyboard only", async ({ page, api }) => {
   await page.keyboard.type(PASSWORD);
   await page.keyboard.press("Enter");
 
-  await expect(heading(page)).toHaveText("Welcome, Alice");
+  await expectSignedIn(page);
   await expect(heading(page)).toBeFocused();
   expect(api.login.requests).toEqual([
     { step: { init2: { username: "alice", issue: "cookie", privileged: false } } },
@@ -77,7 +78,7 @@ test("password only", async ({ page, api }) => {
   await expect(button(page, "Use another method")).toHaveCount(0);
   await password(page).fill(PASSWORD);
   await button(page, "Sign in").click();
-  await expect(heading(page)).toHaveText("Welcome, Alice");
+  await expectSignedIn(page);
 });
 
 test("password and backup code", async ({ page, api }) => {
@@ -102,7 +103,7 @@ test("password and backup code", async ({ page, api }) => {
   await backupCode.fill(BACKUP_CODE);
   await password(page).fill(PASSWORD);
   await page.keyboard.press("Enter");
-  await expect(heading(page)).toHaveText("Welcome, Alice");
+  await expectSignedIn(page);
 });
 
 test("passkey", async ({ page, api }) => {
@@ -111,7 +112,7 @@ test("passkey", async ({ page, api }) => {
   await page.goto("/ui/login");
   await begin(page);
   await button(page, "Use a passkey").click();
-  await expect(heading(page)).toHaveText("Welcome, Alice");
+  await expectSignedIn(page);
   expect(api.login.requests).toHaveLength(3);
 });
 
@@ -138,7 +139,7 @@ test("security key and password", async ({ page, api }) => {
   await page.keyboard.press("Enter");
   await password(page).fill(PASSWORD);
   await page.keyboard.press("Enter");
-  await expect(heading(page)).toHaveText("Welcome, Alice");
+  await expectSignedIn(page);
 });
 
 test("waiting for a security key, the only method", async ({ page, api }) => {
@@ -185,7 +186,7 @@ test("waiting for a passkey, and choosing another method", async ({ page, api })
   // The earlier request no longer has any effect.
   await authenticator.setPresent(true);
   await page.keyboard.press("Enter");
-  await expect(heading(page)).toHaveText("Welcome, Alice");
+  await expectSignedIn(page);
   expect(JSON.stringify(api.login.requests)).not.toContain("rawId");
 });
 
@@ -221,7 +222,7 @@ test("passkey that is cancelled in the browser, then tried again", async ({ page
   expect(api.login.requests).toHaveLength(2);
   await authenticator.setVerified(true);
   await page.keyboard.press("Enter");
-  await expect(heading(page)).toHaveText("Welcome, Alice");
+  await expectSignedIn(page);
 });
 
 test("browser without passkeys", async ({ page }) => {
@@ -263,7 +264,7 @@ test("passkey that the server does not accept", async ({ page, api }) => {
     "Your passkey wasn't accepted. Try again, or use another method.",
   );
   await button(page, "Use a passkey").click();
-  await expect(heading(page)).toHaveText("Welcome, Alice");
+  await expectSignedIn(page);
 });
 
 test("external provider", async ({ page, api, problems }) => {
@@ -324,7 +325,7 @@ test("wrong code, then wrong password", async ({ page, api }) => {
   await code(page).fill(CODE);
   await password(page).fill(PASSWORD);
   await page.keyboard.press("Enter");
-  await expect(heading(page)).toHaveText("Welcome, Alice");
+  await expectSignedIn(page);
 });
 
 test("missing values", async ({ page, api }) => {
@@ -469,7 +470,7 @@ test("interrupted sign-in", async ({ page, api }) => {
   await code(page).fill(CODE);
   await password(page).fill(PASSWORD);
   await page.keyboard.press("Enter");
-  await expect(heading(page)).toHaveText("Welcome, Alice");
+  await expectSignedIn(page);
 });
 
 test("server error and unexpected answer", async ({ page, api }) => {
@@ -508,7 +509,7 @@ test("answer that is lost", async ({ page, api }) => {
   );
   await password(page).fill(PASSWORD);
   await page.keyboard.press("Enter");
-  await expect(heading(page)).toHaveText("Welcome, Alice");
+  await expectSignedIn(page);
 });
 
 test("success without a session", async ({ page, api }) => {
@@ -540,7 +541,7 @@ test("submitting twice", async ({ page, api }) => {
   await page.keyboard.press("Enter");
   await button(page, "Signing in…").click({ force: true });
   resolve();
-  await expect(heading(page)).toHaveText("Welcome, Alice");
+  await expectSignedIn(page);
   expect(api.login.requests).toHaveLength(3);
 });
 
@@ -621,7 +622,7 @@ test.describe("return destination", () => {
     test(`not ${address}`, async ({ page }) => {
       await page.goto(`/ui/login?return_to=${encodeURIComponent(address)}`);
       await signIn(page);
-      await expect(heading(page)).toHaveText("Welcome, Alice");
+      await expectSignedIn(page);
       await expect(page).toHaveURL(/:\d+\/ui\/?$/);
     });
   }
@@ -631,7 +632,7 @@ test.describe("return destination", () => {
     await page.goto("/ui/login?return_to=/ui/credentials");
     await expect(heading(page)).toHaveText("Credentials");
     await page.goto("/ui/login");
-    await expect(heading(page)).toHaveText("Welcome, Alice");
+    await expectSignedIn(page);
   });
 
   test("signed in from another tab", async ({ page, api }) => {
@@ -662,8 +663,8 @@ test.describe("external provider that failed", () => {
     await expect(heading(page)).toHaveText("Signing in didn't finish");
     await expect(page.getByText(OPERATION_ID)).toBeVisible();
     await expect(page.getByRole("link", { name: "Try again" })).toHaveCount(0);
-    await page.getByRole("link", { name: "Go to the home page" }).click();
-    await expect(heading(page)).toHaveText("Welcome, Alice");
+    await page.getByRole("link", { name: "Go to applications" }).click();
+    await expectSignedIn(page);
   });
 
   for (const opid of ["Call 555-0100", "<b>x</b>", `${OPERATION_ID}0`, "1", ""]) {

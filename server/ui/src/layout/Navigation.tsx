@@ -1,5 +1,5 @@
 import { Link } from "@tanstack/react-router";
-import { HouseIcon, KeyIcon } from "lucide-react";
+import { KeyIcon, LayoutGridIcon, UserIcon } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import type { AuthenticatedSession } from "@/api/session";
 import { navItem } from "./navItem";
@@ -16,7 +16,8 @@ interface Props {
 export function Navigation({ session, onNavigate }: Props) {
   const { t } = useTranslation();
   const items = [
-    { to: "/", label: t("app.home"), icon: HouseIcon, visible: true },
+    { to: "/", label: t("applications.title"), icon: LayoutGridIcon, visible: true },
+    { to: "/profile", label: t("profile.title"), icon: UserIcon, visible: true },
     {
       to: "/credentials",
       label: t("credentials.title"),

@@ -1,14 +1,18 @@
+import { useQuery } from "@tanstack/react-query";
+import { Link } from "@tanstack/react-router";
 import { KeyIcon } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type ReactNode, type SubmitEvent } from "react";
 import { useTranslation } from "react-i18next";
 import type { Method } from "@/api/auth";
 import { Card } from "@/components/Card";
 import { Field } from "@/components/Field";
-import { Button } from "@/components/ui/button";
+import { useInitialFocus } from "@/components/useInitialFocus";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { StatusCard } from "@/layout/Loading";
 import { Message } from "@/layout/Message";
 import { Note } from "@/layout/Note";
 import { PageTitle } from "@/layout/PageTitle";
+import { siteQuery } from "@/session/queries";
 import { CredentialForm } from "./CredentialForm";
 import {
   FailureNote,
@@ -24,7 +28,7 @@ import {
   type LoginState,
   type Step,
 } from "./LoginFlow";
-import { useInitialFocus, useLoginState, usePageRestore } from "./useLogin";
+import { useLoginState, usePageRestore } from "./useLogin";
 
 interface Props {
   title: string;
@@ -276,7 +280,31 @@ function UsernameForm({
       <Button type="submit" focusableWhenDisabled disabled={waitingFor !== null}>
         {t("login.continue")}
       </Button>
+      <AccountLinks />
     </form>
+  );
+}
+
+/** What somebody without credentials can do, if the administrator allows it. */
+function AccountLinks() {
+  const { t } = useTranslation();
+  const { data: site } = useQuery(siteQuery);
+  const style = buttonVariants({ variant: "link", size: "inline" });
+  return (
+    (site?.recovery_enabled || site?.signup_enabled) && (
+      <div className="flex flex-wrap justify-between gap-2">
+        {site.recovery_enabled && (
+          <Link to="/recover" className={style}>
+            {t("login.cannotSignIn")}
+          </Link>
+        )}
+        {site.signup_enabled && (
+          <Link to="/signup" className={style}>
+            {t("login.requestAccount")}
+          </Link>
+        )}
+      </div>
+    )
   );
 }
 
