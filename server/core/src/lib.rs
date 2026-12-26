@@ -469,7 +469,6 @@ mod scim_outbound_activation_tests {
     }
 
     async fn unavailable_backup_preserves_host(backup: &Path) {
-        assert!(std::fs::File::open(backup).is_err());
         let dir = tempfile::tempdir().unwrap();
         let mut config = Configuration::new_for_test();
         let database = dir.path().join("kanidm.db");
@@ -497,7 +496,17 @@ mod scim_outbound_activation_tests {
     #[tokio::test]
     async fn missing_backup_preserves_database_and_activation() {
         let dir = tempfile::tempdir().unwrap();
-        unavailable_backup_preserves_host(&dir.path().join("missing.json.gz")).await;
+        let backup = dir.path().join("missing.json.gz");
+        assert!(std::fs::File::open(&backup).is_err());
+        unavailable_backup_preserves_host(&backup).await;
+    }
+
+    #[tokio::test]
+    async fn directory_backup_preserves_database_and_activation() {
+        let dir = tempfile::tempdir().unwrap();
+        #[cfg(unix)]
+        assert!(std::fs::File::open(dir.path()).is_ok());
+        unavailable_backup_preserves_host(dir.path()).await;
     }
 
     #[cfg(unix)]
@@ -513,6 +522,7 @@ mod scim_outbound_activation_tests {
         let backup = dir.path().join("unreadable.json.gz");
         std::fs::write(&backup, b"unreadable backup").unwrap();
         std::fs::set_permissions(&backup, std::fs::Permissions::from_mode(0o000)).unwrap();
+        assert!(std::fs::File::open(&backup).is_err());
         unavailable_backup_preserves_host(&backup).await;
     }
 
@@ -906,6 +916,24 @@ pub async fn restore_server_core(config: &Configuration, dst_path: &Path) {
             return;
         }
     };
+
+    // Unix permits opening a directory read-only, but it cannot be backup input.
+    // Do not require a regular file: existing non-directory inputs may be pipes.
+    match input.metadata() {
+        Ok(metadata) if metadata.is_dir() => {
+            error!("Backup input is a directory: {}", dst_path.display());
+            return;
+        }
+        Ok(_) => {}
+        Err(err) => {
+            error!(
+                ?err,
+                "Unable to inspect backup input {}",
+                dst_path.display()
+            );
+            return;
+        }
+    }
 
     // If it's an in memory database, we don't need to touch anything
     if let Some(db_path) = config.db_path.as_ref() {
