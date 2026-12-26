@@ -6,7 +6,13 @@ import { forgetLinkToken, linkToken, type LinkPath } from "./linkToken";
  * leaves or reloads the page.
  */
 export function useLinkToken(path: LinkPath): string | null {
-  const [token] = useState(() => linkToken(path));
-  useEffect(forgetLinkToken, []);
+  const [token, setToken] = useState(() => linkToken(path));
+  useEffect(() => {
+    forgetLinkToken();
+    // The browser can keep the page and show it again, to somebody else.
+    const forget = () => setToken(null);
+    window.addEventListener("pagehide", forget);
+    return () => window.removeEventListener("pagehide", forget);
+  }, []);
   return token;
 }

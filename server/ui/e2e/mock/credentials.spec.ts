@@ -435,16 +435,14 @@ test("changes in progress can't be saved yet", async ({ page, api }) => {
   const { promise, resolve } = Promise.withResolvers<void>();
   api.credentials.answers.push(async (route) => {
     await promise;
-    await unreachable(route);
+    // The server does it, and only the answer is lost.
+    await api.credentials.lose(route);
   });
   await button(page, "Remove SSH key laptop").click();
   await expect(button(page, "Save changes")).toBeDisabled();
   resolve();
   await expect(alert(page)).toContainText("Can't reach the server");
 
-  // The server did it, and only the answer was lost.
-  const status = { ...api.credentials.saved, passkeys: [], sshkeys: {}, dirty: true };
-  api.credentials.answers.push(json({ ...status, can_commit: true }));
   await button(page, "Save changes").click();
   await expect(alert(page)).toHaveText(
     "Your last change went through after all. Check the changes, then save again.",
@@ -453,6 +451,20 @@ test("changes in progress can't be saved yet", async ({ page, api }) => {
   expect(api.credentials.requests.map(({ action }) => action)).not.toContain("_commit");
   await button(page, "Save changes").click();
   await expect(page.getByText("Credentials saved")).toBeVisible();
+  expect(api.credentials.saved).toMatchObject({ passkeys: [], sshkeys: {} });
+});
+
+test("a problem with saving shows beside the button", async ({ page, api }) => {
+  api.unlock();
+  await page.setViewportSize({ width: 1280, height: 600 });
+  await open(page);
+  await button(page, "Remove passkey MacBook").click();
+  api.credentials.answers.push(unreachable);
+  await button(page, "Save changes").click();
+  await expect(alert(page)).toContainText("Can't reach the server");
+  await page.mouse.wheel(0, -2000);
+  await expect(alert(page)).toBeInViewport({ ratio: 1 });
+  await expect(button(page, "Save changes")).toBeInViewport({ ratio: 1 });
 });
 
 test("credentials that were changed elsewhere", async ({ page, api }) => {
@@ -599,6 +611,39 @@ test.describe("leaving", () => {
     await dialog(page).getByRole("button", { name: "Discard" }).click();
     await expect(page.getByRole("heading", { level: 1 })).toHaveText("You're signed out");
     await expect.poll(() => api.credentials.requests.at(-1)?.action).toBe("_cancel");
+  });
+
+  test("before the server has answered the first change", async ({ page, api }) => {
+    await open(page);
+    const { promise, resolve } = Promise.withResolvers<void>();
+    api.credentials.answers.push(async (route) => {
+      await promise;
+      await unreachable(route);
+    });
+    await button(page, "Remove passkey MacBook").click();
+    await expect.poll(() => api.credentials.requests.at(-1)?.action).toBe("_update");
+    await button(page, "Sign out").click();
+    await expect(dialog(page)).toHaveAccessibleName("Discard your changes?");
+    await button(page, "Keep editing").click();
+    resolve();
+  });
+
+  test("the changes are saved before the user has decided", async ({ page, api }) => {
+    await open(page);
+    await button(page, "Remove passkey MacBook").click();
+    const { promise, resolve } = Promise.withResolvers<void>();
+    api.credentials.answers.push(async (route) => {
+      await promise;
+      await json(null)(route);
+    });
+    await button(page, "Save changes").click();
+    await page.getByRole("link", { name: "Applications" }).click();
+    await expect(dialog(page)).toHaveAccessibleName("Your changes are being saved");
+    resolve();
+    await expect(page.getByText("Credentials saved")).toBeVisible();
+    await expect(dialog(page)).toHaveCount(0);
+    await page.getByRole("link", { name: "Applications" }).click();
+    await expectSignedIn(page);
   });
 
   test("while the changes are saved", async ({ page, api }) => {

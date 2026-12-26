@@ -20,9 +20,19 @@ export function useAccountRequest<Details extends { email: string }>(
       const controller = new AbortController();
       run.current = controller;
       const { signal } = controller;
-      return navigator.locks.request(LOCK, { signal }, async () =>
-        send(details, await solveChallenge(details.email, signal)),
-      );
+      let isSent = false;
+      while (!isSent) {
+        // Other tabs get their turn between two attempts.
+        isSent = await navigator.locks.request(LOCK, { signal }, async () => {
+          const solution = await solveChallenge(details.email, signal);
+          signal.throwIfAborted();
+          if (solution) {
+            await send(details, solution);
+          }
+          return solution !== null;
+        });
+      }
+      return null;
     },
     gcTime: 0,
   });

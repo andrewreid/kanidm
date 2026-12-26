@@ -103,17 +103,29 @@ export class MockCredentials {
     this.#hasExpired = true;
   }
 
+  /** Do what the request asks for, but lose the answer. */
+  readonly lose: Handler = async (route) => {
+    const { action, body } = this.#read(route);
+    this.#answer(action, body);
+    await route.abort("connectionreset");
+  };
+
   handle: Handler = async (route) => {
+    const { action, body } = this.#read(route);
+    this.requests.push({ action: action.replace(/^\w+ /, ""), body });
+    const answer = this.answers.shift();
+    await (answer ?? this.#answer(action, body))(route);
+  };
+
+  #read(route: Route) {
     const request = route.request();
     const { pathname } = new URL(request.url());
     const isOwn = pathname.startsWith("/v1/person/");
     const name = pathname.split("/").at(-1) ?? "";
     const action = isOwn ? `own ${pathname.split("/").slice(4).join("/")}` : name;
     const body: unknown = request.postDataJSON();
-    this.requests.push({ action, body });
-    const answer = this.answers.shift();
-    await (answer ?? this.#answer(`${request.method()} ${action}`, body))(route);
-  };
+    return { action: `${request.method()} ${action}`, body };
+  }
 
   #answer(action: string, body: unknown): Handler {
     switch (action) {

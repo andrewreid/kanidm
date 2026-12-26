@@ -202,6 +202,16 @@ test.describe("signup", () => {
     await expect(heading(page)).toHaveText("You can't request an account here");
   });
 
+  test("a page that the browser has kept", async ({ page }) => {
+    await page.goto(LINKS.verify);
+    await expect(button(page, "Create account")).toBeVisible();
+    await page.evaluate(() => {
+      window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true }));
+    });
+    await expect(page.getByText("Open the link from your email again.")).toBeVisible();
+    await expect(button(page, "Create account")).toHaveCount(0);
+  });
+
   test("used while the page was open", async ({ page, api }) => {
     await page.goto(LINKS.verify);
     await expect(button(page, "Create account")).toBeVisible();

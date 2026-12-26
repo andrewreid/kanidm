@@ -62,28 +62,26 @@ describe("solveChallenge", () => {
     );
   });
 
-  it("asks for another challenge if one takes too long", async () => {
-    // The first one can't be solved in time.
-    masks.push("ffffffff", "000003ff");
+  it("stops if a challenge takes too long", async () => {
+    masks.push("000003ff", "ffffffff");
     let time = 0;
     const now = vi.spyOn(performance, "now").mockImplementation(() => (time += 5));
     expect(await solveChallenge("test", signal)).toHaveProperty("solution_hex", "000000fb");
-    expect(masks).toEqual([]);
+    expect(await solveChallenge("test", signal)).toBeNull();
     now.mockRestore();
   });
 
   it("counts the time that it takes to get a challenge", async () => {
     let time = 0;
-    const now = vi.spyOn(performance, "now").mockImplementation(() => (time += 5));
+    const now = vi.spyOn(performance, "now").mockImplementation(() => time);
     const { fetch } = globalThis;
     vi.stubGlobal("fetch", async (...request: Parameters<typeof fetch>) => {
-      time += masks.length === 2 ? 20_000 : 10;
+      time += 20_000;
       return fetch(...request);
     });
-    // The first one could be solved, but the server might not accept that any more.
-    masks.push("00007fff", "000003ff");
-    expect(await solveChallenge("test", signal)).toHaveProperty("solution_hex", "000000fb");
-    expect(masks).toEqual([]);
+    // The first number solves it, but the server might not accept that any more.
+    masks.push("00000000");
+    expect(await solveChallenge("test", signal)).toBeNull();
     now.mockRestore();
   });
 

@@ -38,6 +38,8 @@ const unreachable: Answer = async () => {
   throw new TypeError("Failed to fetch");
 };
 
+const LOST = "The server did not answer";
+
 /** Answers in order. Every request that has none succeeds without a value. */
 let answers: Answer[] = [];
 let requests: { action: string; change: unknown }[] = [];
@@ -109,9 +111,13 @@ describe("CredentialEditor", () => {
   });
 
   it("ends once the server doesn't know the session any more", async () => {
-    const editor = await openEditor(answer("invalidstate", 500), answer("invalidstate", 500));
-    expect(await editor.prepare("primaryremove")).toBeNull();
-    expect(actions()).toEqual(["_update", "_status"]);
+    vi.useFakeTimers();
+    const unknown = answer("invalidstate", 409);
+    const editor = await openEditor(unknown, unknown, unknown);
+    const prepared = editor.prepare("primaryremove");
+    await vi.runAllTimersAsync();
+    expect(await prepared).toBeNull();
+    expect(actions()).toEqual(["_update", "_status", "_status"]);
     expect(editor.getState()).toEqual({ name: "ended", reason: "timeout" });
   });
 
@@ -122,24 +128,20 @@ describe("CredentialEditor", () => {
   });
 
   it("does not say that nothing was saved if that is unknown", async () => {
-    const editor = await openEditor(
-      unreachable,
-      answer("invalidstate", 500),
-      answer("invalidstate", 500),
-    );
+    vi.useFakeTimers();
+    const unknown = answer("invalidstate", 409);
+    const editor = await openEditor(unreachable, unknown, unknown, unknown);
     await editor.save();
     expect(editor.getState()).toMatchObject({ name: "open", isSaving: false });
-    await editor.save();
+    const saved = editor.save();
+    await vi.runAllTimersAsync();
+    await saved;
     expect(editor.getState()).toEqual({ name: "ended", reason: "unconfirmed" });
   });
 
   it("checks after 15 minutes whether the session has ended", async () => {
     vi.useFakeTimers();
-    const editor = await openEditor(
-      answer(STATUS),
-      answer("invalidstate", 500),
-      answer("invalidstate", 500),
-    );
+    const editor = await openEditor(answer(STATUS), answer("sessionexpired", 401));
     await vi.advanceTimersByTimeAsync(15 * 60_000);
     expect(requests).toEqual([]);
     // The clock here can be ahead.
@@ -150,7 +152,7 @@ describe("CredentialEditor", () => {
   });
 
   it("ends when the server says that the time is over", async () => {
-    const editor = await openEditor(answer("sessionexpired", 401), answer("sessionexpired", 401));
+    const editor = await openEditor(answer("sessionexpired", 401), unreachable);
     await editor.save();
     expect(editor.getState()).toEqual({ name: "ended", reason: "timeout" });
   });
@@ -193,19 +195,19 @@ describe("CredentialEditor", () => {
   it("knows whether a password whose answer was lost was replaced", async () => {
     const replaced = { ...DIRTY, primary: { uuid: "b", type_: "Password" } };
     const editor = await openEditor(unreachable, answer(replaced));
-    await expect(editor.prepare({ password: "a" })).rejects.toThrow("The server did not answer");
+    await expect(editor.prepare({ password: "a" })).rejects.toThrow(LOST);
     await editor.save();
     expect(editor.getState()).toMatchObject({ changes: [{ kind: "passwordChanged", count: 1 }] });
 
     const other = await openEditor(unreachable, answer(STATUS));
-    await expect(other.prepare({ password: "a" })).rejects.toThrow("The server did not answer");
+    await expect(other.prepare({ password: "a" })).rejects.toThrow(LOST);
     await other.save();
     expect(actions()).toEqual(["_update", "_status", "_commit"]);
   });
 
   it("does not save backup codes that the user has not seen", async () => {
     const editor = await openEditor(unreachable, answer(WITH_CODES), answer(WITH_CODES));
-    await expect(editor.prepare("backupcodegenerate")).rejects.toThrow("The server did not answer");
+    await expect(editor.prepare("backupcodegenerate")).rejects.toThrow(LOST);
     await editor.save();
     expect(editor.getState()).toMatchObject({ hasUnseenCodes: true });
     await editor.save();
@@ -214,6 +216,65 @@ describe("CredentialEditor", () => {
     expect(editor.getState()).toMatchObject({ hasUnseenCodes: false });
     await editor.save();
     expect(editor.getState().name).toBe("saved");
+  });
+
+  it("remembers unseen backup codes whatever the server says in between", async () => {
+    const busy = answer("invalidstate", 409);
+    const editor = await openEditor(unreachable, busy, answer(WITH_CODES), answer(WITH_CODES));
+    await expect(editor.prepare("backupcodegenerate")).rejects.toThrow(LOST);
+    expect(editor.getState()).toMatchObject({ hasChanges: true });
+    await editor.save();
+    await editor.save();
+    expect(editor.getState()).toMatchObject({ hasUnseenCodes: true });
+    expect(actions()).not.toContain("_commit");
+  });
+
+  it("shows an authenticator that was added although the user cancelled it", async () => {
+    const adding = { ...STATUS, mfaregstate: "TotpTryAgain" };
+    const editor = await openEditor(
+      answer(adding),
+      unreachable,
+      answer(WITH_CODES),
+      answer(WITH_CODES),
+    );
+    await editor.prepare("totpgenerate");
+    await expect(editor.prepare({ totpverify: [123456, "Phone"] })).rejects.toThrow(LOST);
+    editor.cancelRegistration();
+    await editor.save();
+    expect(editor.getState()).toMatchObject({
+      changes: [{ kind: "totpAdded", count: 1 }],
+      hasAnotherChange: true,
+    });
+    expect(actions()).not.toContain("_commit");
+  });
+
+  it("waits while the server is busy with the session", async () => {
+    vi.useFakeTimers();
+    const busy = answer("invalidstate", 409);
+    const editor = await openEditor(busy, busy, answer(STATUS), busy, busy, busy);
+    const first = editor.apply({ passkeyremove: "1" });
+    await vi.advanceTimersByTimeAsync(1000);
+    await first;
+    expect(editor.getState().name).toBe("open");
+    const second = editor.apply({ passkeyremove: "1" });
+    await vi.advanceTimersByTimeAsync(1000);
+    await second;
+    expect(editor.getState()).toEqual({ name: "ended", reason: "timeout" });
+  });
+
+  it("does not continue a change for a session that was replaced", async () => {
+    const status = Promise.withResolvers<Response>();
+    const editor = await openEditor(unreachable, async () => status.promise);
+    await editor.apply({ passkeyremove: "1" });
+    const late = editor.apply({ passkeyremove: "1" });
+    await vi.waitFor(() => expect(actions()).toEqual(["_update", "_status"]));
+    answers = [answer(null), answer([TOKEN, STATUS]), unreachable];
+    await editor.start();
+    await editor.apply("primaryremove");
+    status.resolve(await answer(DIRTY)());
+    await late;
+    expect(actions().filter((action) => action === "_update")).toHaveLength(2);
+    expect(editor.getState()).toMatchObject({ error: expect.any(Error) });
   });
 
   it("cancels the session when the user leaves", async () => {

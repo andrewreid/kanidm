@@ -40,10 +40,12 @@ export async function solve(
     start._cloneInto(work);
     work.update(message).digestInto(digest);
     if ((digestView.getUint32(0) & mask) === 0) {
-      return {
-        timestamp_hex: encodeHex(timestamp),
-        solution_hex: encodeHex(message.subarray(0, 4)),
-      };
+      return performance.now() >= deadline
+        ? null
+        : {
+            timestamp_hex: encodeHex(timestamp),
+            solution_hex: encodeHex(message.subarray(0, 4)),
+          };
     }
     if (number % HASHES_BETWEEN_CHECKS === 0 && performance.now() >= nextPause) {
       await nextTask();
@@ -70,9 +72,8 @@ function nextTask(): Promise<void> {
   });
 }
 
-/** Get a challenge from the server and solve it, with another one whenever that takes too long. */
-export async function solveChallenge(email: string, signal: AbortSignal): Promise<Solution> {
+/** Get a challenge from the server and solve it. This is null if that takes too long. */
+export async function solveChallenge(email: string, signal: AbortSignal): Promise<Solution | null> {
   const deadline = performance.now() + TIME_LIMIT_MS;
-  const solution = await solve(await getChallenge(signal), email, deadline, signal);
-  return solution ?? solveChallenge(email, signal);
+  return solve(await getChallenge(signal), email, deadline, signal);
 }

@@ -2,6 +2,7 @@ import {
   cancel,
   commit,
   getStatus,
+  hasExpired,
   isOutOfStep,
   prepare,
   wasChangedElsewhere,
@@ -18,6 +19,8 @@ const LIFETIME_MS = 15 * 60_000;
 /** Check just after the end and not just before it. */
 const MARGIN_MS = 1000;
 const CHECK_AGAIN_MS = 30_000;
+/** The server may still be busy with a request whose answer was lost. */
+const BUSY_MS = 1000;
 
 /** Why a credential session ended without the user. */
 export type EndReason =
@@ -38,6 +41,8 @@ export type EditorState =
       name: "open";
       status: Status;
       changes: Summary;
+      /** The user would lose something by leaving, even if `changes` does not show it yet. */
+      hasChanges: boolean;
       /** A change is in progress, so `changes` is about to be out of date. */
       isPreparing: boolean;
       /** Everything waits while the changes are saved. */
@@ -61,8 +66,8 @@ interface CurrentSession {
   replaced: Replaced;
   /** How many changes are in progress. */
   preparing: number;
-  /** The answer to this change was lost, so the server may have prepared it. */
-  lost: Change | null;
+  /** The answer to this change was lost, so the server may have prepared it since `before`. */
+  lost: { change: Change; before: Status } | null;
   hasUnseenCodes: boolean;
   /** The user has decided to save. This continues if they leave. */
   isSaving: boolean;
@@ -79,6 +84,10 @@ function continuesRegistration(change: Change): boolean {
     ? change === "totpacceptsha1"
     : "totpverify" in change || "passkeyfinish" in change || "attestedpasskeyfinish" in change;
 }
+
+/** The changes that only begin to add something. */
+const beginsRegistration = (change: Change) =>
+  change === "totpgenerate" || change === "passkeyinit" || change === "attestedpasskeyinit";
 
 /** Whether something is being added that has to end before another change. */
 const isRegistering = ({ registration: { kind } }: Status) =>
@@ -181,17 +190,21 @@ export class CredentialEditor {
     }
   }
 
-  async #prepareNext(session: CurrentSession, change: Change): Promise<Status> {
+  async #prepareNext(session: CurrentSession, change: Change): Promise<Status | null> {
     await this.#findLost(session);
     if (isRegistering(session.status) && !continuesRegistration(change)) {
       // The server refuses it until then.
       session.status = await prepare(session.token, "cancelmfareg");
     }
+    if (this.#session !== session) {
+      // The user has left since.
+      return null;
+    }
     try {
       session.status = await prepare(session.token, change);
     } catch (error) {
-      if (isOutcomeUnknown(error)) {
-        session.lost = change;
+      if (isOutcomeUnknown(error) && !beginsRegistration(change)) {
+        session.lost = { change, before: session.status };
       }
       throw error;
     }
@@ -205,16 +218,16 @@ export class CredentialEditor {
 
   /** Find out what became of the change whose answer was lost, and whether it was prepared. */
   async #findLost(session: CurrentSession): Promise<boolean> {
-    const { lost, status } = session;
+    const { lost } = session;
     if (lost === null) {
       return false;
     }
     session.status = await getStatus(session.token);
     session.lost = null;
-    const wasPrepared = !isSame(status, session.status);
+    const wasPrepared = !isSame(lost.before, session.status);
     if (wasPrepared) {
-      session.replaced = addReplaced(session.replaced, lost);
-      session.hasUnseenCodes ||= lost === "backupcodegenerate";
+      session.replaced = addReplaced(session.replaced, lost.change);
+      session.hasUnseenCodes ||= lost.change === "backupcodegenerate";
     }
     this.#clearError(session);
     return wasPrepared;
@@ -233,10 +246,11 @@ export class CredentialEditor {
 
   /** The same as `prepare`, but the state shows the error. */
   async apply(change: Change): Promise<void> {
+    const session = this.#session;
     try {
       await this.prepare(change);
     } catch (error) {
-      this.#update({ error });
+      this.#update(session, { error });
     }
   }
 
@@ -248,7 +262,7 @@ export class CredentialEditor {
     }
     session.isSaving = true;
     this.#show(session);
-    this.#update({ error: null, hasAnotherChange: false });
+    this.#update(session, { error: null, hasAnotherChange: false });
     try {
       const hasAnotherChange = await this.#enqueue(async (_, isCurrent) => {
         if (await this.#findLost(session)) {
@@ -267,11 +281,11 @@ export class CredentialEditor {
       });
       session.isSaving = false;
       this.#show(session);
-      this.#update({ hasAnotherChange: hasAnotherChange === true });
+      this.#update(session, { hasAnotherChange: hasAnotherChange === true });
     } catch (error) {
       session.isSaving = false;
       this.#show(session);
-      this.#update({ error });
+      this.#update(session, { error });
     }
   }
 
@@ -303,22 +317,31 @@ export class CredentialEditor {
       this.#end(wasLinkTaken(error) ? "linkTaken" : "changedElsewhere");
       return true;
     }
-    if (!isOutOfStep(error)) {
-      return false;
-    }
-    try {
-      session.status = await getStatus(session.token);
-      this.#show(session);
-      return false;
-    } catch (statusError) {
-      if (!isOutOfStep(statusError)) {
+    if (!hasExpired(error)) {
+      if (!isOutOfStep(error)) {
         return false;
       }
-      if (this.#session === session) {
-        this.#end(session.isUnconfirmed ? "unconfirmed" : "timeout");
+      try {
+        session.status = await getStatus(session.token).catch(async (statusError: unknown) => {
+          if (!isOutOfStep(statusError)) {
+            throw statusError;
+          }
+          // The server has the same answer while it is busy with this session.
+          await new Promise((resolve) => setTimeout(resolve, BUSY_MS));
+          return getStatus(session.token);
+        });
+        this.#show(session);
+        return false;
+      } catch (statusError) {
+        if (!isOutOfStep(statusError) && !hasExpired(statusError)) {
+          return false;
+        }
       }
-      return true;
     }
+    if (this.#session === session) {
+      this.#end(session.isUnconfirmed ? "unconfirmed" : "timeout");
+    }
+    return true;
   }
 
   #end(reason: EndReason): void {
@@ -352,6 +375,7 @@ export class CredentialEditor {
       hasAnotherChange: shown?.hasAnotherChange ?? false,
       status,
       changes: summarise(before, status, replaced),
+      hasChanges: status.isDirty || session.preparing > 0 || session.lost !== null,
       isPreparing: session.preparing > 0,
       isSaving,
       hasUnseenCodes,
@@ -361,11 +385,15 @@ export class CredentialEditor {
   /** The server has answered again. */
   #clearError(session: CurrentSession): void {
     this.#show(session);
-    this.#update({ error: null, hasAnotherChange: false });
+    this.#update(session, { error: null, hasAnotherChange: false });
   }
 
-  #update(change: { hasAnotherChange?: boolean; error?: unknown }): void {
-    if (this.#state.name === "open") {
+  /** Change what a session shows, unless it is not the current one any more. */
+  #update(
+    session: CurrentSession | null,
+    change: { hasAnotherChange?: boolean; error?: unknown },
+  ): void {
+    if (this.#session === session && this.#state.name === "open") {
       this.#set({ ...this.#state, ...change });
     }
   }

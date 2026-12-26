@@ -295,8 +295,10 @@ const hasCode = (error: unknown, codes: string[]) =>
 
 /** The credential session has ended, or the server doesn't expect the request now. */
 export const isOutOfStep = (error: unknown) =>
-  // This is the credential session, and not that of the user.
-  hasCode(error, ["invalidstate", "invalidrequeststate", "sessionexpired"]);
+  hasCode(error, ["invalidstate", "invalidrequeststate"]);
+
+/** The time for the credential session is over. This does not concern the session of the user. */
+export const hasExpired = (error: unknown) => hasCode(error, ["sessionexpired"]);
 
 /** Another session, a command line tool or the use of a backup code changed the credentials. */
 export const wasChangedElsewhere = (error: unknown) => hasCode(error, ["cu0011credentialschanged"]);

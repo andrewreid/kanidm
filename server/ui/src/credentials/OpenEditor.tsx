@@ -1,5 +1,5 @@
 import { useBlocker } from "@tanstack/react-router";
-import { useState, type ReactNode } from "react";
+import { useEffect, useEffectEvent, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { ErrorNote, Note } from "@/layout/Note";
@@ -28,19 +28,30 @@ interface Props {
 /** Credentials that the user can change. Leaving asks before it loses any changes. */
 export function OpenEditor({ editor, state, onDiscard, children }: Props) {
   const { t } = useTranslation();
-  const { status, isSaving, isPreparing, hasUnseenCodes, error } = state;
+  const { status, hasChanges, isSaving, isPreparing, hasUnseenCodes, error } = state;
   const [dialog, setDialog] = useState<DialogName | "discard" | null>(null);
   const close = () => setDialog(null);
   const blocker = useBlocker({
-    shouldBlockFn: () => status.isDirty,
-    enableBeforeUnload: () => status.isDirty,
+    shouldBlockFn: () => hasChanges,
+    enableBeforeUnload: () => hasChanges,
     withResolver: true,
   });
   // Signing out does not change the address, but also ends the editor.
   const [signOut, setSignOut] = useState<(() => void) | null>(null);
-  useLeaveGuard(status.isDirty ? (leave) => setSignOut(() => leave) : null);
+  useLeaveGuard(hasChanges ? (leave) => setSignOut(() => leave) : null);
   const isBlocked = blocker.status === "blocked";
   const leave = isBlocked ? blocker.proceed : signOut;
+  const settle = useEffectEvent(() => {
+    if (isBlocked) {
+      blocker.reset();
+    }
+  });
+  // Without an editor there is nothing to ask. The router must not wait for an answer.
+  useEffect(() => () => settle(), []);
+  const confirm = () => {
+    setSignOut(null);
+    leave?.();
+  };
   const stay = () => {
     setSignOut(null);
     if (isBlocked) {
@@ -58,28 +69,31 @@ export function OpenEditor({ editor, state, onDiscard, children }: Props) {
         />
         {children}
       </div>
-      <Requirement warnings={status.warnings} />
-      {error !== null && <ErrorNote error={error} />}
-      {hasUnseenCodes && <Note>{t("credentials.backupCodes.notShown")}</Note>}
-      {state.hasAnotherChange && <Note>{t("credentials.changes.another")}</Note>}
-      {status.isDirty && (
-        <div className="sticky bottom-4 flex flex-wrap items-center gap-3 rounded-xl border bg-card px-5 py-3.5 shadow-floating">
-          <output className="flex-[1_1_12.5rem]">
-            <span className="block font-semibold">{t("credentials.changes.title")}</span>
-            <ChangeSummary changes={state.changes} />
-          </output>
-          <Button variant="outline" disabled={isSaving} onClick={() => setDialog("discard")}>
-            {t("credentials.discard.action")}
-          </Button>
-          <Button
-            focusableWhenDisabled
-            disabled={isSaving || isPreparing || hasUnseenCodes || !status.canCommit}
-            onClick={() => void editor.save()}
-          >
-            {isSaving ? t("actions.saving") : t("credentials.changes.save")}
-          </Button>
-        </div>
-      )}
+      {/* These have to be visible where the user saves. */}
+      <div className="sticky bottom-4 flex flex-col gap-2.5 empty:hidden">
+        <Requirement warnings={status.warnings} />
+        {error !== null && <ErrorNote error={error} />}
+        {hasUnseenCodes && <Note>{t("credentials.backupCodes.notShown")}</Note>}
+        {state.hasAnotherChange && <Note>{t("credentials.changes.another")}</Note>}
+        {status.isDirty && (
+          <div className="flex flex-wrap items-center gap-3 rounded-xl border bg-card px-5 py-3.5 shadow-floating">
+            <output className="flex-[1_1_12.5rem]">
+              <span className="block font-semibold">{t("credentials.changes.title")}</span>
+              <ChangeSummary changes={state.changes} />
+            </output>
+            <Button variant="outline" disabled={isSaving} onClick={() => setDialog("discard")}>
+              {t("credentials.discard.action")}
+            </Button>
+            <Button
+              focusableWhenDisabled
+              disabled={isSaving || isPreparing || hasUnseenCodes || !status.canCommit}
+              onClick={() => void editor.save()}
+            >
+              {isSaving ? t("actions.saving") : t("credentials.changes.save")}
+            </Button>
+          </div>
+        )}
+      </div>
       {dialog && dialog !== "discard" && (
         <EditorDialog name={dialog} editor={editor} state={state} onClose={close} />
       )}
@@ -91,7 +105,7 @@ export function OpenEditor({ editor, state, onDiscard, children }: Props) {
           action={t("credentials.leaveSaving.action")}
           cancel={t("credentials.leaveSaving.stay")}
           onClose={stay}
-          onConfirm={leave}
+          onConfirm={confirm}
         />
       )}
       {(leave || dialog === "discard") && !isSaving && (
@@ -102,7 +116,7 @@ export function OpenEditor({ editor, state, onDiscard, children }: Props) {
           action={t("credentials.discard.action")}
           cancel={t("credentials.discard.keep")}
           onClose={leave ? stay : close}
-          onConfirm={leave ?? onDiscard}
+          onConfirm={leave ? confirm : onDiscard}
         />
       )}
     </>
