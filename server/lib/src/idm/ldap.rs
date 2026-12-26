@@ -545,7 +545,8 @@ impl LdapServer {
             ]))),
         ]);
 
-        admin_info!(filter = ?lfilter, "LDAP Compare Filter");
+        // Clients can compare a password, so the value is not logged.
+        admin_info!(entry = ?ext_filter, attribute = %cr.atype, "LDAP Compare Filter");
 
         // Build the event, with the permissions from effective_session
         let ident = idm_read

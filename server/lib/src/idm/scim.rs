@@ -1219,8 +1219,9 @@ impl IdmServerProxyWriteTransaction<'_> {
                         ))
                     })
             }
-            (syn, mv, sa) => {
-                error!(?syn, ?mv, ?sa, "Unsupported scim attribute conversion. This may be a syntax error in your import, or a missing feature in Kanidm.");
+            (syn, mv, _) => {
+                // The value can be a password or a TOTP secret, so it is not logged.
+                error!(?syn, ?mv, %scim_attr_name, "Unsupported scim attribute conversion. This may be a syntax error in your import, or a missing feature in Kanidm.");
                 Err(OperationError::InvalidAttribute(format!(
                     "Unsupported attribute conversion - {scim_attr_name}"
                 )))
