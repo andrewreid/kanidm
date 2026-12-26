@@ -5,6 +5,7 @@ import {
   KeyIcon,
   LayersIcon,
   LayoutGridIcon,
+  ListPlusIcon,
   MonitorIcon,
   UserIcon,
   WaypointsIcon,
@@ -57,6 +58,12 @@ export function Navigation({ session, onNavigate }: Props) {
       label: t("accounts.title"),
       icon: BotIcon,
       visible: isOffered(data?.service_account),
+    },
+    {
+      to: "/custom-fields",
+      label: t("fields.title"),
+      icon: ListPlusIcon,
+      visible: isOffered(data?.custom_field),
     },
   ] as const;
   const listOf = (items: typeof own | typeof administration) => (

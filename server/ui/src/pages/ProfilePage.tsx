@@ -8,6 +8,7 @@ import { firstLetter } from "@/components/firstLetter";
 import { DetailsCard } from "@/entry/DetailsCard";
 import { customFields, useDisplayNameField, useMailField, useNameField } from "@/entry/fields";
 import { entryQuery } from "@/entry/queries";
+import { useCustomFieldLabels } from "@/entry/useCustomFieldLabels";
 import { LoadError, LoadingCard } from "@/layout/PageStatus";
 import { PageTitle } from "@/layout/PageTitle";
 import { Rosette } from "@/layout/Rosette";
@@ -18,6 +19,8 @@ import { refreshSession } from "@/session/queries";
 export function ProfilePage() {
   const { t } = useTranslation();
   const session = useSession();
+  // These load together with the profile, so that the names of fields don't show first.
+  useCustomFieldLabels();
   const query = useQuery(entryQuery("person", session.uuid, session));
   // Accounts that came with the server are not people, and have no profile.
   const isPerson = !(query.error instanceof ApiError && query.error.status === 404);
@@ -95,7 +98,7 @@ function Details({ profile, isCurrent, isFixed = false }: DetailsProps) {
   const fields = [
     useDisplayNameField(),
     useNameField({ label: t("profile.username"), hint: t("profile.usernameHint") }),
-    ...customFields(profile.customFields),
+    ...customFields(profile.customFields, useCustomFieldLabels()),
     useMailField(t("profile.mailHint")),
   ];
   return (

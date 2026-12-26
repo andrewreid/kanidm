@@ -246,9 +246,16 @@ test("delete", async ({ page, api }) => {
   const dialog = page.getByRole("dialog", { name: "Delete staff?" });
   await expect(dialog).toContainText("Its members lose any access it gives them.");
   await dialog.getByRole("button", { name: "Delete" }).click();
+  // A custom field uses this group.
+  await expect(dialog.getByRole("alert")).toHaveText(
+    "This group still decides who has access to something, such as a custom field. Choose another group there first. Nothing was deleted.",
+  );
+  api.directory.customFields.fields = [];
+  await dialog.getByRole("button", { name: "Delete" }).click();
   await expect(heading(page)).toHaveText("Groups");
   await expect(main(page)).toContainText("No groups yet");
-  expect(api.directory.changes).toEqual([["DELETE", `/scim/v1/Entry/${STAFF.id}`, null]]);
+  const request = ["DELETE", `/scim/v1/Entry/${STAFF.id}`, null];
+  expect(api.directory.changes).toEqual([request, request]);
   await page.goto(PATH);
   await expect(heading(page)).toHaveText("Group not found");
 });

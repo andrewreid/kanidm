@@ -6,13 +6,26 @@ import { ErrorNote, Note } from "@/layout/Note";
 import type { EntryField } from "./fields";
 
 /** Why the server did not make a change. */
-export function ChangeError({ error, refused }: { error: Error; refused: string }) {
+export function ChangeError({
+  error,
+  refused,
+  invalid,
+}: {
+  error: Error;
+  refused: string;
+  /** Shown if the server can't accept the change, in place of a general text. */
+  invalid?: string | undefined;
+}) {
   const { t } = useTranslation();
   const status = error instanceof ApiError ? error.status : null;
   if (status === 403) {
     return <Note>{refused}</Note>;
   }
-  return status === 400 ? <Note>{t("profile.invalid")}</Note> : <ErrorNote error={error} />;
+  return status === 400 ? (
+    <Note>{invalid ?? t("profile.invalid")}</Note>
+  ) : (
+    <ErrorNote error={error} />
+  );
 }
 
 /** Returns the problem of each field that the server had one with, by its attribute. */

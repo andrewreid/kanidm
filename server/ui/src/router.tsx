@@ -13,6 +13,8 @@ import { PublicLayout } from "@/layout/PublicLayout";
 import { ApplicationsPage } from "@/pages/ApplicationsPage";
 import { AuthoriseFailedPage, AuthorisePage } from "@/pages/AuthorisePage";
 import { CredentialsPage } from "@/pages/CredentialsPage";
+import { CustomFieldPage } from "@/pages/CustomFieldPage";
+import { CustomFieldsPage } from "@/pages/CustomFieldsPage";
 import { ErrorPage } from "@/pages/ErrorPage";
 import { ExternalFailedPage } from "@/pages/ExternalFailedPage";
 import { GroupPage } from "@/pages/GroupPage";
@@ -145,6 +147,22 @@ const accountRoute = createRoute({
   staticData: { parent: { to: "/service-accounts", title: (t) => t("accounts.title") } },
 });
 
+const customFieldsRoute = createRoute({
+  getParentRoute: () => sessionRoute,
+  path: "/custom-fields",
+  component: CustomFieldsPage,
+});
+
+const customFieldRoute = createRoute({
+  getParentRoute: () => sessionRoute,
+  path: "/custom-fields/$name",
+  component: () => {
+    const { name } = customFieldRoute.useParams();
+    return <CustomFieldPage key={name} name={name} />;
+  },
+  staticData: { parent: { to: "/custom-fields", title: (t) => t("fields.title") } },
+});
+
 const notFoundRoute = createRoute({
   getParentRoute: () => sessionRoute,
   path: "$",
@@ -237,6 +255,8 @@ export function createAppRouter() {
         destinationRoute,
         accountsRoute,
         accountRoute,
+        customFieldsRoute,
+        customFieldRoute,
         notFoundRoute,
       ]),
       loginRoute,
@@ -266,7 +286,7 @@ declare module "@tanstack/react-router" {
   interface StaticDataRouteOption {
     /** The list that the page belongs to, for a link in the top bar. */
     parent?: {
-      to: "/people" | "/groups" | "/oauth2-clients" | "/service-accounts";
+      to: "/people" | "/groups" | "/oauth2-clients" | "/service-accounts" | "/custom-fields";
       title: (t: TFunction) => string;
     };
   }

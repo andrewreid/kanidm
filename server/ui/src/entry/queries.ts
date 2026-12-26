@@ -1,14 +1,15 @@
-import { keepPreviousData, queryOptions } from "@tanstack/react-query";
+import { keepPreviousData, queryOptions, type QueryClient } from "@tanstack/react-query";
 import {
   getAdministration,
   listEntries,
   type Administration,
   type ListOptions,
 } from "@/api/administration";
+import { listCustomFields } from "@/api/customFields";
 import { getEntry, type EntryType } from "@/api/entry";
 import type { AuthenticatedSession } from "@/api/session";
 
-/** The key of everything about people, groups, OAuth2 clients and service accounts, which one change can affect in several places. */
+/** The key of everything about people, groups, OAuth2 clients, service accounts and custom fields, which one change can affect in several places. */
 export const ENTRIES_KEY = ["entries"];
 
 /** What an answer is for: this account, since editing was last unlocked or locked. */
@@ -36,6 +37,27 @@ export const listQuery = (
     queryFn: ({ signal }) => listEntries(type, options, signal),
     placeholderData: keepPreviousData,
   });
+
+const CUSTOM_FIELDS_KEY = [...ENTRIES_KEY, "customFields"];
+
+/** All custom fields that the user can see, and what they can do with them. */
+export const customFieldsQuery = (session: AuthenticatedSession) =>
+  queryOptions({
+    queryKey: [...CUSTOM_FIELDS_KEY, viewer(session)],
+    queryFn: ({ signal }) => listCustomFields(signal),
+    placeholderData: keepPreviousData,
+  });
+
+/** Load the custom fields that are shown again, after a change. */
+export async function refreshCustomFields(client: QueryClient): Promise<void> {
+  const filter = { queryKey: CUSTOM_FIELDS_KEY };
+  try {
+    await client.invalidateQueries(filter, { throwOnError: true });
+  } catch {
+    // The earlier answer would look as if the change was not made.
+    void client.resetQueries(filter);
+  }
+}
 
 /** Whether the user can do something with this type of entry. The first one can be theirs to create. */
 export const isOffered = (access: Administration["person"] | undefined): boolean =>

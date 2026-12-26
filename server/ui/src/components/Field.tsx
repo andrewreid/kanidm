@@ -54,13 +54,14 @@ export function TextAreaField({
 export function SelectField({
   label,
   hint,
+  error,
   options,
   ...props
-}: Omit<Texts, "error"> & {
+}: Texts & {
   options: { value: string; label: string }[];
 } & ComponentProps<"select">) {
   return (
-    <FieldTexts label={label} {...(hint && { hint })} error={null} describedBy={undefined}>
+    <FieldTexts label={label} {...(hint && { hint })} error={error} describedBy={undefined}>
       {(control) => (
         <select {...control} className={inputStyle} {...props}>
           {options.map((option) => (

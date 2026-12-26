@@ -62,7 +62,11 @@ function Group({ state }: { state: EntryState }) {
         subtitle={group.texts.description}
         badge={badge && <Badge>{badge}</Badge>}
         canDelete={!notice && !isEditing}
-        texts={{ deleteText: t("groups.deleteText"), deleteDenied: t("groups.deleteDenied") }}
+        texts={{
+          deleteText: t("groups.deleteText"),
+          deleteDenied: t("groups.deleteDenied"),
+          inUse: t("groups.inUse"),
+        }}
       />
       <DetailsCard
         entry={group}

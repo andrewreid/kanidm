@@ -477,6 +477,7 @@ test("people without a role administer nothing", async ({ page, accounts }) => {
     ["groups", "You can't view groups"],
     ["oauth2-clients", "You can't view OAuth2 clients"],
     ["service-accounts", "You can't view service accounts"],
+    ["custom-fields", "You can't view custom fields"],
   ]) {
     await page.goto(`/ui/${path}`);
     await expect(main(page)).toContainText(text ?? "");

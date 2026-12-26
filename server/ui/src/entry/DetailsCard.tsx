@@ -1,14 +1,13 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import type { Entry, Mail } from "@/api/entry";
 import { Badge } from "@/components/Badge";
-import { Card } from "@/components/Card";
 import { useSay } from "@/components/Toast";
-import { Button } from "@/components/ui/button";
+import { InfoNote } from "@/layout/Note";
 import { useSession } from "@/session/SessionGate";
 import { EntryForm } from "./EntryForm";
+import { FormCard } from "./FormCard";
 import { isTextField, type EntryField, type TextField } from "./fields";
-import { useWhenUnlocked } from "./useWhenUnlocked";
 
 interface Props {
   entry: Entry;
@@ -49,67 +48,57 @@ export function DetailsCard({
   const { t } = useTranslation();
   const say = useSay();
   const { state } = useSession().privilege;
-  // While the user edits, their changes stay even if editing locks.
-  const [edited, setEdited] = useState<Entry | null>(null);
   const canEdit = fields.some(({ attribute }) => entry.canChange(attribute));
   // The server says that nothing can be changed until editing is unlocked.
   const isKnown = isFixed || (state === "active" && isCurrent);
-  const edit = useWhenUnlocked(isCurrent, () => (canEdit ? setEdited(entry) : say(fixed)));
-
-  const editButton = useRef<HTMLButtonElement>(null);
-  const wasEditing = useRef(false);
-  const isEditing = edited !== null;
-  useEffect(() => {
-    if (wasEditing.current && !isEditing) {
-      editButton.current?.focus();
-    }
-    wasEditing.current = isEditing;
-    onEditing?.(isEditing);
-  }, [isEditing, onEditing]);
-
-  const isShown = (attribute: string) => !edited?.canChange(attribute);
-  const shown = edited ?? entry;
   const text = notice ?? (isKnown && !canEdit ? fixed : null);
   return (
-    <Card className="flex flex-col gap-2">
-      <div className="flex min-h-10 flex-wrap items-center justify-between gap-3">
-        <h2 className="text-lg font-semibold">{title}</h2>
-        {!edited && (!isKnown || canEdit) && (
-          <Button ref={editButton} variant="outline" onClick={() => edit(null)}>
-            {t("profile.edit")}
-          </Button>
-        )}
-      </div>
-      {text && !edited && <p className="rounded-md bg-secondary px-3.5 py-2.5">{text}</p>}
-      <dl className="empty:hidden">
-        {fields
-          .filter(({ attribute }) => isShown(attribute) && shown.canSee(attribute))
-          .map((field) => (
-            <Detail key={field.attribute} name={field.label}>
-              {isTextField(field) ? (
-                <Text field={field} entry={shown} />
-              ) : (
-                <Addresses mail={shown.mail} />
-              )}
-            </Detail>
-          ))}
-        {!edited && children}
-      </dl>
-      {edited && (
-        <EntryForm
-          entry={edited}
-          fields={fields}
-          refused={refused}
-          isOwn={isOwn}
-          onSaved={(saved) => {
-            onSaved?.(saved);
-            setEdited(null);
-            say(t("profile.saved"));
-          }}
-          onCancel={() => setEdited(null)}
-        />
-      )}
-    </Card>
+    <FormCard
+      title={title}
+      value={entry}
+      isCurrent={isCurrent}
+      isKnown={isKnown}
+      canEdit={canEdit}
+      fixed={fixed}
+      onEditing={onEditing}
+    >
+      {(edited, close) => {
+        const shown = edited ?? entry;
+        return (
+          <>
+            {text && !edited && <InfoNote>{text}</InfoNote>}
+            <dl className="empty:hidden">
+              {fields
+                .filter(({ attribute }) => !edited?.canChange(attribute) && shown.canSee(attribute))
+                .map((field) => (
+                  <Detail key={field.attribute} name={field.label}>
+                    {isTextField(field) ? (
+                      <Text field={field} entry={shown} />
+                    ) : (
+                      <Addresses mail={shown.mail} />
+                    )}
+                  </Detail>
+                ))}
+              {!edited && children}
+            </dl>
+            {edited && (
+              <EntryForm
+                entry={edited}
+                fields={fields}
+                refused={refused}
+                isOwn={isOwn}
+                onSaved={(saved) => {
+                  onSaved?.(saved);
+                  close();
+                  say(t("profile.saved"));
+                }}
+                onCancel={close}
+              />
+            )}
+          </>
+        );
+      }}
+    </FormCard>
   );
 }
 
