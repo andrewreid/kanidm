@@ -13,16 +13,33 @@ documents earlier builds and their shared-hardware topology.
    [mutual TLS replication](../../../../../book/src/repl/deployment.md), persistent service state and direct browser
    access to each replica. Put the disposable provider and the request observer outside both writer failure domains.
    Follow the [provider contract tests](README.md) to check the selected provider before the rehearsal.
-2. Set up a fence outside A that survives its reboot and blocks its access to the provider without blocking B. Prove the
-   deny and allow paths with a non-secret probe. The observer must distinguish A from B and the two destinations, delay
-   an accepted request, record when it reaches the provider and read back complete inventory independently. Collect the
-   daemon's `Reconciled outbound SCIM` and `Sending an outbound SCIM request` events to identify completed passes and
-   local write attempts, and record the provider requests separately. Use UTC timestamps or a shared event order.
+2. Set up an external fence that survives host reboot and can block either host's access to the destination under test.
+   Give the unrelated destination a separately fenceable endpoint. Use non-secret probes to verify each host's allow and
+   deny paths and confirm B can still reach the unrelated destination while both writers are fenced. Restore baseline
+   connectivity before configuring the destinations. The observer must distinguish A from B and the two destinations,
+   delay an accepted request, record when it reaches the provider and read back complete inventory independently.
+   Collect the daemon's `Reconciled outbound SCIM` and `Sending an outbound SCIM request` events to identify completed
+   passes and local write attempts. Record provider requests separately. Use UTC timestamps or a shared event order.
 3. Use the **Provisioning** pages and the
    [writer activation procedure](../../../../../book/src/developers/designs/scim_outbound.md#writer-activation) to give
    A the destination under test and B an unrelated destination. Record direct replica status, destination IDs,
    revisions, generations and provider IDs. Make a baseline change on each destination and verify the provider
    read-back.
+
+## Stop conditions
+
+Stop the case immediately if any of the following occurs. Fence both writers for the affected destination, preserve the
+evidence and record the case as failed. Keep the unrelated destination reachable.
+
+- A second create for the same assignment or a duplicate User.
+- A different provider ID for the original User.
+- A new write from A after fencing or draining it.
+- Acceptance of a stale review, an unauthorised operator's request or an expired session's request.
+
+Keep the affected writer fenced and leave recovery pending if isolation cannot be demonstrated, accepted work is still
+in flight or unaccounted for, inventory is incomplete, or the offline mark or inactivity check fails. Record a gap when
+you cannot observe the replica state required by a matrix row. Observe local write attempts even when the provider sees
+zero requests behind the fence. Keep credentials and raw logs in the isolated lab.
 
 ## Run the rehearsal
 
@@ -39,17 +56,18 @@ documents earlier builds and their shared-hardware topology.
    the assignment finishes while the request is still held and yields no matching User. The hold must prevent a second
    create. Commit a change for B's unrelated destination while recovery is pending and verify the change at its provider
    endpoint.
-3. **Account for the request and review recovery.** Release the held POST, record its terminal outcome and independently
-   read the provider inventory. Confirm there is one matching User with the original `externalId` and provider ID when
-   the create succeeded. In the loss cases, verify suspension on that ID when ownership is proven, or verify the
-   unresolved User stays unchanged. Use **Review writer recovery** and **Accept writer recovery** on B with an elevated,
-   authorised session. Take a review before the delayed commit in one case and confirm it is rejected after the
-   inventory changes, leaving the hold in place. Verify that an unauthorised operator and an expired session cannot
-   accept and that the destination stays held. Accept only a fresh review after verifying the fence and accounting for
-   A's in-flight work. Confirm a fresh eligible assignment creates once and a User with unverified ownership remains
-   held until evidence justifies ordinary reconciliation. Keep A fenced through reconnection until its activation is
-   cleared and B's designation has arrived. Then verify A stays inactive and only B issues new writes for the
-   transferred destination.
+3. **Account for the request and review recovery.** In one case where the delayed create is expected to commit, use
+   **Review writer recovery** on B with an elevated, authorised session before releasing the held POST. Then release the
+   POST, record its terminal outcome and independently read the provider inventory. If the review was available and the
+   create changed inventory, verify that **Accept writer recovery** rejects the stale review and leaves the hold in
+   place. Record the stale-review check as unverified if the review was unavailable or the inventory stayed unchanged.
+   Confirm there is one matching User with the original `externalId` and provider ID when the create succeeded. In the
+   loss cases, verify suspension on that ID when ownership is proven, or verify the unresolved User stays unchanged.
+   Verify that acceptance by an unauthorised operator or an expired session is rejected and the destination stays held.
+   Accept a fresh review only after verifying the fence and accounting for A's in-flight work. Confirm a fresh eligible
+   assignment creates once and a User with unverified ownership remains held until evidence justifies ordinary
+   reconciliation. Keep A fenced through reconnection until its activation is cleared and B's designation has arrived.
+   Then verify A stays inactive and only B issues new writes for the transferred destination.
 4. **Full host copy and boot.** Follow the
    [full host copy procedure](../../../../../book/src/developers/designs/scim_outbound.md#full-host-copy-rehearsal) with
    an isolated copy containing the database and adjacent activation record. Seed a pending suspension before making the
@@ -64,11 +82,6 @@ documents earlier builds and their shared-hardware topology.
    suspensions. Observe a reconciliation pass while isolated and verify zero local write attempts and zero provider
    requests. Follow the same procedure for controlled reactivation with a fresh generation and read back the verified
    suspension on the original ID.
-
-Keep the affected writer fenced and leave recovery pending if isolation cannot be demonstrated, accepted work is still
-in flight or unaccounted for, inventory is incomplete, or the offline mark or inactivity check fails. Record a gap when
-you cannot observe the replica state required by a matrix row. Observe local write attempts even when the provider sees
-zero requests behind the fence. Keep credentials and raw logs in the isolated lab.
 
 ## Evidence record
 
@@ -87,7 +100,8 @@ Copy this record and add one row per case. Use synthetic IDs or redacted referen
 
 For each affected User, record the matching inventory count, `externalId`, provider ID and `active` state before and
 after. For each phase, record the local dispatch and provider write counts by host and destination. Mark each case as
-passed, failed or unverified. Include any observation gap, retained hold and cleanup result.
+passed, failed or unverified. Record whether the pre-commit review was available and the result of any stale acceptance
+attempt. Include any observation gap, retained hold and cleanup result.
 
 Keep Stalwart address-based grants disabled where reservation enforcement remains unproven. In the
 [tested configuration](../../../../../book/src/developers/designs/scim_outbound_implementation.md#disposable-provider-evidence-on-26-december-2026),
