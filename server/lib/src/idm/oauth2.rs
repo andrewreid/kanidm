@@ -384,8 +384,6 @@ impl AuthorisePermitSuccess {
                 };
             }
             SupportedResponseMode::Fragment => {
-                redirect_uri.set_query(None);
-
                 // Per [the RFC](https://www.rfc-editor.org/rfc/rfc6749#section-3.1.2), we can't set query pairs on fragment-containing redirects, only query ones.
                 let mut uri_builder = url::form_urlencoded::Serializer::new(String::new());
                 uri_builder.append_pair("code", &self.code);
@@ -420,18 +418,26 @@ impl AuthoriseReject {
     pub fn build_redirect_uri(&self) -> Url {
         let mut redirect_uri = self.redirect_uri.clone();
 
-        // Always clear query and fragment, regardless of the response mode
-        redirect_uri.set_query(None);
+        // Always clear the fragment per RFC. A query is part of the address that was registered, and
+        // must be retained.
         redirect_uri.set_fragment(None);
 
-        // We can't set query pairs on fragments, only query.
-        let encoded = url::form_urlencoded::Serializer::new(String::new())
-            .append_pair("error", self.error.as_ref())
-            .finish();
+        // RFC 6749 §4.1.2.1 - state is required if it was present in the request.
+        let parameters = [("error", self.error.as_ref())]
+            .into_iter()
+            .chain(self.state.as_deref().map(|state| ("state", state)));
 
         match self.response_mode {
-            SupportedResponseMode::Query => redirect_uri.set_query(Some(&encoded)),
-            SupportedResponseMode::Fragment => redirect_uri.set_fragment(Some(&encoded)),
+            SupportedResponseMode::Query => {
+                redirect_uri.query_pairs_mut().extend_pairs(parameters);
+            }
+            SupportedResponseMode::Fragment => {
+                // We can't set query pairs on fragments, only query.
+                let encoded = url::form_urlencoded::Serializer::new(String::new())
+                    .extend_pairs(parameters)
+                    .finish();
+                redirect_uri.set_fragment(Some(&encoded))
+            }
         }
 
         redirect_uri

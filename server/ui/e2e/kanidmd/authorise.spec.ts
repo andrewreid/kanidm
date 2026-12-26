@@ -48,7 +48,11 @@ function authorise(app: Application, parameters: Record<string, string> = {}): s
 
 async function expectAnswer(page: Page, name: "code" | "error") {
   await expect(heading(page)).toHaveText("Synthetic App");
-  const { origin, pathname, searchParams } = new URL(page.url());
+  expectAnswerIn(page.url(), name);
+}
+
+function expectAnswerIn(address: string, name: "code" | "error") {
+  const { origin, pathname, searchParams } = new URL(address);
   expect(origin + pathname).toBe(`${APP_ORIGIN}/callback`);
   expect(searchParams.get("state")).toBe("synthetic-state");
   expect([...searchParams.keys()]).toContain(name);
@@ -70,8 +74,11 @@ test("sign in and consent, which is remembered", async ({ page, app, person }) =
   await button(page, "Continue").click();
   await expectAnswer(page, "code");
 
-  await page.goto(authorise(app));
-  await expectAnswer(page, "code");
+  // The server now answers immediately. Playwright can't fulfil a request that follows a redirect,
+  // so the browser fails to open the application.
+  const answer = page.waitForRequest((request) => request.url().startsWith(APP_ORIGIN));
+  await expect(page.goto(authorise(app))).rejects.toThrow("net::ERR_");
+  expectAnswerIn((await answer).url(), "code");
 });
 
 test("cancel", async ({ page, app, person }) => {
