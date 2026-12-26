@@ -445,10 +445,15 @@ for (const enabled of [false, true]) {
   });
 }
 
-test("saved-rule review authority permits recovery without live source policy", async ({
+test("saved-rule review authority permits recovery while source evidence remains hidden", async ({
   page,
 }) => {
-  await page.route(query, json({ status: { ...status, policy: null } }));
+  await page.route(query, (route) => {
+    const body: unknown = route.request().postDataJSON();
+    if (body === "status") return json({ status })(route);
+    expect(body).toEqual({ explain: { person: next } });
+    return json({ explanation: null })(route);
+  });
   await page.route("/v1/scim_outbound", (route) => {
     expect(route.request().postDataJSON()).toEqual({
       destination,
@@ -457,6 +462,14 @@ test("saved-rule review authority permits recovery without live source policy", 
     return json({ recovery_review: review })(route);
   });
   await page.goto(path);
+  await page.getByLabel("Person UUID", { exact: true }).fill(next);
+  await page.getByRole("button", { name: "Explain provisioning" }).click();
+  await expect(
+    page
+      .getByRole("heading", { name: "Explain provisioning" })
+      .locator("..")
+      .locator('[aria-live="polite"]'),
+  ).toContainText(/not enough visible/);
   await reviewButton(page).click();
   await expect(acceptButton(page)).toBeVisible();
   await expect(isolated(page)).not.toBeChecked();

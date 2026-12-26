@@ -227,7 +227,7 @@ function Operator({
           onStart={onStart}
         />
       )}
-      {/* The server can show saved rules without the live sources needed for explanations. */}
+      {/* Saved rules and policy can be visible while the server withholds an explanation. */}
       {status.policy !== null && (
         <Explain status={status} active={active && idle && !busy} save={save.mutate} />
       )}

@@ -1005,10 +1005,11 @@ test("saved rules after a confirmed removal allow enablement without live source
 }) => {
   let enabled = false;
   await page.route(query, (route) => {
-    expect(route.request().postDataJSON()).toBe("status");
-    return json({
-      status: { ...disabled, policy: null, enabled, revision: enabled ? next : revision },
-    })(route);
+    const body: unknown = route.request().postDataJSON();
+    if (body === "status")
+      return json({ status: { ...disabled, enabled, revision: enabled ? next : revision } })(route);
+    expect(body).toEqual({ explain: { person } });
+    return json({ explanation: null })(route);
   });
   await page.route("/v1/scim_outbound", (route) => {
     expect(route.request().postDataJSON()).toEqual({
@@ -1030,7 +1031,14 @@ test("saved rules after a confirmed removal allow enablement without live source
   await expect(suffix).toBeDisabled();
   await expect(page.getByLabel("Display name mapping")).toBeDisabled();
   await expect(page.getByLabel("Assignment loss threshold")).toBeEditable();
-  await expect(page.getByRole("button", { name: "Explain provisioning" })).toHaveCount(0);
+  await page.getByLabel("Person UUID", { exact: true }).fill(person);
+  await page.getByRole("button", { name: "Explain provisioning" }).click();
+  await expect(
+    page
+      .getByRole("heading", { name: "Explain provisioning" })
+      .locator("..")
+      .locator('[aria-live="polite"]'),
+  ).toContainText(/not enough visible/);
   await expect(page.getByRole("button", { name: "Add a rule" })).toHaveCount(0);
   await expect(enableConfirmation(page)).toHaveAccessibleName(/Pending suspensions · 1/);
   await enableConfirmation(page).check();
