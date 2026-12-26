@@ -2,6 +2,7 @@ use compact_jwt::{Jws, JwsEs256Signer, JwsSigner};
 use kanidm_proto::{
     constants::{KOPID, KVERSION},
     internal::{OperationError, UatPurpose, UserAuthToken},
+    oauth2_registration::GrantPage,
 };
 use serde_json::{json, Value};
 use std::{
@@ -299,7 +300,7 @@ fn status_and_grants_work_with_a_read_only_session() {
         "replica": REPLICA,
         "observed_at": OBSERVED_AT,
         "partial": true,
-        "registrations": [{"registration": REGISTRATION, "people": 1, "grants": 3}],
+        "registrations": [{"registration": REGISTRATION, "people": 1, "grants": 3, "can_revoke": false}],
         "grants": [{
             "registration": REGISTRATION,
             "person": PERSON,
@@ -339,7 +340,9 @@ fn status_and_grants_work_with_a_read_only_session() {
             "limit": 1,
         }}),
     );
-    result.expect_json(page);
+    // Older clients can read a page from a server with additional fields.
+    let page: GrantPage = serde_json::from_value(page).expect("decode compatible grant page");
+    result.expect_json(serde_json::to_value(page).expect("serialize compatible grant page"));
 
     let empty_page = json!({
         "replica": REPLICA,
