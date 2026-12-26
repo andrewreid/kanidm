@@ -1157,6 +1157,7 @@ The server keeps the access of a field in up to three access control profiles, w
 read the manifest.
 
 - The user chooses the group from a list of those that they can see. A new field needs one, and it can be removed later.
+  If there are more than the user can list at once (`resourcelimit`), a search by name fills the list.
 - The dialog for a new field derives the name from the label until the user changes the name.
 - Without `canPublish` the client offers no new field and no new label. The same applies to a `state` other than
   `ready`, and then the client says why. Without `access` it does not show who has access.

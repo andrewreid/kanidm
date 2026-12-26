@@ -108,13 +108,13 @@ describe("groupOptions", () => {
     groupOptions(...args).map(({ label }) => label);
 
   it("are by name, with those that came with the server last", () => {
-    expect(labels(groups, null)).toEqual(["design", "staff", "idm_admins"]);
-    expect(groupOptions(groups, null)[0]).toEqual({ value: "design", label: "design" });
+    expect(labels(groups, [])).toEqual(["design", "staff", "idm_admins"]);
+    expect(groupOptions(groups, [])[0]).toEqual({ value: "design", label: "design" });
   });
 
-  it("have the current group once, even if the user can't see it", () => {
-    expect(labels(groups, { uuid: "staff", value: "staff@example.com" })).toHaveLength(3);
-    expect(groupOptions([], { uuid: team, value: "people_team@example.com" })).toEqual([
+  it("have the groups to keep once, even if the user can't see them", () => {
+    expect(labels(groups, [{ uuid: "staff", value: "staff@example.com" }])).toHaveLength(3);
+    expect(groupOptions([], [{ uuid: team, value: "people_team@example.com" }])).toEqual([
       { value: team, label: "people_team" },
     ]);
   });

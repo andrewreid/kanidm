@@ -55,14 +55,15 @@ export function changesOf(field: Definition, draft: FieldDraft): FieldChanges {
 /** The groups to choose from. Those that came with the server are last. */
 export function groupOptions(
   groups: Entry[],
-  /** The group that has access, which the user perhaps can't see. */
-  current: Reference | null,
+  /** These are offered too, even if they are not in the list. */
+  kept: Reference[],
 ): { value: string; label: string }[] {
   const options = groups
     .map((group) => ({ value: group.uuid, label: groupTitle(group), isLast: isBuiltIn(group) }))
     .toSorted((a, b) => Number(a.isLast) - Number(b.isLast) || a.label.localeCompare(b.label))
     .map(({ value, label }) => ({ value, label }));
-  return current && !options.some(({ value }) => value === current.uuid)
-    ? [{ value: current.uuid, label: shortName(current.value) }, ...options]
-    : options;
+  const missing = kept
+    .filter(({ uuid }) => !options.some(({ value }) => value === uuid))
+    .map(({ uuid, value }) => ({ value: uuid, label: shortName(value) }));
+  return [...missing, ...options];
 }

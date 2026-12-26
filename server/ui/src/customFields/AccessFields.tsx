@@ -1,8 +1,11 @@
 import { useQuery } from "@tanstack/react-query";
+import { useState } from "react";
 import { useTranslation } from "react-i18next";
+import { contains, isTooMany } from "@/api/administration";
 import type { Own } from "@/api/customFields";
 import type { Reference } from "@/api/entry";
-import { SelectField } from "@/components/Field";
+import { Field, SelectField } from "@/components/Field";
+import { useDebounced } from "@/components/useDebounced";
 import { listQuery } from "@/entry/queries";
 import { LoadError } from "@/layout/PageStatus";
 import { groupOptions, type AccessDraft } from "./describe";
@@ -31,23 +34,71 @@ export function AccessFields({
 }) {
   const { t } = useTranslation();
   const ownTexts = useOwnTexts();
-  const groups = useQuery(listQuery("group", {}));
+  const all = useQuery(listQuery("group", {}));
+  // The server doesn't list more groups at once than its limit for this user.
+  const isSearching = isTooMany(all.error);
+  const [search, setSearch] = useState("");
+  const searched = useDebounced(search.trim());
+  const found = useQuery({
+    ...listQuery("group", { filter: contains(["name"], searched) }),
+    enabled: isSearching && searched !== "",
+  });
+  const groups = isSearching ? found : all;
+  const isTooWide = isTooMany(found.error);
+  const matches = searched && !found.error ? found.data?.entries : undefined;
+  const listed = (isSearching ? matches : all.data?.entries) ?? [];
+
+  // The choice stays when the list has other groups.
+  const [chosen, setChosen] = useState<Reference | null>(null);
+  const kept = current ? [current] : [];
+  if (chosen && chosen.uuid === access.group && chosen.uuid !== current?.uuid) {
+    kept.push(chosen);
+  }
   return (
     <>
+      {isSearching && (
+        <div className="flex flex-col gap-1.5">
+          <Field
+            label={t("groups.searchOfEntry")}
+            hint={`${t("groups.tooMany")}. ${t("entries.tooManyText")}`}
+            type="search"
+            autoComplete="off"
+            autoCapitalize="none"
+            spellCheck={false}
+            readOnly={isPending}
+            value={search}
+            onChange={(event) => setSearch(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") {
+                // This is not the end of the form.
+                event.preventDefault();
+              }
+            }}
+          />
+          <output className="text-sm text-muted-foreground">
+            {isTooWide && `${t("entries.tooManyMatches")}. ${t("entries.tooManyMatchesText")}`}
+            {matches &&
+              !found.isPlaceholderData &&
+              (matches.length > 0
+                ? t("fields.groupsFound", { count: matches.length })
+                : t("groups.noMatches", { text: searched }))}
+          </output>
+        </div>
+      )}
       <SelectField
         label={t("fields.group")}
         hint={t("fields.groupHint")}
         error={error}
         name="group"
         disabled={isPending}
-        options={[
-          { value: "", label: noGroup },
-          ...groupOptions(groups.data?.entries ?? [], current),
-        ]}
+        options={[{ value: "", label: noGroup }, ...groupOptions(listed, kept)]}
         value={access.group}
-        onChange={(event) => onChange({ group: event.target.value })}
+        onChange={({ target: { value: uuid, selectedOptions } }) => {
+          setChosen({ uuid, value: selectedOptions[0]?.text ?? "" });
+          onChange({ group: uuid });
+        }}
       />
-      {groups.error && !groups.data && (
+      {groups.error && !isTooWide && !groups.data && (
         <LoadError error={groups.error} onRetry={() => void groups.refetch()} />
       )}
       <SelectField

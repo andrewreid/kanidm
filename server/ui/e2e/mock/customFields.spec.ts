@@ -380,6 +380,45 @@ test.describe("new field", () => {
     ]);
   });
 
+  test("too many groups to list", async ({ page, api }) => {
+    const more = Array.from({ length: 8 }, (_, index) => group(100 + index, `team${index}`));
+    api.directory.entries.push(...more);
+    api.directory.limit = 7;
+    await page.goto("/ui/custom-fields");
+    await button(page, "New field").click();
+    const find = field(page, "Search groups");
+    const status = dialog(page).getByRole("status");
+    await expect(find).toHaveAccessibleDescription(
+      "Too many groups to list. Search for a name instead.",
+    );
+    await expect(options(page, WHO)).toHaveText(["Choose a group"]);
+    await checkAccessibility(page);
+
+    await find.fill("TEAM");
+    await expect(status).toHaveText("Too many matches. Enter more of the name.");
+    await expect(options(page, WHO)).toHaveText(["Choose a group"]);
+    await find.fill("team3");
+    await expect(status).toHaveText("1 group found. Choose it below.");
+    await expect(options(page, WHO)).toHaveText(["Choose a group", "team3"]);
+    // This is not the end of the form.
+    await find.press("Enter");
+    await expect(alert(page)).toHaveCount(0);
+    await field(page, WHO).selectOption("team3");
+
+    // The choice stays, whatever the search finds.
+    await find.fill("nothing");
+    await expect(status).toHaveText('No groups match "nothing".');
+    await expect(selected(page, WHO)).toHaveText("team3");
+    await find.fill("");
+    await expect(status).toBeEmpty();
+    await expect(options(page, WHO)).toHaveText(["Choose a group", "team3"]);
+
+    await field(page, "Label").fill("Desk");
+    await button(page, "Add field").click();
+    await expect(heading(page)).toHaveText("Desk");
+    expect(api.directory.changes.at(-1)?.[2]).toMatchObject({ access: { group: more[3]?.id } });
+  });
+
   test("groups that don't load", async ({ page, api }) => {
     api.directory.list = json("databaseerror", 500);
     await page.goto("/ui/custom-fields");
@@ -761,6 +800,19 @@ test.describe("field", () => {
     // The group that has access keeps it unless the user chooses another one.
     await expect(selected(page, WHO)).toHaveText("staff");
     await field(page, WHO).selectOption(ADMINS.name);
+    await button(page, "Save").click();
+    await expect(details(page).nth(2)).toHaveText(ADMINS.name);
+  });
+
+  test("too many groups to list", async ({ page, api }) => {
+    api.directory.limit = 1;
+    await edit(page);
+    // The group that has access is always there.
+    await expect(options(page, WHO)).toHaveText(["Nobody", "staff"]);
+    await expect(selected(page, WHO)).toHaveText("staff");
+    await field(page, "Search groups").fill(ADMINS.name);
+    await field(page, WHO).selectOption(ADMINS.name);
+    await expect(options(page, WHO)).toHaveText(["Nobody", "staff", ADMINS.name]);
     await button(page, "Save").click();
     await expect(details(page).nth(2)).toHaveText(ADMINS.name);
   });

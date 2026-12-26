@@ -604,6 +604,8 @@
     "groupAndOthers": "{{group}}, and other access rules",
     "groupGone": "This group was deleted. Choose another one.",
     "groupHint": "The members of the group also need permission to see people.",
+    "groupsFound_one": "{{count}} group found. Choose it below.",
+    "groupsFound_other": "{{count}} groups found. Choose one below.",
     "label": "Label",
     "labelElsewhere": "Its label can only be changed on {{publisher}}.",
     "labelHint": "What people see. You can change it later.",

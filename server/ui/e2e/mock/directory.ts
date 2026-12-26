@@ -206,6 +206,8 @@ export class MockDirectory {
   readonly answers: Handler[] = [];
   /** This answers every request for a list. */
   list: Handler | null = null;
+  /** The most entries that the server searches for one request. */
+  limit = 1024;
   /** This answers every request for the secret of an OAuth2 client. */
   secret: Handler | null = null;
   readonly customFields: MockCustomFields;
@@ -342,6 +344,9 @@ export class MockDirectory {
     const found = this.entries
       .filter((entry) => isOfType(entry, type) && matches(this.#attributes(entry), this.readable))
       .toSorted((a, b) => a.name.localeCompare(b.name));
+    if (found.length > this.limit) {
+      return this.#json("resourcelimit", 400);
+    }
     const start = Number(searchParams.get("startIndex") ?? 1) - 1;
     const count = Number(searchParams.get("count") ?? found.length);
     if (start > 0 && start >= found.length) {
