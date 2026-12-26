@@ -5,11 +5,11 @@ import { Badge } from "@/components/Badge";
 import { formatDay } from "@/entry/dates";
 import { validityOf } from "@/entry/describe";
 
-/** Whether a person can sign in now, if the user can see that. */
-export function ValidityBadge({ person }: { person: Entry }) {
+/** Whether an account can be used now, if the user can see that. */
+export function ValidityBadge({ entry }: { entry: Entry }) {
   const { t } = useTranslation();
   const [now] = useState(() => Date.now());
-  const validity = validityOf(person, now);
+  const validity = validityOf(entry, now);
   switch (validity?.name) {
     case "active":
       return <Badge tone="success">{t("people.active")}</Badge>;

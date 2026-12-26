@@ -54,7 +54,7 @@ export function AddressesCard({ state }: { state: EntryState }) {
         ))}
         {!canSee("oauth2_rs_origin") && (
           <Row
-            title={<span className="font-normal text-muted-foreground">{t("clients.hidden")}</span>}
+            title={<span className="font-normal text-muted-foreground">{t("entries.hidden")}</span>}
           />
         )}
       </RowsCard>

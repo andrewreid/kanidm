@@ -22,6 +22,7 @@ const entry: Entry = {
   groups: [],
   customFields: [],
   client: NO_CLIENT,
+  tokens: [],
   canSee: () => true,
   canChange: (attribute) => attribute !== "ext_fixed",
   canSet: () => false,

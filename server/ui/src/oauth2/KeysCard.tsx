@@ -5,10 +5,11 @@ import { replaceKeys, revokeKey, type Key } from "@/api/oauth2Clients";
 import { ActionDialog } from "@/administration/ActionDialog";
 import type { EntryState } from "@/administration/EntryPage";
 import { Row, RowsCard, code } from "@/administration/RowsCard";
+import { TimeField, useTimeCheck } from "@/administration/TimeField";
 import { useDialog } from "@/administration/useDialog";
-import { Field, SelectField } from "@/components/Field";
+import { SelectField } from "@/components/Field";
 import { Button } from "@/components/ui/button";
-import { LAST_LOCAL_INPUT, formatDateTime } from "@/entry/dates";
+import { formatDateTime } from "@/entry/dates";
 import { titleOf } from "@/entry/describe";
 import { entryQuery } from "@/entry/queries";
 import { useSession } from "@/session/SessionGate";
@@ -37,7 +38,7 @@ export function KeysCard({ state }: { state: EntryState }) {
         }
         none={
           client.keys.length === 0 &&
-          (canSee("key_internal_data") ? t("profile.none") : t("clients.hidden"))
+          (canSee("key_internal_data") ? t("profile.none") : t("entries.hidden"))
         }
       >
         <KeyRows
@@ -53,7 +54,7 @@ export function KeysCard({ state }: { state: EntryState }) {
         <ActionDialog
           title={t("clients.revokeTitle")}
           description={t("clients.revokeText", { name: titleOf(entry) })}
-          action={t("clients.revoke")}
+          action={t("actions.revoke")}
           isDestructive
           change={() => revokeKey(uuid, revoking.dialog?.keyId ?? "")}
           done={t("clients.revoked")}
@@ -119,7 +120,7 @@ function KeyRows({
               aria-label={t("clients.revokeNamed", { key: key.keyId })}
               onClick={() => onRevoke(key)}
             >
-              {t("clients.revoke")}
+              {t("actions.revoke")}
             </Button>
           )}
         </Row>
@@ -131,13 +132,7 @@ function ReplaceKeysDialog({ uuid, onClose }: { uuid: string; onClose: () => voi
   const { t } = useTranslation();
   const [isLater, setIsLater] = useState(false);
   const [time, setTime] = useState("");
-  const check = () => {
-    const at = Date.parse(time);
-    if (Number.isNaN(at) || time > LAST_LOCAL_INPUT) {
-      return t("clients.chooseTime");
-    }
-    return at <= Date.now() ? t("clients.chooseFuture") : null;
-  };
+  const checkTime = useTimeCheck();
   return (
     <ActionDialog
       title={t("clients.replaceKeysTitle")}
@@ -146,7 +141,7 @@ function ReplaceKeysDialog({ uuid, onClose }: { uuid: string; onClose: () => voi
       change={() => replaceKeys(uuid, isLater ? new Date(time) : null)}
       done={t("profile.saved")}
       refused={t("clients.refused")}
-      check={() => ({ time: isLater ? check() : null })}
+      check={() => ({ time: isLater ? checkTime(time) : null })}
       onClose={onClose}
     >
       {({ problems, isPending }) => (
@@ -157,22 +152,17 @@ function ReplaceKeysDialog({ uuid, onClose }: { uuid: string; onClose: () => voi
             disabled={isPending}
             options={[
               { value: "now", label: t("clients.now") },
-              { value: "later", label: t("clients.later") },
+              { value: "later", label: t("entries.atTime") },
             ]}
             value={isLater ? "later" : "now"}
             onChange={(event) => setIsLater(event.target.value === "later")}
           />
           {isLater && (
-            <Field
-              label={t("clients.time")}
-              hint={t("clients.timeHint")}
+            <TimeField
               error={problems["time"]}
-              name="time"
-              type="datetime-local"
-              max={LAST_LOCAL_INPUT}
               readOnly={isPending}
               value={time}
-              onChange={(event) => setTime(event.target.value)}
+              onValueChange={setTime}
             />
           )}
         </>

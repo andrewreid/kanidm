@@ -7,7 +7,7 @@ export function titleOf({ texts, uuid }: Pick<Entry, "texts" | "uuid">): string 
 
 export type Validity = { name: "active" | "expired" } | { name: "starts" | "ends"; date: string };
 
-/** Whether a person can sign in now, or null if the user can't see that. */
+/** Whether an account can be used now, or null if the user can't see that. */
 export function validityOf({ texts, canSee }: Entry, now: number): Validity | null {
   if (!canSee("account_valid_from") || !canSee("account_expire")) {
     return null;
@@ -33,6 +33,7 @@ export const isSynced = hasClass("sync_object");
 export const isGroup = hasClass("group");
 export const isPerson = hasClass("person");
 export const isClient = hasClass("oauth2_resource_server");
+export const isServiceAccount = hasClass("service_account");
 /** The OAuth2 client is an application that can't keep a secret, such as one on a device. */
 export const isPublicClient = hasClass("oauth2_resource_server_public");
 
@@ -44,7 +45,10 @@ export function typeOf(entry: Pick<Entry, "classes">): EntryType | null {
   if (isGroup(entry)) {
     return "group";
   }
-  return isClient(entry) ? "oauth2_client" : null;
+  if (isClient(entry)) {
+    return "oauth2_client";
+  }
+  return isServiceAccount(entry) ? "service_account" : null;
 }
 
 const CREDENTIALS = ["attested_passkeys", "passkeys", "primary_credential"];

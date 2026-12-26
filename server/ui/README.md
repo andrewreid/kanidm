@@ -43,7 +43,8 @@ Sign in with one of the synthetic accounts, whose passwords are in `.kanidmd/log
 
 - `alice` is a person, who has to unlock editing to make changes.
 - `bob` is the same, with a POSIX account. Only such people can have SSH keys and a UNIX password.
-- `idm_admin` is the built-in administrator of people, groups and OAuth2 clients. Its sessions can always make changes.
+- `idm_admin` is the built-in administrator of people, groups, OAuth2 clients and service accounts. Its sessions can
+  always make changes.
 - `admin` is the built-in administrator of the domain, who configures external providers.
 
 To try other methods, add them on the credentials page. Requesting an account and recovering one are turned on, but the

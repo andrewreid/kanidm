@@ -5,7 +5,7 @@ import { ValidityBadge } from "@/administration/ValidityBadge";
 import { useDisplayNameField, useMailField, useNameField } from "@/entry/fields";
 
 const mainMail = ({ mail }: Entry) => mail[0]?.value;
-const validity = (person: Entry) => <ValidityBadge person={person} />;
+const validity = (person: Entry) => <ValidityBadge entry={person} />;
 
 /** The people that the user can see. */
 export function PeoplePage() {
