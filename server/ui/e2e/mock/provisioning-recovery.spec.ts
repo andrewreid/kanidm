@@ -246,6 +246,7 @@ test("recovery stays read-only without effective configuration authority, elevat
     { local_activation: "not_designated" },
     { local_activation: "unavailable" },
     { designation: null },
+    { rules: null },
     { health: null },
     { health: { ...status.health, recovery_required: false } },
     { health: { ...status.health, drained: true } },
@@ -370,3 +371,29 @@ for (const reply of [
     await expect(acceptButton(page)).toHaveCount(0);
   });
 }
+
+test("configuration authority retains Pause with hidden rules while withholding recovery and enablement", async ({
+  page,
+}) => {
+  let paused = false;
+  await page.route(query, (route) =>
+    json({
+      status: { ...status, rules: null, policy: null, paused, revision: paused ? next : revision },
+    })(route),
+  );
+  await page.route("/v1/scim_outbound", (route) => {
+    expect(route.request().postDataJSON()).toEqual({
+      destination,
+      command: { pause: { revision } },
+    });
+    paused = true;
+    return json({ applied: { destination, revision: next } })(route);
+  });
+  await page.goto(path);
+  await expect(page.getByRole("button", { name: "Pause provisioning" })).toBeVisible();
+  await expect(reviewButton(page)).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Enable provisioning" })).toHaveCount(0);
+  await page.getByLabel(/Pause provisioning for/).check();
+  await page.getByRole("button", { name: "Pause provisioning" }).press("Enter");
+  await expect(page.getByText(/Kanidm saved revision/)).toContainText(next);
+});

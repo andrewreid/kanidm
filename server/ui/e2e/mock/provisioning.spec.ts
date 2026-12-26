@@ -208,7 +208,14 @@ test("explanation distinguishes hidden, unknown and confirmed removal with no mu
   await expect(page).toHaveURL(path);
   await page.getByLabel("Person UUID", { exact: true }).fill(person);
   const explain = page.getByRole("button", { name: "Explain provisioning" });
+  const live = page
+    .getByRole("heading", { name: "Explain provisioning" })
+    .locator("..")
+    .locator('[aria-live="polite"]');
+  await expect(live).toBeEmpty();
+  await live.evaluate((region) => region.setAttribute("data-existing-region", "true"));
   await explain.click();
+  await expect(live).toHaveAttribute("data-existing-region", "true");
   await expect(page.getByText(/not enough visible/)).toBeVisible();
   hidden = false;
   await explain.click();
@@ -764,6 +771,12 @@ test("zero work is inconclusive and stale or future pass times show warnings", a
   const panel = healthPanel(page);
   await expect(panel).toContainText("idle writer");
   await expect(panel).toContainText("2026-01-01T11:59:40");
+  for (const ahead of [1, 60]) {
+    seen_at = checkedAt + ahead;
+    await page.getByRole("button", { name: "Refresh status" }).click();
+    await expect(panel).toContainText("idle writer");
+    await expect(panel.getByRole("alert")).toHaveCount(0);
+  }
   seen_at = checkedAt - 7200;
   await page.getByRole("button", { name: "Refresh status" }).click();
   await expect(panel.getByRole("alert")).toContainText("stopped worker");
@@ -815,7 +828,18 @@ test("displays an unresolved suspension and quarantine without suggesting recove
   await expect(panel).toContainText("previous writer");
   await expect(panel).toContainText("generation stopped for handover");
   await expect(panel).not.toContainText("synthetic-private-response");
-  await expect(panel.getByRole("definition")).toContainText(["3", "2"]);
+  await expect(
+    panel
+      .getByRole("term")
+      .filter({ hasText: /^Held assignments$/ })
+      .locator("+ dd"),
+  ).toHaveText("3");
+  await expect(
+    panel
+      .getByRole("term")
+      .filter({ hasText: /^Unresolved assignments$/ })
+      .locator("+ dd"),
+  ).toHaveText("2");
   await expect(panel.getByRole("button")).toHaveCount(0);
   await expect(page.getByRole("button", { name: /force|recover/i })).toHaveCount(0);
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
@@ -1083,4 +1107,83 @@ test("loss of elevation discards enablement confirmation", async ({ page, api })
   api.session = json(active);
   await page.evaluate(returnToPage);
   await expect(enableConfirmation(page)).not.toBeChecked();
+});
+
+for (const inflight of [false, true]) {
+  test(`write failure survives a changed revision ${inflight ? "before" : "after"} its response`, async ({
+    page,
+  }) => {
+    await page.clock.install({ time: checkedAt * 1000 });
+    let current = revision;
+    let release = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await page.route(query, (route) =>
+      json({ status: { ...writer, health, revision: current } })(route),
+    );
+    await page.route("/v1/scim_outbound", async (route) => {
+      if (inflight) await held;
+      return json("synthetic-private-error", 500)(route);
+    });
+    await page.goto(path);
+    await page.getByLabel(/Pause provisioning for/).check();
+    const request = page.waitForRequest("**/v1/scim_outbound");
+    await page.getByRole("button", { name: "Pause provisioning" }).click();
+    await request;
+    const failure = page.getByRole("alert").filter({ hasText: "could not confirm the change" });
+    if (!inflight) await expect(failure).toBeVisible();
+    current = next;
+    await page.evaluate(returnToPage);
+    await expect(
+      page
+        .getByRole("term")
+        .filter({ hasText: /^Revision$/ })
+        .locator("+ dd"),
+    ).toHaveText(next);
+    release();
+    await expect(failure).toContainText(OPERATION_ID);
+    await expect(failure).not.toContainText("synthetic-private-error");
+    await expect(failure.locator("..")).toBeFocused();
+    current = assignment;
+    await page.clock.fastForward(60_000);
+    await expect(
+      page
+        .getByRole("term")
+        .filter({ hasText: /^Revision$/ })
+        .locator("+ dd"),
+    ).toHaveText(assignment);
+    await expect(failure).toContainText(OPERATION_ID);
+    await expect(page.getByRole("button", { name: "Pause provisioning" })).toHaveCount(0);
+    await page.getByRole("button", { name: "Refresh status" }).click();
+    await expect(failure).toHaveCount(0);
+  });
+}
+
+test("a confirmed offline write fails immediately and is never sent on reconnect", async ({
+  page,
+}) => {
+  let writes = 0;
+  let reads = 0;
+  await page.route(query, (route) => {
+    reads++;
+    return json({ status: writer })(route);
+  });
+  await page.route("/v1/scim_outbound", async (route) => {
+    writes++;
+    await route.abort("internetdisconnected");
+  });
+  await page.goto(path);
+  await page.getByLabel(/Pause provisioning for/).check();
+  await page.context().setOffline(true);
+  await page.getByRole("button", { name: "Pause provisioning" }).click();
+  await expect(page.getByRole("alert")).toContainText("could not confirm the change");
+  expect(writes).toBe(1);
+  const priorReads = reads;
+  await page.context().setOffline(false);
+  await expect.poll(() => page.evaluate(() => navigator.onLine)).toBe(true);
+  await page.evaluate(returnToPage);
+  await expect.poll(() => reads).toBeGreaterThan(priorReads);
+  await expect(page.getByRole("alert")).toContainText("could not confirm the change");
+  expect(writes).toBe(1);
 });

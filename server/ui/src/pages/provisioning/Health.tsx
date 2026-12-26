@@ -5,6 +5,8 @@ import { Alert } from "@/components/ui/alert";
 // Allow the five-minute reporting interval beyond the hourly full scan.
 // This threshold is only a display warning and never controls the writer.
 const STALE_SECONDS = 65 * 60;
+// Browser and server clocks may differ slightly when a fresh report arrives.
+const CLOCK_TOLERANCE_SECONDS = 60;
 
 function Timestamp({ seconds }: { seconds: number | null }) {
   const { t } = useTranslation();
@@ -51,7 +53,7 @@ function Report({
     suspension_due_since,
   } = health;
   const stale = seen_at !== null && now - seen_at > STALE_SECONDS;
-  const future = seen_at !== null && seen_at > now;
+  const future = seen_at !== null && seen_at - now > CLOCK_TOLERANCE_SECONDS;
   const empty =
     status.outstanding === 0 &&
     status.pending_suspensions === 0 &&

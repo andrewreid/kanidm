@@ -75,10 +75,11 @@ function Destination({ id }: { id: string }) {
     gcTime: 0,
   });
   const [saved, setSaved] = useState<Feedback>();
+  const [failure, setFailure] = useState<Error>();
   const feedback = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
-    if (saved && !writing) feedback.current?.focus();
-  }, [saved, writing]);
+    if ((saved || failure) && !writing) feedback.current?.focus();
+  }, [saved, failure, writing]);
   const refresh = () => setGeneration((n) => n + 1);
   return (
     <div className="grid min-w-0 grid-cols-1 gap-5 wrap-anywhere">
@@ -91,6 +92,7 @@ function Destination({ id }: { id: string }) {
           disabled={status.isFetching || writing}
           onClick={() => {
             setSaved(undefined);
+            setFailure(undefined);
             refresh();
           }}
         >
@@ -98,6 +100,12 @@ function Destination({ id }: { id: string }) {
         </Button>
       </div>
       <div ref={feedback} tabIndex={-1} className="empty:hidden">
+        {!writing && failure && (
+          <>
+            <Failure error={failure} write />
+            <p>{t("scim.reload")}</p>
+          </>
+        )}
         {!writing &&
           saved &&
           (saved.blocked ? <Alert>{saved.text}</Alert> : <output>{saved.text}</output>)}
@@ -121,7 +129,12 @@ function Destination({ id }: { id: string }) {
             reviewEpoch={generation}
             refreshing={status.isFetching}
             busy={writing}
-            onStart={() => setSaved(undefined)}
+            failed={!!failure}
+            onError={setFailure}
+            onStart={() => {
+              setSaved(undefined);
+              setFailure(undefined);
+            }}
             onSave={(result) => {
               setSaved(result);
               refresh();
@@ -142,6 +155,8 @@ function Operator({
   busy,
   onSave,
   onStart,
+  onError,
+  failed,
 }: {
   status: Status;
   reviewEpoch: number;
@@ -149,6 +164,8 @@ function Operator({
   busy: boolean;
   onSave: (result: Feedback) => void;
   onStart: () => void;
+  onError: (error: Error) => void;
+  failed: boolean;
 }) {
   const { t } = useTranslation();
   const { privilege } = useSession();
@@ -157,12 +174,13 @@ function Operator({
     () => onlineManager.isOnline(),
   );
   const active = privilege.state === "active";
-  const failure = useRef<HTMLDivElement>(null);
   // The credential is read once from the input and never held in React Query variables.
   const credential = useRef<HTMLInputElement>(null);
   const save = useMutation({
     mutationKey: ["scim-outbound", status.destination],
     onMutate: onStart,
+    // The parent survives status-key changes, including while this request is in flight.
+    onError,
     mutationFn: (command: Save) => {
       if (command !== "set") return commit(status, command);
       const input = credential.current;
@@ -178,13 +196,11 @@ function Operator({
       else onSave(writerResult(t, reply));
     },
   });
-  useLayoutEffect(() => {
-    if (save.error) failure.current?.focus();
-  }, [save.error]);
+  const idle = save.isIdle && !failed;
   return (
     <>
-      {active && save.isIdle && !busy && <Writer status={status} save={save.mutate} />}
-      {active && save.isIdle && online && (
+      {active && idle && !busy && <Writer status={status} save={save.mutate} />}
+      {active && idle && online && (
         <Recovery
           // Ignore observation timestamps: an identical background poll preserves the review.
           key={JSON.stringify([
@@ -213,24 +229,18 @@ function Operator({
       )}
       {/* The server can show saved rules without the live sources needed for explanations. */}
       {status.policy !== null && (
-        <Explain status={status} active={active && save.isIdle && !busy} save={save.mutate} />
+        <Explain status={status} active={active && idle && !busy} save={save.mutate} />
       )}
       {privilege.state === "reauth_required" && <p>{t("scim.changesReauthRequired")}</p>}
-      {save.error && (
-        <div ref={failure} tabIndex={-1}>
-          <Failure error={save.error} write />
-          <p>{t("scim.reload")}</p>
-        </div>
-      )}
       {save.isPending && <output>{t("scim.saving")}</output>}
-      <fieldset className="grid min-w-0 grid-cols-1 gap-5" disabled={!save.isIdle || busy}>
+      <fieldset className="grid min-w-0 grid-cols-1 gap-5" disabled={!idle || busy}>
         <Rules
           key={save.status}
           status={status}
-          active={active && save.isIdle && !busy}
+          active={active && idle && !busy}
           save={save.mutate}
         />
-        {active && !save.isError && (
+        {active && !failed && !save.isError && (
           <Settings status={status} save={save.mutate} credential={credential} />
         )}
       </fieldset>

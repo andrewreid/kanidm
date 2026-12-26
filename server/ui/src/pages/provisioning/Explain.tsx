@@ -43,31 +43,33 @@ export function Explain({
       </form>
       {result.isPending && <output>{t("app.loading")}</output>}
       {result.error && <Failure error={result.error} />}
-      {result.data && (
-        <div aria-live="polite">
-          {result.data.explanation === null
-            ? t("scim.hidden")
-            : result.data.explanation.length === 0
-              ? t("scim.empty")
-              : result.data.explanation.map((row) => (
-                  <Decision
-                    key={row.assignment}
-                    row={row}
-                    retry={active && status.access.retry}
-                    enabled={canDispatch(status)}
-                    onRetry={() =>
-                      save({
-                        retry: {
-                          revision: status.revision,
-                          person: result.variables,
-                          rule: row.rule,
-                        },
-                      })
-                    }
-                  />
-                ))}
-        </div>
-      )}
+      <div aria-live="polite">
+        {result.data && (
+          <>
+            {result.data.explanation === null
+              ? t("scim.hidden")
+              : result.data.explanation.length === 0
+                ? t("scim.empty")
+                : result.data.explanation.map((row) => (
+                    <Decision
+                      key={row.assignment}
+                      row={row}
+                      retry={active && status.access.retry}
+                      enabled={canDispatch(status)}
+                      onRetry={() =>
+                        save({
+                          retry: {
+                            revision: status.revision,
+                            person: result.variables,
+                            rule: row.rule,
+                          },
+                        })
+                      }
+                    />
+                  ))}
+          </>
+        )}
+      </div>
     </Card>
   );
 }
