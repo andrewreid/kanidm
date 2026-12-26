@@ -9,6 +9,7 @@ mod integration;
 mod ip_addr_extractors;
 mod ldap_basic;
 mod login;
+mod oauth2_log;
 mod oauth2_test;
 mod person;
 mod proto_v1_test;

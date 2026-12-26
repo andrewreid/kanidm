@@ -1,0 +1,360 @@
+//! The OAuth2 endpoints receive credentials, which must not be in the server log.
+
+use crate::testkit::{authorise::setup, oauth2_test::get_reqwest_client};
+use base64::{
+    engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
+    Engine as _,
+};
+use kanidm_client::{KanidmClient, StatusCode};
+use kanidm_proto::{
+    constants::uri::{
+        OAUTH2_AUTHORISE, OAUTH2_AUTHORISE_PERMIT, OAUTH2_TOKEN_ENDPOINT,
+        OAUTH2_TOKEN_INTROSPECT_ENDPOINT, OAUTH2_TOKEN_REVOKE_ENDPOINT,
+    },
+    oauth2::{AccessTokenResponse, AuthorisationResponse},
+};
+use kanidmd_core::config::Configuration;
+use kanidmd_lib::idm::oauth2::PkceS256Secret;
+use kanidmd_testkit::{
+    setup_async_test, AsyncTestEnvironment, NOT_ADMIN_TEST_PASSWORD, NOT_ADMIN_TEST_USERNAME,
+    PORT_ALLOC, TEST_INTEGRATION_RS_ID, TEST_INTEGRATION_RS_REDIRECT_URL,
+};
+use reqwest::Response;
+use sketching::{
+    tracing_forest::{printer::Printer, tag::NoTag, ForestLayer},
+    tracing_subscriber::{prelude::*, EnvFilter, Registry},
+};
+use std::{
+    env,
+    io::{self, Write},
+    process::Command,
+    sync::{atomic::Ordering, Arc, Mutex},
+};
+use url::Url;
+
+/// Set in the process that has only this test.
+const OWN_PROCESS: &str = "TESTKIT_OAUTH2_LOG_OWN_PROCESS";
+
+#[derive(Clone, Default)]
+struct Log(Arc<Mutex<Vec<u8>>>);
+
+impl Write for Log {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0.lock().expect("Poisoned log").write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Log {
+    fn clear(&self) {
+        self.0.lock().expect("Poisoned log").clear();
+    }
+
+    fn text(&self) -> String {
+        String::from_utf8(self.0.lock().expect("Poisoned log").clone()).expect("Invalid log")
+    }
+}
+
+async fn post_form(client: &reqwest::Client, url: Url, form: &[(&str, &str)]) -> Response {
+    client
+        .post(url)
+        .form(form)
+        .send()
+        .await
+        .expect("Failed to send request")
+}
+
+async fn tokens(response: Response) -> AccessTokenResponse {
+    assert_eq!(response.status(), StatusCode::OK);
+    response.json().await.expect("Invalid token response")
+}
+
+/// The filters of a subscriber have state that all subscribers of a process share, so that a second
+/// one disturbs the tests that run at the same time. This test runs again in a process of its own.
+#[test]
+fn test_oauth2_credentials_are_not_logged() {
+    if env::var_os(OWN_PROCESS).is_none() {
+        let output = Command::new(env::current_exe().expect("Unknown test executable"))
+            .args([
+                "--exact",
+                "testkit::oauth2_log::test_oauth2_credentials_are_not_logged",
+            ])
+            .env(OWN_PROCESS, "1")
+            .output()
+            .expect("Failed to run the test");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("1 passed"),
+            "{stdout}\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+
+    // Away from the ports of the tests in the other process.
+    PORT_ALLOC.store(28080, Ordering::SeqCst);
+
+    // The library is at the debug level, as its trace events have the content of issued tokens.
+    let log = Log::default();
+    let writer = log.clone();
+    Registry::default()
+        .with(
+            ForestLayer::new(Printer::new().writer(move || writer.clone()), NoTag)
+                .with_filter(EnvFilter::new("off,kanidmd_core=trace,kanidmd_lib=debug")),
+        )
+        .init();
+
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("Failed to build the runtime")
+        .block_on(async {
+            let AsyncTestEnvironment {
+                rsclient,
+                mut core_handle,
+                ..
+            } = setup_async_test(Configuration::new_for_test()).await;
+            setup(&rsclient).await;
+            log.clear();
+            let credentials = use_credentials(&rsclient).await;
+            // This ends all requests, so that the log is complete.
+            core_handle.shutdown().await;
+            assert_not_logged(&log.text(), &credentials);
+        });
+}
+
+/// Send credentials to every endpoint that receives them. Returns their names and values.
+async fn use_credentials(rsclient: &KanidmClient) -> Vec<(&'static str, String)> {
+    let admin_token = rsclient.get_token().await.expect("No session token");
+
+    let client = get_reqwest_client();
+    let token_url = rsclient.make_url(OAUTH2_TOKEN_ENDPOINT);
+    let pkce_secret = PkceS256Secret::default();
+    let code_challenge = URL_SAFE_NO_PAD.encode(pkce_secret.to_challenge());
+    let code_verifier = pkce_secret.to_verifier();
+
+    let client_secret = rsclient
+        .idm_oauth2_rs_get_basic_secret(TEST_INTEGRATION_RS_ID)
+        .await
+        .expect("Failed to get client secret")
+        .expect("No client secret");
+    rsclient
+        .auth_simple_password(NOT_ADMIN_TEST_USERNAME, NOT_ADMIN_TEST_PASSWORD)
+        .await
+        .expect("Failed to log in");
+    let session_token = rsclient.get_token().await.expect("No session token");
+
+    let auth_request = [
+        ("response_type", "code"),
+        ("client_id", TEST_INTEGRATION_RS_ID),
+        ("code_challenge", code_challenge.as_str()),
+        ("code_challenge_method", "S256"),
+        ("redirect_uri", TEST_INTEGRATION_RS_REDIRECT_URL),
+        ("scope", "openid"),
+        ("state", "synthetic-state"),
+        ("nonce", "synthetic-nonce"),
+        ("id_token_hint", "synthetic-id-token-hint"),
+        ("unknown", "synthetic-unknown-parameter"),
+    ];
+
+    // A client that authenticates at the wrong endpoint.
+    let response = client
+        .get(rsclient.make_url(OAUTH2_AUTHORISE))
+        .basic_auth(TEST_INTEGRATION_RS_ID, Some(&client_secret))
+        .query(&auth_request)
+        .send()
+        .await
+        .expect("Failed to send request");
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+
+    let response = client
+        .post(rsclient.make_url(OAUTH2_AUTHORISE))
+        .bearer_auth(&session_token)
+        .json(&serde_json::Map::from_iter(
+            auth_request.map(|(key, value)| (key.to_string(), value.into())),
+        ))
+        .send()
+        .await
+        .expect("Failed to send request");
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let response = client
+        .get(rsclient.make_url(OAUTH2_AUTHORISE))
+        .bearer_auth(&session_token)
+        .query(&auth_request)
+        .send()
+        .await
+        .expect("Failed to send request");
+    assert_eq!(response.status(), StatusCode::OK);
+    let AuthorisationResponse::ConsentRequested { consent_token, .. } =
+        response.json().await.expect("Invalid response")
+    else {
+        panic!("Consent was not requested");
+    };
+
+    let response = client
+        .get(rsclient.make_url(OAUTH2_AUTHORISE_PERMIT))
+        .bearer_auth(&session_token)
+        .query(&[("token", &consent_token)])
+        .send()
+        .await
+        .expect("Failed to send request");
+    assert_eq!(response.status(), StatusCode::FOUND);
+    let location = response.headers()["location"]
+        .to_str()
+        .expect("Invalid location");
+    let code = Url::parse(location)
+        .expect("Invalid location")
+        .query_pairs()
+        .find_map(|(key, value)| (key == "code").then(|| value.to_string()))
+        .expect("No code");
+
+    let issued = tokens(
+        post_form(
+            &client,
+            token_url.clone(),
+            &[
+                ("grant_type", "authorization_code"),
+                ("code", &code),
+                ("redirect_uri", TEST_INTEGRATION_RS_REDIRECT_URL),
+                ("code_verifier", &code_verifier),
+                ("client_id", TEST_INTEGRATION_RS_ID),
+                ("client_secret", &client_secret),
+            ],
+        )
+        .await,
+    )
+    .await;
+    let refresh_token = issued.refresh_token.expect("No refresh token");
+
+    let refreshed = tokens(
+        post_form(
+            &client,
+            token_url.clone(),
+            &[
+                ("grant_type", "refresh_token"),
+                ("refresh_token", &refresh_token),
+                ("client_id", TEST_INTEGRATION_RS_ID),
+                ("client_secret", &client_secret),
+            ],
+        )
+        .await,
+    )
+    .await;
+
+    // The server doesn't accept these, and must not log them either.
+    let response = post_form(
+        &client,
+        token_url.clone(),
+        &[
+            (
+                "grant_type",
+                "urn:ietf:params:oauth:grant-type:token-exchange",
+            ),
+            ("subject_token", "synthetic-subject-token"),
+            (
+                "subject_token_type",
+                "urn:ietf:params:oauth:token-type:access_token",
+            ),
+            ("actor_token", "synthetic-actor-token"),
+            ("client_id", TEST_INTEGRATION_RS_ID),
+        ],
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+
+    let response = post_form(
+        &client,
+        token_url,
+        &[
+            ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
+            ("device_code", "synthetic-device-code"),
+            ("client_id", TEST_INTEGRATION_RS_ID),
+            ("client_secret", &client_secret),
+        ],
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+
+    for endpoint in [
+        OAUTH2_TOKEN_INTROSPECT_ENDPOINT,
+        OAUTH2_TOKEN_REVOKE_ENDPOINT,
+    ] {
+        let response = post_form(
+            &client,
+            rsclient.make_url(endpoint),
+            &[
+                ("token", &refreshed.access_token),
+                ("client_id", TEST_INTEGRATION_RS_ID),
+                ("client_secret", &client_secret),
+            ],
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+    }
+
+    let basic_authz = STANDARD.encode(format!("{TEST_INTEGRATION_RS_ID}:{client_secret}"));
+    // The debug format of a signed token has its payload, but not its signature.
+    let payload = |token: &str| {
+        let payload = token.split('.').nth(1).expect("Not a signed token");
+        payload.to_string()
+    };
+    let refreshed_refresh_token = refreshed.refresh_token.expect("No refresh token");
+    let id_token = issued.id_token.expect("No ID token");
+
+    vec![
+        ("state", "synthetic-state".to_string()),
+        ("nonce", "synthetic-nonce".to_string()),
+        ("ID token hint", "synthetic-id-token-hint".to_string()),
+        (
+            "unknown parameter",
+            "synthetic-unknown-parameter".to_string(),
+        ),
+        ("administrator session token", payload(&admin_token)),
+        ("session token", payload(&session_token)),
+        ("basic authorisation", basic_authz),
+        ("client secret", client_secret),
+        ("consent token", consent_token),
+        ("code", code),
+        ("code verifier", code_verifier),
+        ("access token", issued.access_token),
+        ("refresh token", refresh_token),
+        ("ID token", id_token),
+        ("refreshed access token", refreshed.access_token),
+        ("refreshed refresh token", refreshed_refresh_token),
+        ("subject token", "synthetic-subject-token".to_string()),
+        ("actor token", "synthetic-actor-token".to_string()),
+        ("device code", "synthetic-device-code".to_string()),
+    ]
+}
+
+fn assert_not_logged(log: &str, credentials: &[(&str, String)]) {
+    // The log has the requests, with the client that sent them.
+    for handler in [
+        "oauth2_authorise_get",
+        "oauth2_authorise_post",
+        "oauth2_token_post",
+        "oauth2_id_get_basic_secret",
+    ] {
+        assert!(
+            log.lines()
+                .any(|line| line.contains(&format!("{handler} ["))
+                    && line.contains(TEST_INTEGRATION_RS_ID)),
+            "{handler} is not in the log"
+        );
+    }
+
+    let exposed: Vec<&str> = credentials
+        .iter()
+        .filter(|(_, value)| {
+            // Decrypted content is logged as a list of bytes.
+            let bytes = format!("{:?}", value.as_bytes());
+            log.contains(value) || log.contains(bytes.trim_matches(['[', ']']))
+        })
+        .map(|(name, _)| *name)
+        .collect();
+    assert!(exposed.is_empty(), "The log has: {exposed:?}");
+}
