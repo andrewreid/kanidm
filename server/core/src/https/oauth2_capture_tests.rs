@@ -719,10 +719,8 @@ async fn dynamic_authorisation_resources_fail_before_browser_state_is_stored() {
         ] {
             let api = http.api_get(&request, extra).await;
             assert_eq!(api.status(), 400);
-            assert_eq!(
-                api.json::<JsonValue>().await.unwrap()["error"],
-                "invalid_target"
-            );
+            // Preserve this endpoint's ordinary empty 400 error response.
+            assert!(api.text().await.unwrap().is_empty());
             let browser = http
                 .client
                 .get(format!(
@@ -750,10 +748,7 @@ async fn dynamic_authorisation_resources_fail_before_browser_state_is_stored() {
             .api_json(&request, r#", "resource":"imaps://mail.example.com""#)
             .await;
         assert_eq!(api.status(), 400);
-        assert_eq!(
-            api.json::<JsonValue>().await.unwrap()["error"],
-            "invalid_target"
-        );
+        assert!(api.text().await.unwrap().is_empty());
         assert!(before == http.fixture.sessions(&http.server).await);
         let mut manual = http.request("service");
         manual["redirect_uri"] = json!("https://service.example.com/cb");
