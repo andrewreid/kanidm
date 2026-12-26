@@ -512,6 +512,42 @@ the client shows it without redirecting.
 - Opening an emailed link must not verify an account or use a token. The user must confirm on the page.
 - When a page opens with a token in its URL, the client reads it and immediately removes it from the address bar.
 
+## Custom person fields
+
+An operator can extend every person with text fields, whose names begin with `ext_`. See
+[People Accounts](../../accounts/people_accounts.md#operator-defined-person-fields-in-the-downstream-fork). The client
+shows and edits these fields with the other details of a person, and adds new ones.
+
+- On a person and on the user's own profile, the client shows the fields that the caller can read, and offers to edit
+  those that the caller can change. The server decides both, as for every other attribute.
+- A value is plain text. The client never interprets it as HTML, a link or a format.
+- A separate administration page lists the fields and adds new ones. The client states before adding a field that it can
+  never be removed or renamed, because the server does not support either.
+- The command line tools keep working. An operator who prefers them does not need the page.
+
+The existing API can already read, change and clear a value, and publish a new field. With `extAccessCheck`,
+`GET /scim/v1/Person/{id}` also names the fields that the caller can read or change, including those without a value.
+That is enough to show and edit them. These parts are missing for the rest:
+
+| Need                                                              | Today                                                                  |
+| ----------------------------------------------------------------- | ---------------------------------------------------------------------- |
+| A label for people to read, such as "Job title"                   | A field has only a name, which is always lowercase                     |
+| Labels for everyone who can see a field                           | Only members of `idm_schema_admins` can read the manifest              |
+| Access to a new field                                             | Nobody has any until an administrator writes an access control profile |
+| Whether this server can publish fields, and if not, which one can | Only the server configuration states it                                |
+
+Requirements for these, which are part of stage 5:
+
+- Publishing a field and granting access to it is one operation in one transaction, so that a failure leaves neither. It
+  requires the permissions that each part requires today, and gives none to a caller who lacks them.
+- Access is chosen when a field is added, and can be changed later: a group that can see and change it, and whether
+  people can see or change their own value. The default for their own value is hidden.
+- A label can be changed later. The name, type and UUID of a field stay fixed.
+- A label is part of the manifest, so that every replica shows the same one. The hash of the manifest covers it. This
+  needs a new manifest format, which servers that only know format 1 refuse. The change therefore needs its own review,
+  including how a domain with servers of both versions behaves.
+- Until a field has a label, the client shows its name.
+
 ## Client
 
 ### Stack
@@ -553,14 +589,14 @@ are improved with each area, and generation can be reconsidered later.
 
 ## Delivery
 
-| Stage | Server                                              | Client                                      |
-| ----- | --------------------------------------------------- | ------------------------------------------- |
-| 1     | Origin check and slice 1                            | Project setup, shell and session handling   |
-| 2     | Slice 2                                             | Login and elevation                         |
-| 3     | Slice 3, after detailed review                      | OAuth2 sign-in and consent                  |
-| 4     | Slice 4                                             | Self-service and public pages               |
-| 5     | Types and errors for each area                      | People, groups, OAuth2 clients and accounts |
-| 6     | Cutover: new addresses, serve client, delete old UI | Full test pass against the server           |
+| Stage | Server                                               | Client                                      |
+| ----- | ---------------------------------------------------- | ------------------------------------------- |
+| 1     | Origin check and slice 1                             | Project setup, shell and session handling   |
+| 2     | Slice 2                                              | Login and elevation                         |
+| 3     | Slice 3, after detailed review                       | OAuth2 sign-in and consent                  |
+| 4     | Slice 4                                              | Self-service and public pages               |
+| 5     | Types and errors for each area, adding custom fields | People, groups, OAuth2 clients and accounts |
+| 6     | Cutover: new addresses, serve client, delete old UI  | Full test pass against the server           |
 
 Stages 3 to 5 can overlap. Stage 1 also proves that the chosen components work under the strict content security policy.
 
@@ -649,6 +685,7 @@ Later slices require tests for:
 - OAuth2 `prompt=login`, `prompt=none` and `max_age`, including resuming without logging in again
 - mismatched, expired and replaced transactions, and consent submitted by another session
 - signup and recovery responses matching for existing and unknown accounts
+- custom person fields that the caller can change, only read, or not see, and a new field whose access is refused
 - a permitted change, a denied change with unchanged state, and an elevation that expires while a form is open
 
 At cutover, tests confirm that discovery documents contain the new addresses, unknown API paths return `404`, and no old
