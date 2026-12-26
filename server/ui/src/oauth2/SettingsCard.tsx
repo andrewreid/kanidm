@@ -1,0 +1,106 @@
+import { useTranslation } from "react-i18next";
+import { shortName } from "@/api/entry";
+import type { EntryState } from "@/administration/EntryPage";
+import { DetailsCard } from "@/entry/DetailsCard";
+import { fromHours, toHours } from "@/entry/dates";
+import { isPublicClient } from "@/entry/describe";
+import { DEFAULT_ALGORITHM } from "./keys";
+import type { TextField } from "@/entry/fields";
+import { useSession } from "@/session/SessionGate";
+
+const DEFAULT_HOURS = 16;
+/** The server stores the seconds in 32 bits. */
+const MAX_SECONDS = 2 ** 32 - 1;
+
+/** How an application and the server work together. The defaults suit most applications. */
+export function SettingsCard({
+  state: { entry, isCurrent },
+  onEditing,
+}: {
+  state: EntryState;
+  onEditing: (isEditing: boolean) => void;
+}) {
+  const { t } = useTranslation();
+  const { spn } = useSession();
+  const formatHours = (hours: number) =>
+    t("clients.hours", { count: hours, hours: hours.toLocaleString() });
+  const confidential: TextField[] = [
+    {
+      attribute: "oauth2_consent_prompt_enable",
+      label: t("clients.consent"),
+      hint: t("clients.consentHint"),
+      options: [
+        { value: "true", label: t("clients.yes") },
+        { value: "false", label: t("clients.no") },
+      ],
+    },
+    {
+      attribute: "oauth2_allow_insecure_client_disable_pkce",
+      label: t("clients.pkce"),
+      hint: t("clients.pkceHint"),
+      options: [
+        { value: "false", label: t("clients.pkceRequired") },
+        { value: "true", label: t("clients.pkceOptional") },
+      ],
+    },
+  ];
+  const publicOnly: TextField[] = [
+    {
+      attribute: "oauth2_allow_localhost_redirect",
+      label: t("clients.localhost"),
+      hint: t("clients.localhostHint"),
+      options: [
+        { value: "false", label: t("clients.notAllowed") },
+        { value: "true", label: t("clients.allowed") },
+      ],
+    },
+  ];
+  const fields: TextField[] = [
+    {
+      attribute: "oauth2_prefer_short_username",
+      label: t("clients.username"),
+      hint: t("clients.usernameHint"),
+      options: [
+        { value: "false", label: t("clients.usernameLong", { name: spn }) },
+        { value: "true", label: t("clients.usernameShort", { name: shortName(spn) }) },
+      ],
+    },
+    ...(isPublicClient(entry) ? [] : confidential),
+    {
+      attribute: "oauth2_id_token_algorithm",
+      label: t("clients.signature"),
+      hint: t("clients.signatureHint"),
+      options: [
+        { value: DEFAULT_ALGORITHM, label: DEFAULT_ALGORITHM },
+        { value: "RS256", label: t("clients.signatureOld") },
+      ],
+    },
+    {
+      attribute: "oauth2_refresh_token_expiry",
+      label: t("clients.refresh"),
+      inputLabel: t("clients.refreshHours"),
+      hint: t("clients.refreshHint", { hours: DEFAULT_HOURS }),
+      none: t("clients.default", { value: formatHours(DEFAULT_HOURS) }),
+      input: { inputMode: "decimal" },
+      format: (seconds) => formatHours(Number(toHours(seconds))),
+      check: (hours) => {
+        const seconds = Number(fromHours(hours));
+        return seconds >= 0 && seconds <= MAX_SECONDS && (seconds > 0 || !hours)
+          ? null
+          : t("clients.enterHours");
+      },
+    },
+    ...(isPublicClient(entry) ? publicOnly : []),
+  ];
+  return (
+    <DetailsCard
+      entry={entry}
+      isCurrent={isCurrent}
+      title={t("clients.settings")}
+      fields={fields}
+      fixed={t("entries.fixed")}
+      refused={t("entries.refused")}
+      onEditing={onEditing}
+    />
+  );
+}

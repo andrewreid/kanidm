@@ -8,14 +8,14 @@ import {
 import { getEntry, type EntryType } from "@/api/entry";
 import type { AuthenticatedSession } from "@/api/session";
 
-/** The key of everything about people and groups, which one change can affect in several places. */
+/** The key of everything about people, groups and OAuth2 clients, which one change can affect in several places. */
 export const ENTRIES_KEY = ["entries"];
 
 /** What an answer is for: this account, since editing was last unlocked or locked. */
 const viewer = ({ uuid, privilege }: AuthenticatedSession) => ({ uuid, privilege });
 
 /**
- * A person or group, for a component that only ever shows this one. What the user can see and change
+ * An entry, for a component that only ever shows this one. What the user can see and change
  * depends on their session.
  */
 export const entryQuery = (type: EntryType, uuid: string, session: AuthenticatedSession) =>

@@ -66,12 +66,17 @@ export function ChangeDialog({
       <form noValidate onSubmit={submit} className="flex flex-col gap-4">
         {children}
         <DialogActions>
-          <Button variant="outline" disabled={isPending} onClick={onClose}>
+          <Button
+            variant="outline"
+            data-main-action={isDestructive || undefined}
+            disabled={isPending}
+            onClick={onClose}
+          >
             {t("actions.cancel")}
           </Button>
           <Button
             type="submit"
-            data-main-action
+            data-main-action={!isDestructive || undefined}
             variant={isDestructive ? "destructive" : "default"}
             focusableWhenDisabled
             disabled={isPending}

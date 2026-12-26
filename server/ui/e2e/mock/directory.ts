@@ -1,5 +1,6 @@
 import type { Request, Route } from "@playwright/test";
 import * as v from "valibot";
+import { CLIENT_ATTRIBUTES, changeClient } from "./clients.ts";
 
 type Handler = (route: Route) => Promise<void>;
 type Json = (body: unknown, status?: number) => Handler;
@@ -56,7 +57,36 @@ export const ROBOT: MockEntry = {
   displayname: "Robot",
 };
 
+const clientKey = (keyId: string, usage: string, more = {}) => ({
+  keyId,
+  usage,
+  status: "valid",
+  validFrom: "1970-01-01T00:00:00Z",
+  ...more,
+});
+/** An OAuth2 client on a server, which nobody can sign in to yet. */
+export const client = (number: number, name: string, displayname: string, more = {}) => ({
+  id: id(number),
+  class: ["account", "oauth2_resource_server", "oauth2_resource_server_basic", "object"],
+  name,
+  displayname,
+  oauth2_rs_origin_landing: `https://${name}.example/`,
+  key_internal_data: [clientKey("aaaa1111", "jws_es256"), clientKey("bbbb2222", "jwe_a256gcm")],
+  ...more,
+});
+export const WIKI = client(31, "wiki", "Team Wiki", {
+  oauth2_rs_origin: ["https://wiki.example/callback"],
+  oauth2_rs_scope_map: [{ group: STAFF.id, scopes: ["openid", "profile", "wiki:read"] }],
+  oauth2_rs_sup_scope_map: [{ group: ADMINS.id, scopes: ["admin"] }],
+  oauth2_rs_claim_map: [{ group: STAFF.id, claim: "role", joinChar: ";", values: ["editor"] }],
+  oauth2_rs_basic_secret: "synthetic-secret-1",
+});
+export const NOTES = client(32, "notes", "Notes", {
+  class: ["account", "oauth2_resource_server", "oauth2_resource_server_public", "object"],
+});
+
 const READABLE = [
+  ...CLIENT_ATTRIBUTES,
   "account_expire",
   "account_valid_from",
   "class",
@@ -74,20 +104,34 @@ const READABLE = [
   "uuid",
 ];
 const REFERENCES = ["member", "dynmember", "directmemberof"];
+/** These have a group in every value. */
+const GROUP_MAPS = ["oauth2_rs_scope_map", "oauth2_rs_sup_scope_map", "oauth2_rs_claim_map"];
+const GROUP_MAP = v.array(v.looseObject({ group: v.string() }));
+const TYPES = { person: "person", group: "group", oauth2service: "oauth2_resource_server" };
 const NAMES = v.array(v.string());
 const ATTRIBUTES = v.looseObject({});
 
-/** People and groups as kanidmd answers them, for the filters that the client uses. */
+/** People, groups and OAuth2 clients as kanidmd answers them, for the filters that the client uses. */
 export class MockDirectory {
   administration = {
     person: { view: false, create: false },
     group: { view: false, create: false },
+    oauth2_client: { view: false, create: false },
   };
-  entries: MockEntry[] = structuredClone([CAROL, DAVE, STAFF, ADMINS, EVERYBODY, ROBOT]);
+  entries: MockEntry[] = structuredClone([
+    CAROL,
+    DAVE,
+    STAFF,
+    ADMINS,
+    EVERYBODY,
+    ROBOT,
+    WIKI,
+    NOTES,
+  ]);
   /** What the user can read. */
   readable = READABLE;
   /** What the user can change once editing is unlocked, for an entry that isn't built in. */
-  changeable = READABLE;
+  changeable = [...READABLE, "key_action_rotate", "key_action_revoke"];
   canDelete = true;
   /** The method, path and body of every request for a change, in order. */
   readonly changes: [string, string, unknown][] = [];
@@ -97,19 +141,21 @@ export class MockDirectory {
   readonly answers: Handler[] = [];
   /** This answers every request for a list. */
   list: Handler | null = null;
+  /** This answers every request for the secret of an OAuth2 client. */
+  secret: Handler | null = null;
   readonly #json: Json;
 
   constructor(json: Json) {
     this.#json = json;
   }
 
-  /** Let the user see and create people and groups. */
+  /** Let the user see and create every type of entry. */
   administer(): void {
     const all = { view: true, create: true };
-    this.administration = { person: all, group: all };
+    this.administration = { person: all, group: all, oauth2_client: all };
   }
 
-  /** Answers a request that is about people or groups. Null if this one is not. */
+  /** Answers a request that is about these entries. Null if this one is not. */
   handle(request: Request, isUnlocked: boolean): Handler | null {
     const url = new URL(request.url());
     const { pathname } = url;
@@ -117,17 +163,27 @@ export class MockDirectory {
     if (pathname === "/v1/self/_administration") {
       return this.#json(this.administration);
     }
-    const [, type, key] = /^\/scim\/v1\/(Person|Group|Entry)(?:\/([^/]+))?$/.exec(pathname) ?? [];
+    const [, type, key] =
+      /^\/scim\/v1\/(Person|Group|OAuth2Service|Entry)(?:\/([^/]+))?$/.exec(pathname) ?? [];
+    const [, application, path] =
+      /^\/v1\/oauth2\/(33333333-[^/]+)\/(.+)$/.exec(pathname)?.map(decodeURIComponent) ?? [];
     const [, target] = /^\/v1\/group\/([^/]+)\/_attr\/member$/.exec(pathname) ?? [];
     const [, account] =
       /^\/v1\/person\/([^/]+)\/_credential\/_update_intent\//.exec(pathname) ?? [];
-    if (!type && !target && !account) {
+    if (!type && !target && !account && !application) {
       return null;
+    }
+    if (method === "GET" && application) {
+      // The image, which the browser requests.
+      return path === "_basic_secret"
+        ? (this.secret ?? this.#json(this.#find(application)?.["oauth2_rs_basic_secret"] ?? null))
+        : null;
     }
     if (method === "GET" && type) {
       return key ? this.#get(type, key, isUnlocked) : this.#search(type, url, isUnlocked);
     }
-    const body: unknown = request.postDataJSON();
+    // Only the request for an image has a form.
+    const body: unknown = path === "_image" ? request.postData() : request.postDataJSON();
     this.changes.push([method, pathname, body]);
     const answer = this.answers.shift();
     if (answer) {
@@ -139,6 +195,9 @@ export class MockDirectory {
     if (account) {
       return this.#json({ token: "synthetic-reset", expiry_time: 4_102_444_800 });
     }
+    if (application && path) {
+      return this.#changeClient(application, method, path, body);
+    }
     if (target) {
       return this.#changeMembers(method, target, v.parse(NAMES, body));
     }
@@ -148,6 +207,15 @@ export class MockDirectory {
         return this.#create(["account", "object", "person"], attributes, isUnlocked);
       case "POST Group":
         return this.#create(["group", "object"], attributes, isUnlocked);
+      case "POST OAuth2Service":
+        return this.#create(
+          key === "_public" ? NOTES.class : WIKI.class,
+          {
+            ...attributes,
+            oauth2_rs_basic_secret: key === "_public" ? null : "synthetic-secret-1",
+          },
+          isUnlocked,
+        );
       case "DELETE Entry":
         this.entries = this.entries.filter((entry) => entry.id !== key);
         return this.#json(null);
@@ -207,7 +275,13 @@ export class MockDirectory {
       if (this.readable.includes(name) || name.startsWith("ext_")) {
         if (REFERENCES.includes(name)) {
           shown[name] = v.parse(NAMES, value).map(reference);
-        } else {
+        } else if (GROUP_MAPS.includes(name)) {
+          shown[name] = v.parse(GROUP_MAP, value).map(({ group: uuid, ...more }) => ({
+            ...more,
+            group: reference(uuid).value,
+            groupUuid: uuid,
+          }));
+        } else if (name !== "oauth2_rs_basic_secret") {
           shown[name] = name === "entry_managed_by" && value ? reference(value) : value;
         }
       }
@@ -266,6 +340,19 @@ export class MockDirectory {
     return this.#json(this.#show(entry, isUnlocked));
   }
 
+  #changeClient(key: string, method: string, path: string, body: unknown): Handler {
+    const entry = this.#find(key);
+    const [action, first, second] = path.split("/");
+    // The group is always last.
+    const isForGroup = second !== undefined || (action?.endsWith("_scopemap") ?? false);
+    const found = this.#find(second ?? first);
+    if (!entry || !action || (isForGroup && !found)) {
+      return this.#json("nomatchingentries", 404);
+    }
+    changeClient(entry, { method, action, name: first, group: found?.id, body });
+    return this.#json(null);
+  }
+
   #changeMembers(method: string, key: string, names: string[]): Handler {
     const target = this.#find(key);
     const members = names.map((name) => this.#find(name)?.id);
@@ -294,7 +381,10 @@ export class MockDirectory {
 type MockAttributes = v.InferOutput<typeof ATTRIBUTES>;
 
 const isOfType = (entry: MockEntry, type: string) =>
-  type === "Entry" || entry.class.includes(type.toLowerCase());
+  type === "Entry" ||
+  Object.entries(TYPES).some(
+    ([name, className]) => name === type.toLowerCase() && entry.class.includes(className),
+  );
 
 type Matches = (entry: Record<string, unknown>, readable: string[]) => boolean;
 

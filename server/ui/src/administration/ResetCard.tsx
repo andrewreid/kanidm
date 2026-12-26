@@ -4,32 +4,26 @@ import { createResetCode, resetLink } from "@/api/credentials";
 import { Card } from "@/components/Card";
 import { CopyText } from "@/components/CopyButton";
 import { SelectField } from "@/components/Field";
-import { useSay } from "@/components/Toast";
 import { Button } from "@/components/ui/button";
 import { ChangeError } from "@/entry/ChangeError";
 import { formatDateTime } from "@/entry/dates";
 import { canResetCredentials } from "@/entry/describe";
 import { useChange } from "@/entry/useChange";
-import { useWhenUnlocked } from "@/entry/useWhenUnlocked";
 import { ChangeDialog } from "./ChangeDialog";
 import type { EntryState } from "./EntryPage";
+import { useDialog } from "./useDialog";
 
 const HOUR = 3600;
 
 /** Lets the user give a person a link to set their credentials. */
-export function ResetCard({
-  state: { entry: person, isCurrent, isKnown },
-  title,
-}: {
-  state: EntryState;
-  title: string;
-}) {
+export function ResetCard({ state, title }: { state: EntryState; title: string }) {
   const { t } = useTranslation();
-  const say = useSay();
-  const [isOpen, setIsOpen] = useState(false);
-  const isAllowed = canResetCredentials(person);
-  const ask = useWhenUnlocked(isCurrent, () =>
-    isAllowed ? setIsOpen(true) : say(t("people.resetDenied")),
+  const { entry: person } = state;
+  const denied = t("people.resetDenied");
+  const { dialog, isOffered, open, close } = useDialog<"create">(
+    state,
+    canResetCredentials(person),
+    denied,
   );
   return (
     <Card className="flex flex-col items-start gap-3.5">
@@ -39,12 +33,12 @@ export function ResetCard({
           {t("people.resetText", { name: title })}
         </p>
       </div>
-      {isKnown && !isAllowed ? (
-        <p className="rounded-md bg-secondary px-3.5 py-2.5">{t("people.resetDenied")}</p>
+      {isOffered ? (
+        <Button onClick={() => open("create")}>{t("people.createLink")}</Button>
       ) : (
-        <Button onClick={() => ask(null)}>{t("people.createLink")}</Button>
+        <p className="rounded-md bg-secondary px-3.5 py-2.5">{denied}</p>
       )}
-      {isOpen && <ResetDialog uuid={person.uuid} title={title} onClose={() => setIsOpen(false)} />}
+      {dialog && <ResetDialog uuid={person.uuid} title={title} onClose={close} />}
     </Card>
   );
 }

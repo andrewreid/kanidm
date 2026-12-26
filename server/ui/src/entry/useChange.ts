@@ -16,7 +16,7 @@ export interface Change<Variables> {
 }
 
 /**
- * Make a change to people or groups, which needs editing to be unlocked. `onSuccess` and `onError`
+ * Make a change to an entry, which needs editing to be unlocked. `onSuccess` and `onError`
  * are only called while the component is shown. A late answer must not affect another page.
  */
 export function useChange<Variables, Result>({

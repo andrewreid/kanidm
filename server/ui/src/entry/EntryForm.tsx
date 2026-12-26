@@ -3,14 +3,14 @@ import { useEffect, useRef, useState, type SubmitEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { EMAIL } from "@/account/formats";
 import { saveEntry, type Entry } from "@/api/entry";
-import { Field } from "@/components/Field";
+import { Field, SelectField } from "@/components/Field";
 import { focusFirstInvalid } from "@/components/focus";
 import { Button } from "@/components/ui/button";
 import { useSession } from "@/session/SessionGate";
 import { ChangeError, LockedNote, useFieldErrors } from "./ChangeError";
 import { MailFields, type MailRow } from "./MailFields";
 import { changesOf, draftOf } from "./changes";
-import { isGroup } from "./describe";
+import { typeOf } from "./describe";
 import { isTextField, type EntryField } from "./fields";
 import { entryQuery } from "./queries";
 import { useChange } from "./useChange";
@@ -30,7 +30,7 @@ interface Props {
   onCancel: () => void;
 }
 
-/** Change the details of a person or group that the user is allowed to change. */
+/** Change the details of an entry that the user is allowed to change. */
 export function EntryForm({ entry, fields, refused, isOwn = false, onSaved, onCancel }: Props) {
   const { t } = useTranslation();
   const { canChange } = entry;
@@ -40,7 +40,7 @@ export function EntryForm({ entry, fields, refused, isOwn = false, onSaved, onCa
     entry.mail.map((address, id) => ({ ...address, id })),
   );
   const [errors, setErrors] = useState<Errors>({});
-  useEffect(() => form.current?.querySelector("input")?.focus(), []);
+  useEffect(() => form.current?.querySelector<HTMLElement>("input, select")?.focus(), []);
   useEffect(() => focusFirstInvalid(form.current, errors), [errors]);
 
   const textFields = fields.filter(isTextField);
@@ -48,7 +48,8 @@ export function EntryForm({ entry, fields, refused, isOwn = false, onSaved, onCa
   const errorsOf = useFieldErrors(fields);
   const client = useQueryClient();
   const session = useSession();
-  const { queryKey } = entryQuery(isGroup(entry) ? "group" : "person", entry.uuid, session);
+  // Only people can perhaps not see what their own entry is.
+  const { queryKey } = entryQuery(typeOf(entry) ?? "person", entry.uuid, session);
   const { isLocked, isPending, error, submit, reset } = useChange({
     change: async (changes: ReturnType<typeof changesOf>) => {
       const saved = await saveEntry(entry.uuid, changes);
@@ -120,28 +121,44 @@ export function EntryForm({ entry, fields, refused, isOwn = false, onSaved, onCa
       )}
       {textFields
         .filter(({ attribute }) => canChange(attribute))
-        .map(({ attribute, label, hint, input, Input }) => {
-          const props = {
-            label,
-            ...(hint && { hint }),
-            error: errors[attribute],
-            name: attribute,
-            readOnly: isPending,
-            value: draft[attribute] ?? "",
-          };
-          const change = (value: string) => setDraft({ ...draft, [attribute]: value });
-          return Input ? (
-            <Input key={attribute} {...props} onValueChange={change} />
-          ) : (
-            <Field
-              key={attribute}
-              autoComplete={(isOwn && AUTOCOMPLETE[attribute]) || "off"}
-              {...input}
-              {...props}
-              onChange={(event) => change(event.target.value)}
-            />
-          );
-        })}
+        .map(
+          ({ attribute, label: name, inputLabel: label = name, hint, input, options, Input }) => {
+            const props = {
+              label,
+              ...(hint && { hint }),
+              error: errors[attribute],
+              name: attribute,
+              readOnly: isPending,
+              value: draft[attribute] ?? "",
+            };
+            const change = (value: string) => setDraft({ ...draft, [attribute]: value });
+            if (options) {
+              return (
+                <SelectField
+                  key={attribute}
+                  label={label}
+                  {...(hint && { hint })}
+                  name={attribute}
+                  disabled={isPending}
+                  options={options}
+                  value={props.value || options[0].value}
+                  onChange={(event) => change(event.target.value)}
+                />
+              );
+            }
+            return Input ? (
+              <Input key={attribute} {...props} onValueChange={change} />
+            ) : (
+              <Field
+                key={attribute}
+                autoComplete={(isOwn && AUTOCOMPLETE[attribute]) || "off"}
+                {...input}
+                {...props}
+                onChange={(event) => change(event.target.value)}
+              />
+            );
+          },
+        )}
       {mailField && canChange("mail") && (
         <MailFields
           mail={mail}

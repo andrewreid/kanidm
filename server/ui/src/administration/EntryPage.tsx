@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
-import { useState, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { deleteEntry } from "@/api/administration";
 import type { Entry, EntryType } from "@/api/entry";
@@ -10,16 +10,15 @@ import { CopyIcon } from "lucide-react";
 import { useCopy } from "@/components/CopyButton";
 import { useSay } from "@/components/Toast";
 import { Button, buttonVariants } from "@/components/ui/button";
-import { ChangeError } from "@/entry/ChangeError";
 import { Detail } from "@/entry/DetailsCard";
 import { entryQuery } from "@/entry/queries";
-import { useChange } from "@/entry/useChange";
-import { useWhenUnlocked } from "@/entry/useWhenUnlocked";
 import { Message } from "@/layout/Message";
 import { LoadError, LoadingCard } from "@/layout/PageStatus";
 import { PageTitle } from "@/layout/PageTitle";
 import { useSession } from "@/session/SessionGate";
-import { ChangeDialog } from "./ChangeDialog";
+import { ActionDialog } from "./ActionDialog";
+import { PAGES } from "./kinds";
+import { useDialog } from "./useDialog";
 
 export interface EntryState {
   entry: Entry;
@@ -32,7 +31,7 @@ export interface EntryState {
   isKnown: boolean;
 }
 
-/** Shows a person or group once it is there. The address can have any `id`. */
+/** Shows an entry once it is there. The address can have any `id`. */
 export function EntryPage({
   type,
   id,
@@ -51,7 +50,7 @@ export function EntryPage({
   if (!uuid || (error instanceof ApiError && error.status === 404)) {
     return (
       <Message title={missing.title} description={<p>{missing.text}</p>}>
-        <Link to={type === "person" ? "/people" : "/groups"} className={buttonVariants()}>
+        <Link to={PAGES[type].list} className={buttonVariants()}>
           {missing.back}
         </Link>
       </Message>
@@ -71,7 +70,7 @@ export function EntryPage({
 /** The name of an entry, and a way to delete it. */
 export function EntryHeader({
   type,
-  state: { entry, isCurrent, isKnown },
+  state,
   title,
   subtitle,
   badge,
@@ -88,10 +87,12 @@ export function EntryHeader({
   texts: { deleteText: string; deleteDenied: string };
 }) {
   const { t } = useTranslation();
-  const say = useSay();
-  const [isDeleting, setIsDeleting] = useState(false);
-  const ask = useWhenUnlocked(isCurrent, () =>
-    entry.canDelete ? setIsDeleting(true) : say(texts.deleteDenied),
+  const navigate = useNavigate();
+  const { entry } = state;
+  const { dialog, isOffered, open, close } = useDialog<"delete">(
+    state,
+    entry.canDelete,
+    texts.deleteDenied,
   );
   return (
     <div className="flex flex-wrap items-center justify-between gap-3">
@@ -102,81 +103,44 @@ export function EntryHeader({
         </div>
         <p className="wrap-anywhere text-muted-foreground empty:hidden">{subtitle}</p>
       </div>
-      {canDelete && (!isKnown || entry.canDelete) && (
-        <Button variant="outline" className="text-destructive" onClick={() => ask(null)}>
+      {canDelete && isOffered && (
+        <Button variant="outline" className="text-destructive" onClick={() => open("delete")}>
           {t("entries.delete")}
         </Button>
       )}
-      {isDeleting && (
-        <DeleteDialog
-          type={type}
-          uuid={entry.uuid}
-          title={title}
-          text={texts.deleteText}
-          onClose={() => setIsDeleting(false)}
+      {dialog && (
+        <ActionDialog
+          title={t("entries.deleteTitle", { name: title })}
+          description={texts.deleteText}
+          action={t("entries.delete")}
+          isDestructive
+          change={() => deleteEntry(entry.uuid)}
+          done={t("entries.deleted")}
+          refused={t("entries.deleteRefused", { name: title })}
+          onDone={() => navigate({ to: PAGES[type].list })}
+          onClose={close}
         />
       )}
     </div>
   );
 }
 
-function DeleteDialog({
-  type,
-  uuid,
-  title,
-  text,
-  onClose,
-}: {
-  type: EntryType;
-  uuid: string;
-  title: string;
-  text: string;
-  onClose: () => void;
-}) {
-  const { t } = useTranslation();
-  const say = useSay();
-  const navigate = useNavigate();
-  const change = useChange({
-    change: () => deleteEntry(uuid),
-    onSuccess: async () => {
-      say(t("entries.deleted"));
-      await navigate({ to: type === "person" ? "/people" : "/groups" });
-    },
-  });
-  return (
-    <ChangeDialog
-      title={t("entries.deleteTitle", { name: title })}
-      description={text}
-      action={t("entries.delete")}
-      isDestructive
-      change={change}
-      note={
-        change.error && (
-          <ChangeError error={change.error} refused={t("entries.deleteRefused", { name: title })} />
-        )
-      }
-      onSubmit={() => change.submit(undefined)}
-      onClose={onClose}
-    />
-  );
-}
-
 /** The last of the details of an entry. */
 export function UuidDetail({ uuid }: { uuid: string }) {
   const { t } = useTranslation();
+  return <CopyDetail name={t("entries.uuid")} label={t("entries.copyUuid")} value={uuid} />;
+}
+
+/** A detail to use somewhere else. */
+export function CopyDetail({ name, label, value }: { name: string; label: string; value: string }) {
+  const { t } = useTranslation();
   const say = useSay();
-  const { copy } = useCopy(uuid, () => say(t("actions.copied")));
+  const { copy } = useCopy(value, () => say(t("actions.copied")));
   return (
-    <Detail name={t("entries.uuid")}>
-      <span className="flex flex-wrap items-center gap-1.5">
-        <span className="font-mono text-sm">{uuid}</span>
-        <Button
-          variant="ghost"
-          size="icon"
-          className="-my-2"
-          aria-label={t("entries.copyUuid")}
-          onClick={copy}
-        >
+    <Detail name={name}>
+      <span className="flex items-center gap-1.5">
+        <span className="min-w-0 font-mono text-sm">{value}</span>
+        <Button variant="ghost" size="icon" className="-my-2" aria-label={label} onClick={copy}>
           <CopyIcon className="size-4" strokeWidth={1.8} aria-hidden />
         </Button>
       </span>

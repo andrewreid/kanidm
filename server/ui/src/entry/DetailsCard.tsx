@@ -31,7 +31,7 @@ interface Props {
   children?: ReactNode;
 }
 
-/** The details of a person or group, and a form to change them. */
+/** The details of an entry, and a form to change them. */
 export function DetailsCard({
   entry,
   isCurrent,
@@ -124,8 +124,11 @@ export function Detail({ name, children }: { name: string; children: ReactNode }
 
 function Text({ field, entry }: { field: TextField; entry: Entry }) {
   const { t } = useTranslation();
-  const { attribute, none = t("profile.none"), format = (text) => text } = field;
+  const { attribute, options, none = t("profile.none"), format = (text) => text } = field;
   const value = entry.texts[attribute];
+  if (options) {
+    return (options.find((option) => option.value === value) ?? options[0]).label;
+  }
   return value ? format(value, entry) : none;
 }
 

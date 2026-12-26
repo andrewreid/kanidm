@@ -3,9 +3,9 @@ import { ExternalLinkIcon, SearchIcon } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { getApplications, type Application } from "@/api/applications";
+import { ApplicationIcon } from "@/components/ApplicationIcon";
 import { Card } from "@/components/Card";
 import { inputStyle } from "@/components/Field";
-import { firstLetter } from "@/components/firstLetter";
 import { LoadError, LoadingCard } from "@/layout/PageStatus";
 import { PageTitle } from "@/layout/PageTitle";
 import { cn } from "cn";
@@ -72,7 +72,6 @@ export function ApplicationsPage() {
 
 function Tile({ application: { displayName, address, image } }: { application: Application }) {
   const { t } = useTranslation();
-  const [hasFailed, setHasFailed] = useState(false);
   return (
     <a
       href={address}
@@ -80,21 +79,7 @@ function Tile({ application: { displayName, address, image } }: { application: A
       rel="noreferrer"
       className="flex h-full min-h-21 items-center gap-3.5 rounded-xl border bg-card px-4.5 py-2 font-medium hover:bg-muted"
     >
-      {image && !hasFailed ? (
-        <img
-          src={image}
-          alt=""
-          className="size-11 shrink-0 rounded-lg object-contain"
-          onError={() => setHasFailed(true)}
-        />
-      ) : (
-        <span
-          className="grid size-11 shrink-0 place-items-center rounded-lg bg-secondary text-xl font-semibold"
-          aria-hidden
-        >
-          {firstLetter(displayName)}
-        </span>
-      )}
+      <ApplicationIcon image={image} name={displayName} className="size-11" />
       <span className="min-w-0 flex-1 wrap-anywhere">
         {displayName} <span className="sr-only">{t("applications.newTab")}</span>
       </span>

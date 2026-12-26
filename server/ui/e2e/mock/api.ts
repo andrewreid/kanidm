@@ -2,7 +2,7 @@ import type { Page, Request, Route } from "@playwright/test";
 import * as v from "valibot";
 import { expect, test as base } from "../test.ts";
 import { INTENT_CODE, MockCredentials } from "./credentials.ts";
-import { MockDirectory } from "./directory.ts";
+import { MockDirectory, WIKI } from "./directory.ts";
 
 export { expect, returnToPage } from "../test.ts";
 
@@ -471,6 +471,7 @@ export class MockApi {
         case "GET /v1/self/_applinks":
           return this.applications(route);
         case "GET /v1/oauth2/forgejo/_image":
+        case `GET /v1/oauth2/${WIKI.id}/_image`:
           return this.image(route);
         case "GET /v1/session":
           return this.session(route);

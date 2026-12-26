@@ -1,12 +1,10 @@
-import { useQuery } from "@tanstack/react-query";
-import { Link } from "@tanstack/react-router";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import type { Entry, Reference } from "@/api/entry";
+import type { Entry } from "@/api/entry";
 import { EntryHeader, EntryPage, UuidDetail, type EntryState } from "@/administration/EntryPage";
 import { MembersCard } from "@/administration/MembersCard";
 import { NameField } from "@/administration/NameField";
-import { pageOf } from "@/administration/kinds";
+import { ReferenceLink } from "@/administration/ReferenceLink";
 import { Badge } from "@/components/Badge";
 import { DetailsCard } from "@/entry/DetailsCard";
 import { isBuiltIn, isDynamic, isSynced, titleOf } from "@/entry/describe";
@@ -18,7 +16,6 @@ import {
   type InputProps,
   type TextField,
 } from "@/entry/fields";
-import { listQuery } from "@/entry/queries";
 
 export function GroupPage({ id }: { id: string }) {
   const { t } = useTranslation();
@@ -103,18 +100,3 @@ const ManagerInput = (props: InputProps) => <NameField type="any" {...props} />;
 
 const managerLink = (name: string, { managedBy }: Entry) =>
   managedBy ? <ReferenceLink reference={managedBy} /> : name;
-
-/** The name of another entry, as a link if the user can see it. */
-function ReferenceLink({ reference: { uuid, value } }: { reference: Reference }) {
-  const { data } = useQuery(listQuery("any", { filter: `uuid eq "${uuid}"` }));
-  const [entry] = data?.entries ?? [];
-  const page = entry && pageOf(entry);
-  if (!page) {
-    return entry ? titleOf(entry) : value;
-  }
-  return (
-    <Link to={page} params={{ id: uuid }} className="font-medium text-link hover:underline">
-      {titleOf(entry)}
-    </Link>
-  );
-}

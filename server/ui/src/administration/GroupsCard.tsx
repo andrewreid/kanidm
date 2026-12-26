@@ -1,10 +1,8 @@
 import { useQuery } from "@tanstack/react-query";
-import { PlusIcon } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { addMember } from "@/api/administration";
 import { getEntry, type Entry } from "@/api/entry";
-import { Button } from "@/components/ui/button";
 import { useSay } from "@/components/Toast";
 import { isDynamic } from "@/entry/describe";
 import { administrationQuery, listQuery } from "@/entry/queries";
@@ -12,6 +10,7 @@ import { useWhenUnlocked } from "@/entry/useWhenUnlocked";
 import { LoadError, LoadingCard } from "@/layout/PageStatus";
 import { useSession } from "@/session/SessionGate";
 import { LinksCard, linkTitle, type LinkedEntry } from "./LinksCard";
+import { AddButton } from "./RowsCard";
 import { AddMembershipDialog, DynamicGroupError, RemoveMembershipDialog } from "./membership";
 
 async function addToGroup(name: string, member: string) {
@@ -77,12 +76,7 @@ export function GroupsCard({ person, title }: { person: Entry; title: string }) 
         title={t("groups.title")}
         description={canSeeGroups ? description : `${description} ${t("groups.ofPersonFixed")}`}
         addButton={
-          canSeeGroups && (
-            <Button variant="outline" onClick={() => ask("add")}>
-              <PlusIcon className="size-4.5" strokeWidth={1.8} aria-hidden />
-              {t("groups.addTo")}
-            </Button>
-          )
+          canSeeGroups && <AddButton onClick={() => ask("add")}>{t("groups.addTo")}</AddButton>
         }
         links={links}
         subtitle={({ texts }) => texts.description}

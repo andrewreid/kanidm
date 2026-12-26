@@ -20,12 +20,21 @@ interface FieldTexts {
   taken?: string;
 }
 
+interface Option {
+  value: string;
+  label: string;
+}
+
 /** How to show and change an attribute with one value. */
 export interface TextField extends FieldTexts {
   attribute: TextAttribute;
+  /** The label in a form, if it is another one. */
+  inputLabel?: string;
   /** Shown if there is no value. */
   none?: string;
   input?: ComponentProps<"input">;
+  /** The values to choose from. The first one applies if there is no value. */
+  options?: [Option, ...Option[]];
   /** The value as it is easiest to read. */
   format?: (value: string, entry: Entry) => ReactNode;
   /** Used in place of a plain input. */
@@ -54,7 +63,7 @@ export function useDisplayNameField(): TextField {
   };
 }
 
-/** The name of a person or group, which is unique. */
+/** The name of an entry, which is unique. */
 export function useNameField(texts: { label: string; hint: string }): TextField {
   const { t } = useTranslation();
   return {

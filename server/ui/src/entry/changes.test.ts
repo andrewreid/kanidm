@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Entry, TextAttribute } from "@/api/entry";
+import { NO_CLIENT } from "@/api/oauth2Clients";
 import { changesOf, draftOf } from "./changes";
 
 const [main, other] = [
@@ -20,8 +21,11 @@ const entry: Entry = {
   members: [],
   groups: [],
   customFields: [],
+  client: NO_CLIENT,
   canSee: () => true,
   canChange: (attribute) => attribute !== "ext_fixed",
+  canSet: () => false,
+  canRemove: () => false,
   canDelete: false,
 };
 const ATTRIBUTES: TextAttribute[] = [
@@ -82,5 +86,16 @@ describe("changesOf", () => {
       { value: " alice@example.com ", primary: true },
     ];
     expect(withMail(repeated)).toEqual({ mail: [main] });
+  });
+
+  it("has durations in seconds", () => {
+    const client = { ...entry, texts: { oauth2_refresh_token_expiry: "5400" } };
+    const attribute = "oauth2_refresh_token_expiry";
+    const withHours = (hours: string) =>
+      changesOf(client, { texts: { [attribute]: hours }, mail: entry.mail }, [attribute]);
+    expect(draftOf(client).texts).toEqual({ [attribute]: "1.5" });
+    expect(withHours("1.5")).toEqual({});
+    expect(withHours("0.1")).toEqual({ [attribute]: "360" });
+    expect(withHours("")).toEqual({ [attribute]: null });
   });
 });

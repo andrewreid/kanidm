@@ -21,6 +21,8 @@ const REFUSED_SCHEMES = [
   "file:",
 ];
 
+export const isRefusedScheme = (protocol: string): boolean => REFUSED_SCHEMES.includes(protocol);
+
 /** Where to go in the application. It can contain an authorisation code. */
 export interface AppLocation {
   address: string;
@@ -32,7 +34,7 @@ export const AppLocation = v.pipe(
   v.string(),
   v.transform((value) => URL.parse(value)),
   v.instance(URL),
-  v.check(({ protocol }) => !REFUSED_SCHEMES.includes(protocol)),
+  v.check(({ protocol }) => !isRefusedScheme(protocol)),
   v.transform(({ href, protocol }): AppLocation => {
     // This is the address as it was checked.
     return { address: href, isWeb: protocol === "https:" || protocol === "http:" };

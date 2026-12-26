@@ -3,14 +3,11 @@ import { useTranslation } from "react-i18next";
 import { isUnknownName, removeMember } from "@/api/administration";
 import type { Reference } from "@/api/entry";
 import { ApiError } from "@/api/request";
-import { useSay } from "@/components/Toast";
-import { ChangeError } from "@/entry/ChangeError";
-import { useChange } from "@/entry/useChange";
-import { ChangeDialog } from "./ChangeDialog";
+import { ActionDialog } from "./ActionDialog";
 import { NameField } from "./NameField";
 
-/** The group or the member that the user entered. */
-const isUnknown = (error: Error) =>
+/** What the user entered is not the name of anything. */
+export const isUnknown = (error: Error) =>
   isUnknownName(error) || (error instanceof ApiError && error.status === 404);
 
 /** The server decides who is in this group. */
@@ -45,58 +42,38 @@ export function AddMembershipDialog({
   onClose: () => void;
 }) {
   const { t } = useTranslation();
-  const say = useSay();
   const [name, setName] = useState("");
-  const [problem, setProblem] = useState<string | null>(null);
-  const change = useChange({
-    change: add,
-    onSuccess: () => {
-      say(t("entries.added"));
-      onClose();
-    },
-    onError: (error) => setProblem(problemOf(error)),
-  });
-  const problemOf = (error: Error) => {
-    if (error instanceof DynamicGroupError) {
-      return t("groups.dynamic");
-    }
-    return isUnknown(error) ? unknown : null;
-  };
-  const submit = () => {
-    const value = name.trim();
-    if (!value) {
-      setProblem(t("credentials.enterName"));
-      return;
-    }
-    setProblem(null);
-    change.submit(value);
-  };
-  const { error } = change;
   return (
-    <ChangeDialog
+    <ActionDialog
       title={title}
       description={description}
       action={t("actions.add")}
-      change={change}
-      note={
-        error &&
-        !problemOf(error) && <ChangeError error={error} refused={t("groups.membersRefused")} />
-      }
-      onSubmit={submit}
+      change={() => add(name.trim())}
+      done={t("entries.added")}
+      refused={t("groups.membersRefused")}
+      check={() => ({ name: name.trim() ? null : t("credentials.enterName") })}
+      problemsOf={(error) => {
+        if (error instanceof DynamicGroupError) {
+          return { name: t("groups.dynamic") };
+        }
+        return { name: isUnknown(error) ? unknown : null };
+      }}
       onClose={onClose}
     >
-      <NameField
-        type={type}
-        exclude={exclude}
-        label={label}
-        {...(hint && { hint })}
-        error={problem}
-        name="name"
-        readOnly={change.isPending}
-        value={name}
-        onValueChange={setName}
-      />
-    </ChangeDialog>
+      {({ problems, isPending }) => (
+        <NameField
+          type={type}
+          exclude={exclude}
+          label={label}
+          {...(hint && { hint })}
+          error={problems["name"]}
+          name="name"
+          readOnly={isPending}
+          value={name}
+          onValueChange={setName}
+        />
+      )}
+    </ActionDialog>
   );
 }
 
@@ -110,25 +87,15 @@ export function RemoveMembershipDialog({
   onClose: () => void;
 }) {
   const { t } = useTranslation();
-  const say = useSay();
-  const change = useChange({
-    change: () => removeMember(group.uuid, member.uuid),
-    onSuccess: () => {
-      say(t("entries.removed"));
-      onClose();
-    },
-  });
   return (
-    <ChangeDialog
+    <ActionDialog
       title={t("groups.removeTitle", { member: member.title, group: group.title })}
       description={t("groups.removeText")}
       action={t("actions.remove")}
       isDestructive
-      change={change}
-      note={
-        change.error && <ChangeError error={change.error} refused={t("groups.membersRefused")} />
-      }
-      onSubmit={() => change.submit(undefined)}
+      change={() => removeMember(group.uuid, member.uuid)}
+      done={t("entries.removed")}
+      refused={t("groups.membersRefused")}
       onClose={onClose}
     />
   );
