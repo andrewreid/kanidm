@@ -1,7 +1,7 @@
 # Outbound SCIM extraction provenance
 
 This downstream-only final-tree extraction started from `andrewreid/kanidm` master `01b24a46f81e859ec6159d3dd06e27367634be83` (1.13.0-dev).
-The current target baseline is master `2610d7c38a20f4a099c23da12a737f49da424a11`, including the merged transaction-publication fix from PR #17.
+The current target baseline is master `7d1d679c6f0be816915fbf0aed20a366ac7e2489`, including transaction publication from PR #17 and service-account administration from PR #16.
 The authoritative source is the local integration commit `60a8f5af773c21c74870a78dae4627ce6ebd3f3f` on `scim/stage3-integration`, descended from `88e50153753e97b9867694170b1d84ebde3660ac`.
 No upstream commits are imported or rebased by this change. Current downstream master was merged with its history intact; MPL 2.0 licence and notices remain intact.
 The source branch and original commits remain available locally; this manifest records their exact identities without claiming new authorship.
@@ -45,6 +45,12 @@ After the 19 fix commits, current master `2610d7c38a20f4a099c23da12a737f49da424a
 | ui | `7b53a29b74c581fb5fb7a0cad160684c179c1073` | `b9ba0cf37992f2c9f3f107228f0a4fe36866e8ce` |
 | ui | `46052fd479c39911cdac85cfaf74955d720c8430` | `6af7e1b904688591b46e02d1af6d2ffefbc31947` |
 | ui | `dc46fe74ee5b54f7359f042acd91f664454ecb06` | `726196183341453cd3e697b74d5244cd9ffe5d08` |
+
+## Final validation and service-account merge follow-up
+
+The final feature review found one Low mismatch between stored endpoint/token settings and the runtime client's binding restrictions. Reviewed original `c07af544f14fb856cb4d58ad8b35a3454ef7b3e1`, integrated as `9b3608d8014a0f7974d23e3486e7bd22c7a2be29`, rejects unbindable values before saving them and adds unchanged-state rejection tests. Reviewed original `4f5ccfe6abf439e4e900b8641efe7932a965ed5f`, integrated as `e938165f2710082e4882b078e0b36626d45d350e`, adds the explicit reapproval action label required by the core actor's exhaustive audit match. Separate reviewed cleanup `248c7a65ffd286c5acf263839120d4217484462d` removes two unused daemon test dependencies and only their corresponding lockfile dependency rows, without changing package versions.
+
+Current master `7d1d679c6f0be816915fbf0aed20a366ac7e2489` was fetched and merged as `fd76d5df6c9b680ff19b8d7220a1d02a4870c32d`. The only conflict was the router: both outbound SCIM lazy routes and service-account list/detail routes are retained and registered, together with the existing people, group and OAuth client routes. Navigation, shared messages, HTTP/API behavior, tests and service-account controls were preserved from master. No DCR/profile program was imported and no activation gate was raised. Exact merged-tree validation and targeted merge-delta review are recorded in the PR.
 
 ## Source commit record
 
