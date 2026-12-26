@@ -127,6 +127,8 @@ pub struct IdmServerProxyReadTransaction<'a> {
 }
 
 pub struct IdmServerProxyWriteTransaction<'a> {
+    #[cfg(test)]
+    test_fail_outer_reload: bool,
     // This does NOT take any read to the memory content, allowing safe
     // qs operations to occur through this interface.
     pub qs_write: QueryServerWriteTransaction<'a>,
@@ -249,7 +251,15 @@ impl IdmServer {
 
     /// Start an auth txn
     pub async fn auth(&self) -> Result<IdmServerAuthTransaction<'_>, OperationError> {
-        let qs_read = self.qs.read().await?;
+        let (qs_read, (applications, oauth2_client_providers)) = self
+            .qs
+            .read_with(|| {
+                (
+                    self.applications.read(),
+                    self.oauth2_client_providers.read(),
+                )
+            })
+            .await?;
 
         let mut sid = [0; 4];
         let mut rng = rand::rng();
@@ -264,8 +274,8 @@ impl IdmServer {
             async_tx: self.async_tx.clone(),
             audit_tx: self.audit_tx.clone(),
             webauthn: &self.webauthn,
-            applications: self.applications.read(),
-            oauth2_client_providers: self.oauth2_client_providers.read(),
+            applications,
+            oauth2_client_providers,
         })
     }
 
@@ -280,10 +290,10 @@ impl IdmServer {
     /// Read from the database, in a transaction.
     #[instrument(level = "debug", skip_all)]
     pub async fn proxy_read(&self) -> Result<IdmServerProxyReadTransaction<'_>, OperationError> {
-        let qs_read = self.qs.read().await?;
+        let (qs_read, oauth2rs) = self.qs.read_with(|| self.oauth2rs.read()).await?;
         Ok(IdmServerProxyReadTransaction {
             qs_read,
-            oauth2rs: self.oauth2rs.read(),
+            oauth2rs,
             // async_tx: self.async_tx.clone(),
         })
     }
@@ -299,7 +309,9 @@ impl IdmServer {
         let mut rng = rand::rng();
         rng.fill(&mut sid);
 
-        Ok(IdmServerProxyWriteTransaction {
+        let txn = IdmServerProxyWriteTransaction {
+            #[cfg(test)]
+            test_fail_outer_reload: false,
             cred_update_sessions: self.cred_update_sessions.write(),
             qs_write,
             sid,
@@ -309,18 +321,23 @@ impl IdmServer {
             applications: self.applications.write(),
             origin: &self.origin,
             oauth2_client_providers: self.oauth2_client_providers.write(),
-        })
+        };
+        txn.qs_write.be_txn.check_ready()?;
+        Ok(txn)
     }
 
     pub async fn cred_update_transaction(
         &self,
     ) -> Result<IdmServerCredUpdateTransaction<'_>, OperationError> {
-        let qs_read = self.qs.read().await?;
+        let (qs_read, cred_update_sessions) = self
+            .qs
+            .read_with(|| self.cred_update_sessions.read())
+            .await?;
         Ok(IdmServerCredUpdateTransaction {
             qs_read,
             // sid: Sid,
             webauthn: &self.webauthn,
-            cred_update_sessions: self.cred_update_sessions.read(),
+            cred_update_sessions,
             crypto_policy: &self.crypto_policy,
         })
     }
@@ -2381,31 +2398,38 @@ impl IdmServerProxyWriteTransaction<'_> {
 
     #[instrument(level = "debug", skip_all)]
     pub fn commit(mut self) -> Result<(), OperationError> {
-        // The problem we have here is that we need the qs_write layer to reload *first*
-        // so that things like schema and key objects are ready.
-        self.qs_write.reload()?;
-
-        // Now that's done, let's proceed.
-        if self.qs_write.get_changed_app() {
-            self.reload_applications()?;
+        // Final reload may change directory entries. Freeze those changes
+        // before loading outer caches from their final transaction view.
+        let mut prepared = self.qs_write.prepare()?;
+        if prepared.get_changed_app() {
+            self.applications.reload(prepared.get_applications_set()?)?;
         }
-
-        if self.qs_write.get_changed_oauth2() {
-            self.reload_oauth2()?;
+        #[cfg(test)]
+        if self.test_fail_outer_reload {
+            return Err(OperationError::InvalidEntryState);
         }
-
-        if self.qs_write.get_changed_oauth2_client() {
-            self.reload_oauth2_client_providers()?;
+        if prepared.get_changed_oauth2() {
+            let domain_level = prepared.get_domain_version();
+            let entries = prepared.get_oauth2rs_set()?;
+            self.oauth2rs
+                .reload(entries, prepared.get_key_providers(), domain_level)?;
         }
-
-        // Commit everything.
-        self.applications.commit();
-        self.oauth2rs.commit();
-        self.cred_update_sessions.commit();
-        self.oauth2_client_providers.commit();
-
-        trace!("cred_update_session.commit");
-        self.qs_write.commit()
+        if prepared.get_changed_oauth2_client() {
+            super::oauth2_client::reload_oauth2_client_provider_entries(
+                self.origin,
+                &mut self.oauth2_client_providers,
+                prepared.get_oauth2_client_set()?,
+            )?;
+        }
+        prepared.commit_with(move || {
+            self.applications.commit();
+            self.oauth2rs.commit();
+            // This atomically publishes map membership only. Credential draft
+            // interiors, proof caches and auth reservations have their existing
+            // independent lifetimes and are not transactional directory state.
+            self.cred_update_sessions.commit();
+            self.oauth2_client_providers.commit();
+        })
     }
 }
 
@@ -4678,3 +4702,7 @@ mod tests {
         idm_fallback_auth_fixture(idms, _idms_delayed, true, Some(false), Some(())).await;
     }
 }
+
+#[cfg(test)]
+#[path = "atomicity_tests.rs"]
+mod atomicity_tests;

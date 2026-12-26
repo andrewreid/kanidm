@@ -112,77 +112,89 @@ impl IdmServerProxyWriteTransaction<'_> {
             EntryClass::OAuth2Client.into(),
         )))?;
 
-        // Preprocess
-        let mut oauth2_client_provider_structs =
-            Vec::with_capacity(oauth2_client_provider_entries.len());
-
-        for provider_entry in oauth2_client_provider_entries {
-            let uuid = provider_entry.get_uuid();
-            trace!(?uuid, "Checking OAuth2 Provider configuration");
-
-            let name = provider_entry
-                .get_ava_single_iname(Attribute::Name)
-                .map(str::to_string)
-                .ok_or(OperationError::InvalidValueState)?;
-
-            let client_id = provider_entry
-                .get_ava_single_utf8(Attribute::OAuth2ClientId)
-                .map(str::to_string)
-                .ok_or(OperationError::InvalidValueState)?;
-
-            let client_basic_secret = provider_entry
-                .get_ava_single_utf8(Attribute::OAuth2ClientSecret)
-                .map(str::to_string)
-                .ok_or(OperationError::InvalidValueState)?;
-
-            let authorisation_endpoint = provider_entry
-                .get_ava_single_url(Attribute::OAuth2AuthorisationEndpoint)
-                .cloned()
-                .ok_or(OperationError::InvalidValueState)?;
-
-            let token_endpoint = provider_entry
-                .get_ava_single_url(Attribute::OAuth2TokenEndpoint)
-                .cloned()
-                .ok_or(OperationError::InvalidValueState)?;
-
-            let request_scopes = provider_entry
-                .get_ava_as_oauthscopes(Attribute::OAuth2RequestScopes)
-                .ok_or(OperationError::InvalidValueState)?
-                .map(str::to_string)
-                .collect();
-
-            let maybe_rfc7662_endpoint = provider_entry
-                .get_ava_single_url(Attribute::OAuth2TokenIntrospectEndpoint)
-                .cloned();
-
-            let user_sub_verifier = match maybe_rfc7662_endpoint {
-                Some(endpoint) => OAuth2SubjectVerifier::Rfc7662TokenIntrospection { endpoint },
-                None => OAuth2SubjectVerifier::None,
-            };
-
-            let provider = OAuth2ClientProvider {
-                name,
-                uuid,
-                client_id,
-                client_basic_secret,
-                client_origin: self.origin.clone(),
-                request_scopes,
-                authorisation_endpoint,
-                token_endpoint,
-                user_sub_verifier,
-            };
-
-            oauth2_client_provider_structs.push((uuid, provider));
-        }
-
-        // Clear the existing set.
-        self.oauth2_client_providers.clear();
-
-        // Add them all
-        self.oauth2_client_providers
-            .extend(oauth2_client_provider_structs);
-
-        // Done!
-        Ok(())
+        reload_oauth2_client_provider_entries(
+            self.origin,
+            &mut self.oauth2_client_providers,
+            oauth2_client_provider_entries,
+        )
     }
+}
+
+/// Shared by startup and the frozen directory commit path.
+pub(super) fn reload_oauth2_client_provider_entries(
+    origin: &Url,
+    providers: &mut concread::hashmap::HashMapWriteTxn<'_, Uuid, OAuth2ClientProvider>,
+    oauth2_client_provider_entries: Vec<std::sync::Arc<EntrySealedCommitted>>,
+) -> Result<(), OperationError> {
+    // Preprocess
+    let mut oauth2_client_provider_structs =
+        Vec::with_capacity(oauth2_client_provider_entries.len());
+
+    for provider_entry in oauth2_client_provider_entries {
+        let uuid = provider_entry.get_uuid();
+        trace!(?uuid, "Checking OAuth2 Provider configuration");
+
+        let name = provider_entry
+            .get_ava_single_iname(Attribute::Name)
+            .map(str::to_string)
+            .ok_or(OperationError::InvalidValueState)?;
+
+        let client_id = provider_entry
+            .get_ava_single_utf8(Attribute::OAuth2ClientId)
+            .map(str::to_string)
+            .ok_or(OperationError::InvalidValueState)?;
+
+        let client_basic_secret = provider_entry
+            .get_ava_single_utf8(Attribute::OAuth2ClientSecret)
+            .map(str::to_string)
+            .ok_or(OperationError::InvalidValueState)?;
+
+        let authorisation_endpoint = provider_entry
+            .get_ava_single_url(Attribute::OAuth2AuthorisationEndpoint)
+            .cloned()
+            .ok_or(OperationError::InvalidValueState)?;
+
+        let token_endpoint = provider_entry
+            .get_ava_single_url(Attribute::OAuth2TokenEndpoint)
+            .cloned()
+            .ok_or(OperationError::InvalidValueState)?;
+
+        let request_scopes = provider_entry
+            .get_ava_as_oauthscopes(Attribute::OAuth2RequestScopes)
+            .ok_or(OperationError::InvalidValueState)?
+            .map(str::to_string)
+            .collect();
+
+        let maybe_rfc7662_endpoint = provider_entry
+            .get_ava_single_url(Attribute::OAuth2TokenIntrospectEndpoint)
+            .cloned();
+
+        let user_sub_verifier = match maybe_rfc7662_endpoint {
+            Some(endpoint) => OAuth2SubjectVerifier::Rfc7662TokenIntrospection { endpoint },
+            None => OAuth2SubjectVerifier::None,
+        };
+
+        let provider = OAuth2ClientProvider {
+            name,
+            uuid,
+            client_id,
+            client_basic_secret,
+            client_origin: origin.clone(),
+            request_scopes,
+            authorisation_endpoint,
+            token_endpoint,
+            user_sub_verifier,
+        };
+
+        oauth2_client_provider_structs.push((uuid, provider));
+    }
+
+    // Clear the existing set.
+    providers.clear();
+
+    // Add them all
+    providers.extend(oauth2_client_provider_structs);
+
+    // Done!
+    Ok(())
 }
