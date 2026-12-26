@@ -3002,6 +3002,7 @@ mod tests {
     };
     use sshkey_attest::proto::PublicKey as SshPublicKey;
     use std::collections::BTreeMap;
+    use std::sync::{Arc, Mutex};
     use std::time::Duration;
     use time::OffsetDateTime;
     use uuid::uuid;
@@ -5929,20 +5930,33 @@ mod tests {
         assert_eq!(pwd_changed_2, OffsetDateTime::UNIX_EPOCH + ct);
         assert!(pwd_changed_2 > pwd_changed);
 
-        // A session without access to the unix password keeps the time that the account has.
-        let (cust, _) = renew_test_session(idms, ct).await;
+        // The unix password changes while a session without access to it is open.
+        let (limited, _) = renew_test_session(idms, ct).await;
+        let ct = Duration::from_secs(TEST_CURRENT_TIME + 1010);
         let mut idms_prox_write = idms.proxy_write(ct).await.unwrap();
-        let (_, mut session, _) = idms_prox_write
-            .credential_update_commit_common(&cust, ct)
+        let (_, mut session, token) = idms_prox_write
+            .credential_update_commit_common(&limited, ct)
             .expect("Failed to get the session");
-        let account = session.account.clone();
-        session.unixcred = None;
-        assert_eq!(
-            session.password_changed_time(&account),
-            OffsetDateTime::UNIX_EPOCH
-        );
         session.unixcred_state = CredentialState::AccessDeny;
-        assert_eq!(session.password_changed_time(&account), pwd_changed_2);
+        idms_prox_write
+            .cred_update_sessions
+            .insert(token.sessionid, Arc::new(Mutex::new(session)));
+        idms_prox_write.commit().expect("Failed to commit txn");
+
+        let (cust, _) = renew_test_session(idms, ct).await;
+        let cutxn = idms.cred_update_transaction().await.unwrap();
+        cutxn
+            .credential_unix_set_password(&cust, ct, &testpw)
+            .expect("Failed to set unix password on third update");
+        drop(cutxn);
+        commit_session(idms, ct, cust).await;
+
+        // It doesn't conflict, and keeps the time of the new password.
+        commit_session(idms, ct, limited).await;
+        assert_eq!(
+            get_testperson_password_changed_time(idms).await,
+            Some(OffsetDateTime::UNIX_EPOCH + ct)
+        );
     }
 
     #[idm_test]
