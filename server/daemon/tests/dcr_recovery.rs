@@ -539,7 +539,9 @@ fn root_failed_configtest_hands_new_lock_to_directory_owner() {
         .unwrap()
         .status
         .success());
-    let base = fs::read_to_string(path.join("server.toml")).unwrap();
+    let base = fs::read_to_string(path.join("server.toml"))
+        .unwrap()
+        .replace("./kanidm.db", "kanidm.db");
     // A structurally valid relay row is rejected by startup validation, before DB setup.
     let chain = fs::read_to_string(path.join("chain.pem")).unwrap();
     let certificate = chain

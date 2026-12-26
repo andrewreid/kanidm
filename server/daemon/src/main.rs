@@ -796,6 +796,7 @@ async fn start_daemon(opt: KanidmdParser, config: Configuration) -> ExitCode {
                         metadata(
                             database
                                 .parent()
+                                .filter(|parent| !parent.as_os_str().is_empty())
                                 .unwrap_or_else(|| std::path::Path::new(".")),
                         )
                     } else {
