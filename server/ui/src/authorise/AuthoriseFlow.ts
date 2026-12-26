@@ -132,8 +132,8 @@ export class AuthoriseFlow {
     if (this.#run || !("account" in step) || uuid === (step.account?.uuid ?? null)) {
       return;
     }
-    if (step.name === "login" && uuid === null) {
-      // The user is already signing in.
+    if (step.name === "login" && (step.isSwitch || uuid === null)) {
+      // The user is already signing in. If they chose to, they must not continue as anybody else.
       return;
     }
     this.#hasChanged ||= step.name === "consent";

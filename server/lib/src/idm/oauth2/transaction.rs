@@ -291,9 +291,13 @@ impl Oauth2RSInner {
         ct: Duration,
     ) -> Result<(ConsentToken, &Oauth2RS), OperationError> {
         transaction.check_request()?;
-        let o2rs = self
-            .rs_set_get(transaction.client_id())
-            .ok_or(OperationError::UI0003InvalidOauth2Resume)?;
+        let o2rs = self.rs_set_get(transaction.client_id()).ok_or_else(|| {
+            warn!(
+                client_id = %transaction.client_id(),
+                "The OAuth2 client was removed after the user was asked for their consent"
+            );
+            OperationError::UI0003InvalidOauth2Resume
+        })?;
         o2rs.check_authorisation_request(&transaction.request)
             .map_err(|_| OperationError::UI0003InvalidOauth2Resume)?;
 

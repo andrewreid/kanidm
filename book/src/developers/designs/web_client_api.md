@@ -467,8 +467,8 @@ This accepts the parameters of an OAuth2 or OpenID Connect authorisation request
 | `/ui/authorise/failed?opid=<operation ID>` | The request is not valid, does not fit in the cookie, or fails     |
 
 A request that is not valid never returns to the OAuth2 client, because its redirect address can't be trusted. The
-address of the failed page contains nothing else. The reason is in the log with the operation ID. The scopes are also
-checked at this point, so that nobody has to log in for a request that can't succeed.
+address of the failed page contains nothing else. The reason is in the log with the operation ID. The syntax of the
+scopes is also checked at this point. Whether the user may have them is only known after the login.
 
 Only the third of these changes the cookies. In particular, a request with `prompt=none` or an invalid request does not
 affect a transaction that is in progress in another tab.

@@ -431,6 +431,18 @@ describe("another account", () => {
     expect(sent()).toEqual([]);
   });
 
+  it("is not replaced by one that signs in elsewhere", async () => {
+    const flow = await begin(consent());
+    flow.switchAccount();
+    const { step } = flow.getState();
+    // The user could otherwise continue to the application as this account.
+    session = BOB;
+    flow.checkAccount(BOB.uuid);
+    flow.checkAccount(null);
+    expect(sent()).toEqual([]);
+    expect(flow.getState().step).toBe(step);
+  });
+
   it("is noticed if it signs in elsewhere", async () => {
     const flow = await begin(consent());
     flow.checkAccount(ALICE.uuid);
