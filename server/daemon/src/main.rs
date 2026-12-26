@@ -813,9 +813,11 @@ async fn start_daemon(opt: KanidmdParser, config: Configuration) -> ExitCode {
                             Ok(()) => {
                                 // Never add group writes to an unrelated group
                                 // if aligning the stored database gid failed.
-                                if let Err(error) = flock.set_permissions(
-                                    std::fs::Permissions::from_mode(database_owner.mode() & 0o660),
-                                ) {
+                                if let Err(error) =
+                                    flock.set_permissions(std::fs::Permissions::from_mode(
+                                        0o600 | (database_owner.mode() & 0o060),
+                                    ))
+                                {
                                     warn!(?error, "Unable to align the new lock permissions");
                                 }
                             }

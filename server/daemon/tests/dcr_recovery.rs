@@ -753,3 +753,21 @@ fn owner_first_metadata_lock_preserves_database_group_permissions() {
     mark(path);
     assert_eq!(fs::metadata(&lock).unwrap().ino(), created.ino());
 }
+
+#[cfg(unix)]
+#[test]
+fn owner_can_reopen_lock_after_repairing_readonly_database() {
+    use std::os::unix::fs::PermissionsExt;
+    // Root bypasses owner write bits; this is an unprivileged-owner regression.
+    if kanidm_utils_users::get_effective_uid() == 0 {
+        return;
+    }
+    let dir = fixture();
+    let path = dir.path();
+    let database = path.join("kanidm.db");
+    fs::set_permissions(&database, fs::Permissions::from_mode(0o400)).unwrap();
+    let _ = cli(path).args(STATUS).output().unwrap();
+    assert!(path.join("kanidm.klock").is_file());
+    fs::set_permissions(&database, fs::Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(mark(path)["state"], "Held");
+}
