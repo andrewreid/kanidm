@@ -51,6 +51,7 @@ impl QueryServerWriteV1 {
         let operation = match &request.command {
             Command::Create { .. } => "create",
             Command::Apply { .. } => "apply",
+            Command::Reapprove { .. } => "reapprove",
             Command::Endpoint { .. } => "endpoint",
             Command::Designate { .. } => "designate",
             Command::SetCredential { .. } => "set_credential",
