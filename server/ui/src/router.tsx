@@ -7,14 +7,19 @@ import {
 } from "@tanstack/react-router";
 import type { TFunction } from "i18next";
 import { parseUuid } from "@/api/uuid";
+import type { StoredPageView } from "@/layout/usePageView";
 import { PublicLayout } from "@/layout/PublicLayout";
 import { ApplicationsPage } from "@/pages/ApplicationsPage";
 import { AuthoriseFailedPage, AuthorisePage } from "@/pages/AuthorisePage";
 import { CredentialsPage } from "@/pages/CredentialsPage";
 import { ErrorPage } from "@/pages/ErrorPage";
 import { ExternalFailedPage } from "@/pages/ExternalFailedPage";
+import { GroupPage } from "@/pages/GroupPage";
+import { GroupsPage } from "@/pages/GroupsPage";
 import { LoginPage } from "@/pages/LoginPage";
 import { NotFoundPage } from "@/pages/NotFoundPage";
+import { PeoplePage } from "@/pages/PeoplePage";
+import { PersonPage } from "@/pages/PersonPage";
 import { ProfilePage } from "@/pages/ProfilePage";
 import { RecoverPage } from "@/pages/RecoverPage";
 import { ResetPage } from "@/pages/ResetPage";
@@ -45,28 +50,56 @@ const applicationsRoute = createRoute({
   getParentRoute: () => sessionRoute,
   path: "/",
   component: ApplicationsPage,
-  staticData: { title: (t) => t("applications.title") },
 });
 
 const profileRoute = createRoute({
   getParentRoute: () => sessionRoute,
   path: "/profile",
   component: ProfilePage,
-  staticData: { title: (t) => t("profile.title") },
 });
 
 const credentialsRoute = createRoute({
   getParentRoute: () => sessionRoute,
   path: "/credentials",
   component: CredentialsPage,
-  staticData: { title: (t) => t("credentials.title") },
+});
+
+const peopleRoute = createRoute({
+  getParentRoute: () => sessionRoute,
+  path: "/people",
+  component: PeoplePage,
+});
+
+const personRoute = createRoute({
+  getParentRoute: () => sessionRoute,
+  path: "/people/$id",
+  component: () => {
+    const { id } = personRoute.useParams();
+    return <PersonPage key={id} id={id} />;
+  },
+  staticData: { parent: { to: "/people", title: (t) => t("people.title") } },
+});
+
+const groupsRoute = createRoute({
+  getParentRoute: () => sessionRoute,
+  path: "/groups",
+  component: GroupsPage,
+});
+
+const groupRoute = createRoute({
+  getParentRoute: () => sessionRoute,
+  path: "/groups/$id",
+  component: () => {
+    const { id } = groupRoute.useParams();
+    return <GroupPage key={id} id={id} />;
+  },
+  staticData: { parent: { to: "/groups", title: (t) => t("groups.title") } },
 });
 
 const notFoundRoute = createRoute({
   getParentRoute: () => sessionRoute,
   path: "$",
   component: NotFoundPage,
-  staticData: { title: (t) => t("notFound.title") },
 });
 
 const loginRoute = createRoute({
@@ -141,7 +174,16 @@ const revokeRoute = createRoute({
 export function createAppRouter() {
   return createRouter({
     routeTree: rootRoute.addChildren([
-      sessionRoute.addChildren([applicationsRoute, profileRoute, credentialsRoute, notFoundRoute]),
+      sessionRoute.addChildren([
+        applicationsRoute,
+        profileRoute,
+        credentialsRoute,
+        peopleRoute,
+        personRoute,
+        groupsRoute,
+        groupRoute,
+        notFoundRoute,
+      ]),
       loginRoute,
       externalFailedRoute,
       authoriseRoute,
@@ -163,8 +205,11 @@ declare module "@tanstack/react-router" {
   interface Register {
     router: ReturnType<typeof createAppRouter>;
   }
+  interface HistoryState {
+    view?: StoredPageView;
+  }
   interface StaticDataRouteOption {
-    /** The name of the page in the top bar. */
-    title?: (t: TFunction) => string;
+    /** The list that the page belongs to, for a link in the top bar. */
+    parent?: { to: "/people" | "/groups"; title: (t: TFunction) => string };
   }
 }

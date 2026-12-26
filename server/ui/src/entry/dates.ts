@@ -1,0 +1,39 @@
+/** The attributes with a date and time, which is stored in UTC and shown in the user's time zone. */
+export const isDate = (attribute: string): boolean =>
+  attribute === "account_valid_from" || attribute === "account_expire";
+
+/** The value for an input of the type `datetime-local`, which has no time zone. */
+export function toLocalInput(value: string): string {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) {
+    return "";
+  }
+  const pad = (part: number, length = 2) => String(part).padStart(length, "0");
+  const day = [pad(date.getFullYear(), 4), pad(date.getMonth() + 1), pad(date.getDate())].join("-");
+  return `${day}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+/**
+ * The latest date for such an input, so that the year has four digits. The day before the last one
+ * is in that year in every time zone.
+ */
+export const LAST_LOCAL_INPUT = "9999-12-30T23:59";
+
+/**
+ * The opposite. A date without a time zone is in the user's. The server refuses what isn't a date,
+ * so this leaves it as it is. Without a value, the server would remove the date.
+ */
+export function fromLocalInput(value: string): string {
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? value : date.toISOString();
+}
+
+export function formatDateTime(value: string | Date): string {
+  return new Intl.DateTimeFormat(undefined, { dateStyle: "long", timeStyle: "short" }).format(
+    new Date(value),
+  );
+}
+
+export function formatDay(value: string): string {
+  return new Intl.DateTimeFormat(undefined, { dateStyle: "medium" }).format(new Date(value));
+}

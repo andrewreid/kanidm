@@ -1,0 +1,75 @@
+import { useEffect, useRef } from "react";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { ApiError } from "@/api/request";
+import { useUnlockEditing } from "@/login/UnlockEditing";
+import { useSession } from "@/session/SessionGate";
+import { refreshSession } from "@/session/queries";
+import { ENTRIES_KEY } from "./queries";
+
+export interface Change<Variables> {
+  /** Editing has locked, so `submit` asks the user to unlock it instead. They then submit again. */
+  isLocked: boolean;
+  isPending: boolean;
+  error: Error | null;
+  submit: (variables: Variables) => void;
+  reset: () => void;
+}
+
+/**
+ * Make a change to people or groups, which needs editing to be unlocked. `onSuccess` and `onError`
+ * are only called while the component is shown. A late answer must not affect another page.
+ */
+export function useChange<Variables, Result>({
+  change,
+  onSuccess,
+  onError,
+}: {
+  change: (variables: Variables) => Promise<Result>;
+  onSuccess: (result: Result, variables: Variables) => Promise<void> | void;
+  onError?: (error: Error) => void;
+}): Change<Variables> {
+  const client = useQueryClient();
+  const { privilege } = useSession();
+  const unlock = useUnlockEditing();
+  const isLocked = privilege.state !== "active";
+  const isShown = useRef(false);
+  useEffect(() => {
+    isShown.current = true;
+    return () => {
+      isShown.current = false;
+    };
+  }, []);
+  const { mutate, isPending, error, reset } = useMutation({
+    mutationFn: async (variables: Variables) => {
+      try {
+        return await change(variables);
+      } catch (reason) {
+        if (reason instanceof ApiError && reason.status === 403) {
+          // Editing can have locked since the last check.
+          await refreshSession(client).catch(() => null);
+        }
+        throw reason;
+      }
+    },
+    onSuccess: (result, variables) => (isShown.current ? onSuccess(result, variables) : undefined),
+    onError: (reason) => {
+      if (isShown.current) {
+        onError?.(reason);
+      }
+    },
+    // Other pages show the entry too. Without an answer, the change can have been made as well.
+    onSettled: () => void client.invalidateQueries({ queryKey: ENTRIES_KEY }),
+    gcTime: 0,
+  });
+  const submit = (variables: Variables) => {
+    if (isPending) {
+      return;
+    }
+    if (isLocked) {
+      unlock();
+    } else {
+      mutate(variables);
+    }
+  };
+  return { isLocked, isPending, error, submit, reset };
+}

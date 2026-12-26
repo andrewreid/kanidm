@@ -223,7 +223,7 @@ test("details that can't be changed", async ({ page, api }) => {
   await page.goto("/ui/profile");
   await button(page, "Edit").click();
   await unlock(page);
-  await expect(page.getByText("You can't change these details yourself.")).toBeVisible();
+  await expect(page.getByRole("main")).toContainText("You can't change these details yourself.");
   await expect(button(page, "Edit")).toHaveCount(0);
 
   api.profile.changeable = ["displayname"];
@@ -247,7 +247,7 @@ test("an account that is not a person", async ({ page, api }) => {
   api.profile.answers.push(json("nomatchingentries", 404));
   await page.goto("/ui/profile");
   await expect(details(page)).toHaveText(["Alice", "alice", "None"]);
-  await expect(page.getByText("You can't change these details yourself.")).toBeVisible();
+  await expect(page.getByRole("main")).toContainText("You can't change these details yourself.");
   await expect(alert(page)).toHaveCount(0);
 });
 

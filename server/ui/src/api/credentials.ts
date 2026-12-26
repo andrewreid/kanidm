@@ -276,8 +276,23 @@ const LINK_SECONDS = 900;
 
 /** Create a code to set the credentials of the user's own account on another device. */
 export async function createCode(uuid: string): Promise<string> {
-  const path = person(uuid, `_credential/_update_intent/${LINK_SECONDS}`);
-  return (await request("GET", path, Token, { hasSecret: true })).token;
+  return (await createResetCode(uuid, LINK_SECONDS)).code;
+}
+
+/** Create a code that lets anyone who has it set the credentials of a person. */
+export async function createResetCode(
+  uuid: string,
+  seconds: number,
+): Promise<{ code: string; expiresAt: Date }> {
+  const Intent = v.object({ ...Token.entries, expiry_time: v.number() });
+  const path = person(uuid, `_credential/_update_intent/${seconds}`);
+  const { token, expiry_time } = await request("GET", path, Intent, { hasSecret: true });
+  return { code: token, expiresAt: new Date(expiry_time * 1000) };
+}
+
+/** The address to use a code at. */
+export function resetLink(code: string): string {
+  return `${window.location.origin}/ui/reset?${new URLSearchParams({ token: code })}`;
 }
 
 /** The password of the user's own account for networks. Null if there is none. */

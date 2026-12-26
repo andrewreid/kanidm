@@ -50,7 +50,32 @@ export function TextAreaField({
   );
 }
 
-function FieldTexts({
+/** The same as `Field`, for a choice between a few values. */
+export function SelectField({
+  label,
+  hint,
+  options,
+  ...props
+}: Omit<Texts, "error"> & {
+  options: { value: string; label: string }[];
+} & ComponentProps<"select">) {
+  return (
+    <FieldTexts label={label} {...(hint && { hint })} error={null} describedBy={undefined}>
+      {(control) => (
+        <select {...control} className={inputStyle} {...props}>
+          {options.map((option) => (
+            <option key={option.value} value={option.value}>
+              {option.label}
+            </option>
+          ))}
+        </select>
+      )}
+    </FieldTexts>
+  );
+}
+
+/** The label, hint and error of any control. */
+export function FieldTexts({
   label,
   hint,
   error,

@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { openOwn } from "@/api/credentials";
 import { Card } from "@/components/Card";
-import { Toast, useToast } from "@/components/Toast";
+import { useSay } from "@/components/Toast";
 import { Button } from "@/components/ui/button";
 import { OpenEditor, useEndText } from "@/credentials/OpenEditor";
 import { DeviceDialog, NetworkPasswordDialog } from "@/credentials/OtherDialogs";
@@ -24,7 +24,7 @@ export function CredentialsPage() {
   const { uuid, privilege } = useSession();
   const unlock = useUnlockEditing();
   const endText = useEndText();
-  const [toast, say] = useToast();
+  const say = useSay();
   const isUnlocked = privilege.state === "active";
   const { editor, state } = useCredentialEditor(() => openOwn(uuid), {
     onReturn: (stopped) => isUnlocked && void stopped.start(),
@@ -101,7 +101,6 @@ export function CredentialsPage() {
           />
         </OpenEditor>
       )}
-      <Toast text={toast} />
     </>
   );
 }

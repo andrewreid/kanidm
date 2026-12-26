@@ -1,9 +1,12 @@
 import { cn } from "cn";
-import { useEffect, useRef } from "react";
+import { createContext, use, useEffect, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { useSite } from "./SiteLogo";
 
 let isFirstPage = true;
+
+/** Shows the name of the page outside of it. Null while there is none. */
+export const PageNameContext = createContext<(name: string | null) => void>(() => undefined);
 
 /**
  * The heading of a page, which is also the title of the document. After the first page, showing
@@ -24,6 +27,12 @@ export function PageTitle({ children, className }: { children: string; className
   useEffect(() => {
     document.title = t("app.documentTitle", { page: children, site });
   }, [t, children, site]);
+
+  const setPageName = use(PageNameContext);
+  useEffect(() => {
+    setPageName(children);
+    return () => setPageName(null);
+  }, [setPageName, children]);
 
   return (
     <h1

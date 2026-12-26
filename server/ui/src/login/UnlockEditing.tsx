@@ -146,19 +146,18 @@ function UnlockDialog({ flow, opener, username }: DialogProps) {
       // The first step can have the focus already.
       initialFocus={() => !popup.current?.contains(document.activeElement) && popup.current}
       finalFocus={() => {
-        const { activeElement } = document;
-        if (
-          activeElement &&
-          activeElement !== document.body &&
-          !popup.current?.contains(activeElement)
-        ) {
-          // What the user unlocked editing for is already there.
-          return false;
-        }
-        // The button in the top bar is gone once editing is unlocked.
-        return opener instanceof HTMLElement && opener.isConnected
-          ? opener
-          : document.querySelector<HTMLElement>("#content h1");
+        // What the user unlocked editing for can take the focus just after this.
+        setTimeout(() => {
+          if (document.activeElement === document.body) {
+            // The button in the top bar is gone once editing is unlocked.
+            const target =
+              opener instanceof HTMLElement && opener.isConnected
+                ? opener
+                : document.querySelector<HTMLElement>("#content h1");
+            target?.focus();
+          }
+        });
+        return false;
       }}
     >
       <DialogTitle>{t("unlock.title")}</DialogTitle>

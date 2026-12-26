@@ -9,7 +9,7 @@ const Timestamp = v.pipe(
   v.number(),
 );
 
-const SessionPrivilege = v.variant("state", [
+const Privilege = v.variant("state", [
   v.object({ state: v.literal("active"), expires_at: Timestamp }),
   v.object({ state: v.literal("reauth_required") }),
   v.object({ state: v.literal("read_only") }),
@@ -26,7 +26,7 @@ const Session = v.variant("state", [
     ui_hints: v.array(v.string()),
     /** Null if the session has no expiry. */
     expires_at: v.nullable(Timestamp),
-    privilege: SessionPrivilege,
+    privilege: Privilege,
   }),
   v.object({ state: v.literal("anonymous") }),
   v.object({ state: v.literal("expired") }),
