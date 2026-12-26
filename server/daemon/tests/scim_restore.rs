@@ -25,6 +25,50 @@ fn invalid_database_paths_leave_no_marker() {
 }
 
 #[test]
+fn unavailable_restore_input_reports_failure_and_preserves_host() {
+    let dir = setup();
+    let path = dir.path();
+    assert!(run(path, &["cert-generate"]));
+    assert!(run(path, &["configtest"]));
+    let database = path.join("kanidm.db");
+    let original_database = fs::read(&database).unwrap();
+    let record = path.join(RECORD);
+    let active = json!({
+        "version": 1,
+        "active": {
+            "59c27da5-82ec-4aef-b14f-bc51117ea286": {
+                "replica": "99948b42-aeda-4bfb-b8ad-e61311510533",
+                "generation": "c07283ff-a94e-491c-b696-2890c57e8228"
+            }
+        },
+        "restored": false,
+        "retired": [],
+    })
+    .to_string();
+    fs::write(&record, &active).unwrap();
+    let backup_directory = path.join("backups");
+    fs::create_dir(&backup_directory).unwrap();
+    for (input, message) in [
+        (path.join("missing.json.gz"), "File::open error reading"),
+        (backup_directory, "Backup input is a directory"),
+    ] {
+        let output = common::cli(path)
+            .args(["database", "restore", input.to_str().unwrap()])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        let diagnostics = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(diagnostics.contains(message));
+        assert_eq!(fs::read(&database).unwrap(), original_database);
+        assert_eq!(fs::read_to_string(&record).unwrap(), active);
+    }
+}
+
+#[test]
 fn restore_with_damaged_activation_history_leaves_database_unchanged() {
     let source = setup();
     assert!(run(source.path(), &["cert-generate"]));

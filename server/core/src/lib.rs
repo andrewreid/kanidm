@@ -479,7 +479,10 @@ mod scim_outbound_activation_tests {
         let original_database = std::fs::read(&database).unwrap();
         let original_activation = std::fs::read(&activation).unwrap();
 
-        restore_server_core(&config, backup).await;
+        assert_eq!(
+            restore_server_core(&config, backup).await,
+            Err(OperationError::FsError)
+        );
 
         assert_eq!(std::fs::read(&database).unwrap(), original_database);
         assert_eq!(std::fs::read(&activation).unwrap(), original_activation);
@@ -488,7 +491,10 @@ mod scim_outbound_activation_tests {
         // Preflight must also avoid creating a new database or host sidecar.
         let new_database = dir.path().join("new.db");
         config.db_path = Some(new_database.clone());
-        restore_server_core(&config, backup).await;
+        assert_eq!(
+            restore_server_core(&config, backup).await,
+            Err(OperationError::FsError)
+        );
         assert!(!new_database.exists());
         assert!(!dir.path().join("new.db.scim-outbound.json").exists());
     }
@@ -542,14 +548,14 @@ mod scim_outbound_activation_tests {
         backup_server_core(&config, Some(&backup));
         assert!(backup.exists());
 
-        restore_server_core(&config, &backup).await;
+        restore_server_core(&config, &backup).await.unwrap();
         assert_eq!(store.get(destination), Ok(None));
         drop(start(&config).await);
         assert_eq!(store.get(destination), Ok(None));
 
         // A new host was never active, and this backup has no designation to retire.
         config.db_path = Some(dir.path().join("other.db"));
-        restore_server_core(&config, &backup).await;
+        restore_server_core(&config, &backup).await.unwrap();
         assert!(dir.path().join("other.db").exists());
         assert!(!dir.path().join("other.db.scim-outbound.json").exists());
     }
@@ -596,7 +602,7 @@ mod scim_outbound_activation_tests {
 
         let db_path = dir.path().join("other.db");
         config.db_path = Some(db_path.clone());
-        restore_server_core(&config, &path).await;
+        restore_server_core(&config, &path).await.unwrap();
         let record = std::fs::read(dir.path().join("other.db.scim-outbound.json")).unwrap();
         let record: serde_json::Value = serde_json::from_slice(&record).unwrap();
         assert_eq!(record["restored"], true);
@@ -907,13 +913,16 @@ fn retire_restored_designations(
         })
 }
 
-pub async fn restore_server_core(config: &Configuration, dst_path: &Path) {
+pub async fn restore_server_core(
+    config: &Configuration,
+    dst_path: &Path,
+) -> Result<(), OperationError> {
     // An unavailable backup must not alter the database or this host's activation.
     let input = match std::fs::File::open(dst_path) {
         Ok(output) => output,
         Err(err) => {
             error!(?err, "File::open error reading {}", dst_path.display());
-            return;
+            return Err(OperationError::FsError);
         }
     };
 
@@ -922,7 +931,7 @@ pub async fn restore_server_core(config: &Configuration, dst_path: &Path) {
     match input.metadata() {
         Ok(metadata) if metadata.is_dir() => {
             error!("Backup input is a directory: {}", dst_path.display());
-            return;
+            return Err(OperationError::FsError);
         }
         Ok(_) => {}
         Err(err) => {
@@ -931,7 +940,7 @@ pub async fn restore_server_core(config: &Configuration, dst_path: &Path) {
                 "Unable to inspect backup input {}",
                 dst_path.display()
             );
-            return;
+            return Err(OperationError::FsError);
         }
     }
 
@@ -944,7 +953,7 @@ pub async fn restore_server_core(config: &Configuration, dst_path: &Path) {
                 ?err,
                 "Unable to deactivate outbound SCIM, refusing to restore"
             );
-            std::process::exit(1);
+            return Err(OperationError::InvalidState);
         }
         touch_file_or_quit(db_path);
     }
@@ -954,7 +963,7 @@ pub async fn restore_server_core(config: &Configuration, dst_path: &Path) {
         Ok(s) => s,
         Err(e) => {
             error!("Failed to setup in memory schema: {:?}", e);
-            std::process::exit(1);
+            return Err(e);
         }
     };
 
@@ -962,7 +971,7 @@ pub async fn restore_server_core(config: &Configuration, dst_path: &Path) {
         Ok(be) => be,
         Err(e) => {
             error!("Failed to setup backend: {:?}", e);
-            return;
+            return Err(e);
         }
     };
 
@@ -973,7 +982,7 @@ pub async fn restore_server_core(config: &Configuration, dst_path: &Path) {
                 ?err,
                 "Unable to proceed, backend write transaction failure."
             );
-            return;
+            return Err(err);
         }
     };
 
@@ -984,15 +993,16 @@ pub async fn restore_server_core(config: &Configuration, dst_path: &Path) {
         .and_then(|_| retire_restored_designations(config, &mut be_wr_txn))
         .and_then(|_| be_wr_txn.commit());
 
-    if r.is_err() {
-        error!("Failed to restore database: {:?}", r);
-        std::process::exit(1);
+    if let Err(err) = r {
+        error!("Failed to restore database: {:?}", err);
+        return Err(err);
     }
     info!("Database loaded successfully");
 
     reindex_inner(be, schema, config).await;
 
     info!("✅ Restore Success!");
+    Ok(())
 }
 
 pub async fn reindex_server_core(config: &Configuration) {

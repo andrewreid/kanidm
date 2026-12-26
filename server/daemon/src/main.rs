@@ -992,7 +992,10 @@ async fn kanidm_main(config: Configuration, opt: KanidmdParser) -> ExitCode {
             commands: DbCommands::Restore(ropt),
         } => {
             info!("Running in restore mode ...");
-            restore_server_core(&config, &ropt.path).await;
+            if let Err(err) = restore_server_core(&config, &ropt.path).await {
+                error!(?err, "Database restore failed");
+                return ExitCode::FAILURE;
+            }
         }
         KanidmdOpt::Database {
             commands: DbCommands::MarkScimRestored,
