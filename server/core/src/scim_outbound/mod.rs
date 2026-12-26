@@ -906,13 +906,23 @@ mod tests {
 
     #[test]
     fn endpoints_are_https_origins_and_paths() {
-        for endpoint in [ENDPOINT, "https://localhost", "https://localhost:8443/"] {
+        for endpoint in [
+            ENDPOINT,
+            "https://localhost",
+            "https://localhost:8443/",
+            "https://localhost:8443/scim/foo%2Ebar",
+            "https://localhost:8443/scim/%2e/v2",
+            "https://localhost:8443/scim/../v2",
+        ] {
             assert!(bind(endpoint).is_ok(), "{endpoint}");
         }
         for endpoint in [
             "http://localhost:8443/scim/v2",
             "https://localhost:8443/scim/v2/",
             "https://localhost:8443/scim/..%2Fv2",
+            "https://localhost:8443/scim/%2e%2fUsers",
+            "https://localhost:8443/scim/%2E%2E%5CUsers",
+            "https://localhost:8443/scim/v2%2f..%2fadmin",
             "https://localhost:8443/scim/v2?tenant=1",
             "https://localhost:8443/scim/v2#users",
             "https://user@localhost:8443/scim/v2",

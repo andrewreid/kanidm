@@ -157,7 +157,19 @@ pub enum Change {
 }
 
 fn validate_endpoint(endpoint: &Url) -> Result<()> {
+    let path = endpoint.path();
+    // Match the runtime client's decoded-segment check, including separators
+    // that survive Url parsing. Encoded dots inside a filename remain valid.
+    let dot_segments = path
+        .to_ascii_lowercase()
+        .replace("%2e", ".")
+        .replace("%2f", "/")
+        .replace("%5c", "/")
+        .split(['/', '\\'])
+        .any(|segment| segment == "." || segment == "..");
     if endpoint.scheme() != "https"
+        || (path != "/" && path.ends_with('/'))
+        || dot_segments
         || endpoint.host().is_none()
         || !endpoint.username().is_empty()
         || endpoint.password().is_some()
@@ -438,7 +450,7 @@ impl Config {
                 next.paused = paused;
             }
             Change::Credential(Some(token)) => {
-                if token.is_empty() || token.chars().any(|c| c.is_control() || c.is_whitespace()) {
+                if token.is_empty() || !token.bytes().all(|byte| byte.is_ascii_graphic()) {
                     return Err(OperationError::InvalidValueState);
                 }
                 next.credential_revision = Some(next.revision);

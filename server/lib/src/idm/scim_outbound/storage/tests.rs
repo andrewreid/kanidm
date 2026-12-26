@@ -1283,3 +1283,133 @@ async fn present_observation_requires_current_linked_evidence(server: &QueryServ
         .is_err());
     tx.commit().unwrap();
 }
+
+const INVALID_BINDING_ENDPOINTS: &[(&str, &str)] = &[
+    ("https://provider.example.org/scim/v2/", "/scim/v2/"),
+    ("https://provider.example.org/scim/..%2Fv2", "/scim/..%2Fv2"),
+    (
+        "https://provider.example.org/scim/%2e%2fUsers",
+        "/scim/%2e%2fUsers",
+    ),
+    (
+        "https://provider.example.org/scim/%2E%2E%5CUsers",
+        "/scim/%2E%2E%5CUsers",
+    ),
+    (
+        "https://provider.example.org/scim/v2%2f..%2fadmin",
+        "/scim/v2%2f..%2fadmin",
+    ),
+];
+
+#[test]
+fn configuration_endpoints_match_client_binding() {
+    let mut mismatches = Vec::new();
+    for &(raw, path) in INVALID_BINDING_ENDPOINTS {
+        let endpoint = Url::parse(raw).unwrap();
+        // These mixed encoded separators/dots survive WHATWG normalization.
+        assert_eq!(endpoint.path(), path);
+        if validate_endpoint(&endpoint).is_ok() {
+            mismatches.push(path);
+        }
+    }
+    assert!(
+        mismatches.is_empty(),
+        "storage admitted unbindable paths: {mismatches:?}"
+    );
+    for (raw, path) in [
+        ("https://provider.example.org", "/"),
+        ("https://provider.example.org/", "/"),
+        (ENDPOINT, "/scim/v2"),
+        (
+            "https://provider.example.org/scim/foo%2Ebar",
+            "/scim/foo%2Ebar",
+        ),
+        ("https://provider.example.org/scim/%2e/v2", "/scim/v2"),
+        ("https://provider.example.org/scim/../v2", "/v2"),
+    ] {
+        let endpoint = Url::parse(raw).unwrap();
+        assert_eq!(endpoint.path(), path);
+        assert!(validate_endpoint(&endpoint).is_ok());
+    }
+}
+
+fn bound_record(tx: &mut QueryServerWriteTransaction) -> (Vec<u8>, String) {
+    let entry = tx.internal_search_uuid(DEST).unwrap();
+    (
+        entry
+            .get_ava_single_private_binary(Attribute::from(CONFIG))
+            .unwrap()
+            .to_vec(),
+        entry
+            .get_ava_single_secret(Attribute::from(CREDENTIAL))
+            .unwrap()
+            .to_string(),
+    )
+}
+
+#[qs_test]
+async fn rejected_binding_endpoints_leave_records_unchanged(server: &QueryServer) {
+    let config = setup(server).await;
+    let mut tx = server.write(duration_from_epoch_now()).await.unwrap();
+    let config = config
+        .change(&mut tx, Change::Credential(Some(TOKEN.into())))
+        .unwrap();
+    let original = bound_record(&mut tx);
+    for &(raw, _) in INVALID_BINDING_ENDPOINTS {
+        let endpoint = Url::parse(raw).unwrap();
+        let id = Uuid::new_v4();
+        assert_eq!(
+            Config::create(&mut tx, id, endpoint.clone(), AddressPolicy::Generic),
+            Err(OperationError::InvalidValueState)
+        );
+        assert!(!tx.internal_exists_uuid(id).unwrap());
+        assert_eq!(
+            config.change(&mut tx, Change::Endpoint(endpoint)),
+            Err(OperationError::InvalidValueState)
+        );
+        assert!(bound_record(&mut tx) == original);
+        assert_eq!(Config::read(&mut tx, DEST).unwrap(), config);
+    }
+    tx.commit().unwrap();
+    let mut read = server.read().await.unwrap();
+    let (current, credential) = Config::read_with_credential(&mut read, DEST).unwrap();
+    assert_eq!(current, config);
+    assert!(credential.is_some_and(|token| token.expose() == TOKEN));
+}
+
+#[qs_test]
+async fn rejected_binding_tokens_leave_records_unchanged(server: &QueryServer) {
+    let config = setup(server).await;
+    let mut tx = server.write(duration_from_epoch_now()).await.unwrap();
+    let config = config
+        .change(&mut tx, Change::Credential(Some(TOKEN.into())))
+        .unwrap();
+    let original = bound_record(&mut tx);
+    for token in [
+        "é",
+        "synthetic\u{200b}value",
+        "🙂",
+        "",
+        "two words",
+        "line\r\nbreak",
+    ] {
+        assert_eq!(
+            config.change(&mut tx, Change::Credential(Some(token.into()))),
+            Err(OperationError::InvalidValueState)
+        );
+        assert!(bound_record(&mut tx) == original);
+        assert_eq!(Config::read(&mut tx, DEST).unwrap(), config);
+    }
+    // Match the client's ASCII-graphic rule without tightening its punctuation.
+    let config = config
+        .change(
+            &mut tx,
+            Change::Credential(Some("synthetic-._~+/=!".into())),
+        )
+        .unwrap();
+    tx.commit().unwrap();
+    let mut read = server.read().await.unwrap();
+    let (current, credential) = Config::read_with_credential(&mut read, DEST).unwrap();
+    assert_eq!(current, config);
+    assert!(credential.is_some_and(|token| token.expose() == "synthetic-._~+/=!"));
+}
