@@ -64,6 +64,24 @@ async fn deleted_sources_offer_repair_without_approving_unknown_additions(server
         assert!(preview(&mut tx, &actor, config.id, &removal)
             .losses
             .is_empty());
+        // Status exposes safe repair, not authority to renew a deleted source.
+        for rule in [STAFF, CONSULTING] {
+            assert!(matches!(
+                mutate(
+                    &mut tx,
+                    &actor,
+                    Mutation {
+                        destination: Some(config.id),
+                        command: Command::Reapprove {
+                            revision: config.revision,
+                            rule
+                        },
+                    }
+                ),
+                Err(OperationError::AccessDenied)
+            ));
+            assert_eq!(saved(&mut tx, config.id), state);
+        }
         for right in [
             "scimoutboundassign",
             "scimoutboundgroup",
