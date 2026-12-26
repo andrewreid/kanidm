@@ -39,11 +39,16 @@ export function OpenEditor({ editor, state, onDiscard, children }: Props) {
   // Signing out does not change the address, but also ends the editor.
   const [signOut, setSignOut] = useState<(() => void) | null>(null);
   useLeaveGuard(hasChanges ? (leave) => setSignOut(() => leave) : null);
-  const check = async () => {
+  const check = async (button: Element) => {
     await editor.check();
     const next = editor.getState();
-    if (next.name === "open" && !next.hasChanges) {
-      // The button is gone.
+    const { activeElement, body } = document;
+    if (
+      next.name === "open" &&
+      !next.hasChanges &&
+      (activeElement === button || activeElement === body)
+    ) {
+      // The button goes, but the user can have moved on.
       document.querySelector<HTMLElement>("h1")?.focus();
     }
   };
@@ -103,7 +108,9 @@ export function OpenEditor({ editor, state, onDiscard, children }: Props) {
               disabled={
                 isSaving || isPreparing || (!isUnsure && (hasUnseenCodes || !status.canCommit))
               }
-              onClick={() => void (isUnsure ? check() : editor.save())}
+              onClick={({ currentTarget }) =>
+                void (isUnsure ? check(currentTarget) : editor.save())
+              }
             >
               {isUnsure && t("credentials.changes.check")}
               {!isUnsure && (isSaving ? t("actions.saving") : t("credentials.changes.save"))}

@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { flushSync } from "react-dom";
 import { forgetLinkToken, linkToken, type LinkPath } from "./linkToken";
 
 /**
@@ -10,7 +11,7 @@ export function useLinkToken(path: LinkPath): string | null {
   useEffect(() => {
     forgetLinkToken();
     // The browser can keep the page and show it again, to somebody else.
-    const forget = () => setToken(null);
+    const forget = () => flushSync(() => setToken(null));
     window.addEventListener("pagehide", forget);
     return () => window.removeEventListener("pagehide", forget);
   }, []);

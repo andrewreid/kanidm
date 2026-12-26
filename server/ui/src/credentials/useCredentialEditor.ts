@@ -1,4 +1,5 @@
 import { useEffect, useEffectEvent, useState, useSyncExternalStore } from "react";
+import { flushSync } from "react-dom";
 import type { Opened } from "@/api/credentials";
 import { CredentialEditor, type EditorState } from "./CredentialEditor";
 
@@ -20,8 +21,11 @@ export function useCredentialEditor(
   const hidden = useEffectEvent(() => onHide?.());
   useEffect(() => {
     const hide = () => {
-      editor.stop();
-      hidden();
+      // The browser may keep the page as it is right after this.
+      flushSync(() => {
+        editor.stop();
+        hidden();
+      });
     };
     const show = ({ persisted }: PageTransitionEvent) => {
       if (persisted) {

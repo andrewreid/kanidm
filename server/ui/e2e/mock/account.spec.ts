@@ -205,9 +205,11 @@ test.describe("signup", () => {
   test("a page that the browser has kept", async ({ page }) => {
     await page.goto(LINKS.verify);
     await expect(button(page, "Create account")).toBeVisible();
-    await page.evaluate(() => {
+    const buttons = await page.evaluate(() => {
       window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true }));
+      return document.querySelectorAll("button").length;
     });
+    expect(buttons).toBe(0);
     await expect(page.getByText("Open the link from your email again.")).toBeVisible();
     await expect(button(page, "Create account")).toHaveCount(0);
   });
@@ -270,10 +272,12 @@ test.describe("setting credentials", () => {
   test("a code on a page that the browser has kept", async ({ page }) => {
     await page.goto(LINKS.reset);
     await expect(field(page, "Code")).toHaveValue(INTENT_CODE);
-    await page.evaluate(() => {
+    // The browser can keep the page as it is right after the event.
+    const code = await page.evaluate(() => {
       window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true }));
+      return document.querySelector("input")?.value;
     });
-    await expect(field(page, "Code")).toHaveValue("");
+    expect(code).toBe("");
   });
 
   test("an editor on a page that the browser has kept", async ({ page, api }) => {

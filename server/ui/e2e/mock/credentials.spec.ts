@@ -467,6 +467,19 @@ test("the answer to the only change is lost", async ({ page, api }) => {
   await expect(alert(page)).toHaveCount(0);
   await expect(page.getByRole("heading", { level: 1 })).toBeFocused();
 
+  // The user can do something else in the meantime.
+  const { promise, resolve } = Promise.withResolvers<void>();
+  api.credentials.answers.push(unreachable, async (route) => {
+    await promise;
+    await json({ ...api.credentials.saved, can_commit: true })(route);
+  });
+  await button(page, "Remove passkey MacBook").click();
+  await button(page, "Check").click();
+  await button(page, "Add passkey").focus();
+  resolve();
+  await expect(changes(page)).toHaveCount(0);
+  await expect(button(page, "Add passkey")).toBeFocused();
+
   api.credentials.answers.push(api.credentials.lose);
   await button(page, "Remove passkey MacBook").click();
   api.credentials.answers.push(unreachable);
