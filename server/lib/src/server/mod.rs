@@ -2216,22 +2216,32 @@ impl QueryServer {
     }
 
     pub async fn read(&self) -> Result<QueryServerReadTransaction<'_>, OperationError> {
+        self.read_with(|| ()).await.map(|(txn, ())| txn)
+    }
+
+    // All ticket awaits finish before taking the synchronous gate. The callback
+    // captures only outer IDM cache handles and must not reenter a constructor.
+    pub(crate) async fn read_with<T>(
+        &self,
+        capture: impl FnOnce() -> T,
+    ) -> Result<(QueryServerReadTransaction<'_>, T), OperationError> {
         let (read_ticket, db_ticket) = self
             .read_acquire_ticket()
             .await
             .ok_or(OperationError::DatabaseLockAcquisitionTimeout)?;
-        // Point of no return - we now have a DB thread AND the read ticket, we MUST complete
-        // as soon as possible! The following locks and elements below are SYNCHRONOUS but
-        // will never be contented at this point, and will always progress.
+        // All awaits are complete. Capture uses synchronous locks and may wait
+        // briefly for COMMIT/publication, but never retains the gate for queries.
+        let publication = self.be.publication();
+        let _guard = publication.read()?;
         let schema = self.schema.read();
 
         let cid_max = self.cid_max.read();
         let trim_cid = cid_max.sub_secs(CHANGELOG_MAX_AGE)?;
         let s_uuid = cid_max.s_uuid;
 
-        let be_txn = self.be.read()?;
+        let be_txn = self.be.read_guarded()?;
 
-        Ok(QueryServerReadTransaction {
+        let txn = QueryServerReadTransaction {
             be_txn,
             schema,
             d_info: self.d_info.read(),
@@ -2244,7 +2254,10 @@ impl QueryServer {
             trim_cid,
             s_uuid,
             txn_name_to_uuid: Default::default(),
-        })
+        };
+        let outer = capture();
+        publication.check_ready()?;
+        Ok((txn, outer))
     }
 
     #[instrument(level = "debug", skip_all)]
@@ -2329,7 +2342,7 @@ impl QueryServer {
 
         let trim_cid = cid.sub_secs(CHANGELOG_MAX_AGE)?;
 
-        Ok(QueryServerWriteTransaction {
+        let txn = QueryServerWriteTransaction {
             // I think this is *not* needed, because commit is mut self which should
             // take ownership of the value, and cause the commit to "only be run
             // once".
@@ -2363,7 +2376,9 @@ impl QueryServer {
             #[cfg(test)]
             test_replication_1_14: false,
             txn_name_to_uuid: Default::default(),
-        })
+        };
+        txn.be_txn.check_ready()?;
+        Ok(txn)
     }
 
     #[cfg(any(test, debug_assertions))]
@@ -3298,17 +3313,74 @@ impl<'a> QueryServerWriteTransaction<'a> {
         self.be_txn.clear_cache()
     }
 
-    #[instrument(level = "debug", name="qswt_commit" skip_all)]
-    pub fn commit(mut self) -> Result<(), OperationError> {
-        self.reload()?;
+    pub fn commit(self) -> Result<(), OperationError> {
+        self.prepare()?.commit_with(|| {})
+    }
 
+    /// Finalize directory changes before any outer IDM cache reload. The
+    /// returned owner exposes only constrained cache-loading reads, never entry
+    /// mutation, so outer reloads cannot become stale after preparation.
+    pub(crate) fn prepare(
+        mut self,
+    ) -> Result<PreparedQueryServerWriteTransaction<'a>, OperationError> {
+        // Finalize schema/domain state before freezing the directory view used
+        // by outer IDM cache reloads.
+        self.reload()?;
+        self.be_txn.set_db_ts_max(self.cid.ts)?;
+        Ok(PreparedQueryServerWriteTransaction(self))
+    }
+
+    pub(crate) fn get_txn_cid(&self) -> &Cid {
+        &self.cid
+    }
+}
+
+/// Frozen directory owner awaiting fallible outer cache loading and durability.
+pub(crate) struct PreparedQueryServerWriteTransaction<'a>(QueryServerWriteTransaction<'a>);
+
+impl<'a> PreparedQueryServerWriteTransaction<'a> {
+    pub(crate) fn get_changed_app(&self) -> bool {
+        self.0.get_changed_app()
+    }
+    pub(crate) fn get_changed_oauth2(&self) -> bool {
+        self.0.get_changed_oauth2()
+    }
+    pub(crate) fn get_changed_oauth2_client(&self) -> bool {
+        self.0.get_changed_oauth2_client()
+    }
+    pub(crate) fn get_applications_set(
+        &mut self,
+    ) -> Result<Vec<Arc<EntrySealedCommitted>>, OperationError> {
+        self.0.get_applications_set()
+    }
+    pub(crate) fn get_oauth2rs_set(
+        &mut self,
+    ) -> Result<Vec<Arc<EntrySealedCommitted>>, OperationError> {
+        self.0.get_oauth2rs_set()
+    }
+    pub(crate) fn get_oauth2_client_set(
+        &mut self,
+    ) -> Result<Vec<Arc<EntrySealedCommitted>>, OperationError> {
+        self.0.internal_search(filter!(f_eq(
+            Attribute::Class,
+            EntryClass::OAuth2Client.into()
+        )))
+    }
+    pub(crate) fn get_domain_version(&self) -> DomainVersion {
+        self.0.get_domain_version()
+    }
+    pub(crate) fn get_key_providers(&self) -> &KeyProvidersWriteTransaction<'a> {
+        self.0.get_key_providers()
+    }
+
+    pub(crate) fn commit_with(self, publish_outer: impl FnOnce()) -> Result<(), OperationError> {
         // Now destructure the transaction ready to reset it.
         let QueryServerWriteTransaction {
             committed,
             phase,
             d_info,
             system_config,
-            mut be_txn,
+            be_txn,
             schema,
             accesscontrols,
             cid,
@@ -3333,7 +3405,7 @@ impl<'a> QueryServerWriteTransaction<'a> {
             scim_outbound_status_only,
             #[cfg(test)]
                 test_replication_1_14: _,
-        } = self;
+        } = self.0;
         debug_assert!(!committed);
 
         // Should have been cleared by any reloads.
@@ -3341,39 +3413,30 @@ impl<'a> QueryServerWriteTransaction<'a> {
             changed = ?changed_flags.iter_names().collect::<Vec<_>>(),
         );
 
-        // Write the cid to the db. If this fails, we can't assume replication
-        // will be stable, so return if it fails.
-        be_txn.set_db_ts_max(cid.ts)?;
-        cid.commit();
-
-        // We don't care if this passes/fails, committing this is fine.
         if resolve_filter_cache_clear {
             resolve_filter_cache_write.clear();
         }
-        resolve_filter_cache_write.commit();
-
-        // Point of no return - everything has been validated and reloaded.
-        //
-        // = Lets commit =
-        schema
-            .commit()
-            .map(|_| d_info.commit())
-            .map(|_| system_config.commit())
-            .map(|_| phase.commit())
-            .map(|_| dyngroup_cache.commit())
-            .and_then(|_| key_providers.commit())
-            .and_then(|_| accesscontrols.commit())
-            .and_then(|_| be_txn.commit())?;
-
-        // Only a committed change may wake the writer. Repeated wake-ups become one.
+        // All fallible RUV/dirty-cache writes happen before the publication gate.
+        be_txn.prepare()?.commit_with(move || {
+            cid.commit();
+            resolve_filter_cache_write.commit();
+            schema.commit();
+            d_info.commit();
+            system_config.commit();
+            phase.commit();
+            dyngroup_cache.commit();
+            key_providers.commit();
+            accesscontrols.commit();
+            publish_outer();
+        })?;
+        // Keep both permits until the complete outer publication has finished.
+        drop(_db_ticket);
+        drop(_write_ticket);
+        // Wake only after durable/cache publication and release of the transaction tickets.
         if !changed_uuid.is_empty() && !scim_outbound_status_only {
             scim_outbound_wake.notify_one();
         }
         Ok(())
-    }
-
-    pub(crate) fn get_txn_cid(&self) -> &Cid {
-        &self.cid
     }
 }
 
@@ -4027,3 +4090,7 @@ mod tests {
         assert_eq!(testgroup_name_1, "testgroup3");
     }
 }
+
+#[cfg(test)]
+#[path = "atomicity_tests.rs"]
+mod atomicity_tests;
