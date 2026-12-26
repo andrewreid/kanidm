@@ -1,4 +1,6 @@
+use clap::{CommandFactory, Parser};
 use compact_jwt::{Jws, JwsEs256Signer, JwsSigner};
+use kanidm_cli::{DcrOpt, KanidmClientOpt, KanidmClientParser, Oauth2Opt, SystemOpt};
 use kanidm_proto::{
     constants::{KOPID, KVERSION},
     internal::{OperationError, UatPurpose, UserAuthToken},
@@ -28,6 +30,41 @@ const OTHER_PERSON: &str = "6c0c974f-cdd0-42cb-ab0d-035f22d17af1";
 const REPLICA: &str = "70105faa-0854-4871-ba54-1db2287c4281";
 const OPERATION_ID: &str = "80184070-2546-47b2-b484-b18372511700";
 const OBSERVED_AT: u64 = 1_800_000_000;
+
+#[test]
+fn command_tree_builds_and_parses_on_a_small_stack() {
+    thread::Builder::new()
+        .stack_size(1024 * 1024)
+        .spawn(|| {
+            // Completion generation builds every subcommand, while parsing follows the
+            // selected command. Both paths must fit a small main-thread stack.
+            KanidmClientParser::command().build();
+            let parsed = KanidmClientParser::try_parse_from([
+                "kanidm",
+                "system",
+                "oauth2",
+                "dcr",
+                "revoke-registration",
+                SERVICE,
+                "--registration",
+                REGISTRATION,
+                "--reviewed-grant",
+                GRANT,
+            ])
+            .expect("parse a DCR command");
+            assert!(matches!(
+                parsed.commands,
+                KanidmClientOpt::System {
+                    commands: SystemOpt::Oauth2 {
+                        commands: Oauth2Opt::Dcr(DcrOpt::RevokeRegistration { .. })
+                    }
+                }
+            ));
+        })
+        .expect("start parser with a small stack")
+        .join()
+        .expect("parser returned");
+}
 
 struct Cli {
     home: PathBuf,

@@ -1015,7 +1015,10 @@ fn parse_dcr_cursor(value: &str) -> Result<Cursor, &'static str> {
     })
 }
 
+// Build the arguments for each operation after registering this command tree. Eager
+// construction nests a large debug-build stack frame inside the OAuth2 parser.
 #[derive(Debug, Subcommand, Clone)]
+#[command(defer = true)]
 pub enum DcrOpt {
     /// Show the current policy and generation for a resource server
     Status { resource_server: String },
