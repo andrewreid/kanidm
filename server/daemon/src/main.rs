@@ -639,7 +639,13 @@ async fn start_daemon(opt: KanidmdParser, config: Configuration) -> ExitCode {
     let database = if let Some(db_path) = config.db_path.as_ref() {
         let db_pathbuf = db_path.to_path_buf();
         // We can't check the db_path permissions because it may not exist yet!
-        if let Some(db_parent_path) = db_pathbuf.parent() {
+        if let Some(db_parent_path) = db_pathbuf.parent().map(|parent| {
+            if parent.as_os_str().is_empty() {
+                std::path::Path::new(".")
+            } else {
+                parent
+            }
+        }) {
             if !db_parent_path.exists() {
                 warn!(
                     "DB folder {} may not exist, server startup may FAIL!",
@@ -790,49 +796,50 @@ async fn start_daemon(opt: KanidmdParser, config: Configuration) -> ExitCode {
             {
                 use std::os::unix::fs::PermissionsExt;
                 let prepared = (|| -> std::io::Result<()> {
-                    let owner = metadata(database).or_else(|error| {
-                        if error.kind() == std::io::ErrorKind::NotFound {
-                            metadata(
-                                database
-                                    .parent()
-                                    .filter(|parent| !parent.as_os_str().is_empty())
-                                    .unwrap_or_else(|| std::path::Path::new(".")),
-                            )
-                        } else {
-                            Err(error)
-                        }
-                    })?;
-                    if _created {
-                        // Keep legitimate shared-group access. Root hands only
-                        // this newly created, locked inode to the DB/directory
-                        // owner; unprivileged creators retain their own uid.
-                        let uid = (get_effective_uid() == 0).then_some(owner.uid());
-                        std::os::unix::fs::fchown(&flock, uid, Some(owner.gid()))?;
-                        flock.set_permissions(std::fs::Permissions::from_mode(
-                            owner.mode() & 0o660,
-                        ))?;
-                    }
-                    {
-                        // A failed creation handoff must not be bypassed on a
-                        // later attempt. Do not repair or re-own an existing
-                        // inode: require operator repair with all processes stopped.
-                        let lock = flock.metadata()?;
-                        let shared_rw = (owner.mode() & 0o600) >> 3;
-                        let owner_can_share =
-                            lock.gid() == owner.gid() && lock.mode() & shared_rw == shared_rw;
-                        if lock.uid() != owner.uid()
-                            && ((lock.uid() == 0 && owner.uid() != 0) || !owner_can_share)
+                    // With no DB yet, this process is SQLite's future creator.
+                    // Keep its actual identity; a later service-user change is
+                    // an explicit operator handoff of both DB and lock.
+                    let database_owner = match metadata(database) {
+                        Ok(owner) => owner,
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+                        Err(error) => return Err(error),
+                    };
+                    let current_uid = get_effective_uid();
+                    if _created && database_owner.uid() != current_uid {
+                        let uid = (current_uid == 0).then_some(database_owner.uid());
+                        // Best effort: matching group metadata can preserve
+                        // shared access, but is not proof of user membership.
+                        if let Err(error) =
+                            std::os::unix::fs::fchown(&flock, uid, Some(database_owner.gid()))
                         {
-                            return Err(std::io::Error::new(
-                                std::io::ErrorKind::PermissionDenied,
-                                "persistent lock does not preserve database-owner access",
-                            ));
+                            warn!(?error, "Unable to align the new lock owner/group");
                         }
+                        if let Err(error) = flock.set_permissions(std::fs::Permissions::from_mode(
+                            database_owner.mode() & 0o660,
+                        )) {
+                            warn!(?error, "Unable to align the new lock permissions");
+                        }
+                    }
+                    // Root can recover its own DB; an unprivileged DB owner
+                    // which just opened this handle has directly proven access.
+                    if database_owner.uid() == 0 || database_owner.uid() == current_uid {
+                        return Ok(());
+                    }
+                    let lock = flock.metadata()?;
+                    let shared_rw = (database_owner.mode() & 0o600) >> 3;
+                    let compatible_group =
+                        lock.gid() == database_owner.gid() && lock.mode() & shared_rw == shared_rw;
+                    if lock.uid() != database_owner.uid() && (lock.uid() == 0 || !compatible_group)
+                    {
+                        return Err(std::io::Error::new(
+                            std::io::ErrorKind::PermissionDenied,
+                            "persistent lock needs an explicit database-owner handoff",
+                        ));
                     }
                     Ok(())
                 })();
                 if let Err(error) = prepared {
-                    error!(?error, "Unable to preserve database-owner access to the persistent lock; stop all database processes and repair ownership/permissions without deleting the lock");
+                    error!(?error, "Unable to preserve database-owner lock access; stop all database processes and repair ownership/permissions without deleting the lock");
                     return ExitCode::FAILURE;
                 }
             }

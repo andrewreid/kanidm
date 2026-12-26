@@ -475,6 +475,10 @@ fn normal_server_restarts_preserve_the_lock_inode() {
     use std::os::unix::fs::MetadataExt;
     let dir = setup();
     let path = dir.path();
+    let config = fs::read_to_string(path.join("server.toml"))
+        .unwrap()
+        .replace("./kanidm.db", "kanidm.db");
+    fs::write(path.join("server.toml"), config).unwrap();
     assert!(run(path, &["cert-generate"]));
     assert!(run(path, &["configtest"]));
     let lock = path.join("kanidm.klock");
@@ -520,7 +524,7 @@ fn unavailable_restore_input_fails_without_replacing_data_or_dcr_metadata() {
 #[cfg(unix)]
 #[test]
 #[ignore = "requires root and changes only disposable fixture ownership"]
-fn root_failed_configtest_hands_new_lock_to_directory_owner() {
+fn root_pre_database_lock_requires_explicit_service_user_handoff() {
     use std::os::unix::{
         fs::{chown, MetadataExt, PermissionsExt},
         process::CommandExt,
@@ -561,9 +565,19 @@ fn root_failed_configtest_hands_new_lock_to_directory_owner() {
     assert!(!run(path, &["configtest"]));
     assert!(!path.join("kanidm.db").exists());
     let lock = path.join("kanidm.klock");
-    assert_eq!(fs::metadata(&lock).unwrap().uid(), service_uid);
+    assert_eq!(fs::metadata(&lock).unwrap().uid(), 0);
     let inode = fs::metadata(&lock).unwrap().ino();
     fs::write(path.join("server.toml"), base).unwrap();
+    assert!(!cli(path)
+        .arg("configtest")
+        .uid(service_uid)
+        .gid(service_uid)
+        .output()
+        .unwrap()
+        .status
+        .success());
+    // Explicit stopped-process operator handoff; never remove the lock inode.
+    chown(&lock, Some(service_uid), Some(service_uid)).unwrap();
     assert!(cli(path)
         .arg("configtest")
         .uid(service_uid)
@@ -647,4 +661,64 @@ fn group_server_lock_preserves_database_owner_recovery_access() {
     }
     assert_eq!(fs::metadata(&lock).unwrap().uid(), 0);
     assert_eq!(fs::metadata(&lock).unwrap().ino(), inode);
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "requires root and changes only disposable fixture ownership"]
+fn first_start_lock_uses_creator_and_existing_database_owner() {
+    use std::os::unix::{
+        fs::{chown, MetadataExt, PermissionsExt},
+        process::CommandExt,
+    };
+    assert_eq!(kanidm_utils_users::get_effective_uid(), 0);
+    let service = 65534;
+    // A: a root-created DB remains root-owned even in another uid's directory.
+    let dir = setup();
+    let path = dir.path();
+    chown(path, Some(service), Some(service)).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o777)).unwrap();
+    assert!(run(path, &["cert-generate"]));
+    for _ in 0..2 {
+        drop(start_server(path));
+    }
+    assert_eq!(fs::metadata(path.join("kanidm.db")).unwrap().uid(), 0);
+    assert_eq!(fs::metadata(path.join("kanidm.klock")).unwrap().uid(), 0);
+    // B: a non-root new DB in a root-owned writable directory keeps its creator.
+    let dir = setup();
+    let path = dir.path();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o777)).unwrap();
+    for command in ["cert-generate", "configtest", "configtest"] {
+        assert!(cli(path)
+            .arg(command)
+            .uid(service)
+            .gid(service)
+            .output()
+            .unwrap()
+            .status
+            .success());
+    }
+    assert_eq!(fs::metadata(path.join("kanidm.db")).unwrap().uid(), service);
+    assert_eq!(
+        fs::metadata(path.join("kanidm.klock")).unwrap().uid(),
+        service
+    );
+    // C: owning an existing DB does not require membership in its stored gid.
+    chown(path.join("kanidm.db"), None, Some(0)).unwrap();
+    fs::remove_file(path.join("kanidm.klock")).unwrap(); // Stopped disposable pre-upgrade fixture.
+    for _ in 0..2 {
+        assert!(cli(path)
+            .arg("configtest")
+            .uid(service)
+            .gid(service)
+            .output()
+            .unwrap()
+            .status
+            .success());
+    }
+    assert_eq!(fs::metadata(path.join("kanidm.db")).unwrap().gid(), 0);
+    assert_eq!(
+        fs::metadata(path.join("kanidm.klock")).unwrap().uid(),
+        service
+    );
 }

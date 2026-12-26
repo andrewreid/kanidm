@@ -13,6 +13,11 @@ daemon and offline commands hold an exclusive operating system lock on a persist
 example, `kanidm.klock` for `kanidm.db`). Its presence after shutdown is normal. Never delete it to bypass contention.
 Older binaries may have released the lock early, so check that the service has stopped independently.
 
+A command run as root before a database exists can leave a root-owned lock even when it fails. Before starting under a
+different service user, stop every process using the database and explicitly transfer the database and lock ownership
+and permissions together. Keep the same lock inode; never delete it. Shared group metadata does not prove that a user
+belongs to that group; verify the database owner's access during an operator handoff.
+
 When changing service accounts, transfer ownership of the stopped database, its lock and any SQLite `-wal`, `-shm`
 or `-journal` files together. Never delete these files to clear an error.
 
