@@ -389,6 +389,25 @@ test.describe("switching account", () => {
     await expect(alert(page)).toHaveText(UNREACHABLE);
     await expect(heading(page)).toHaveText("Sign in to Example");
   });
+
+  test("while somebody else signs in in another tab", async ({ page, api, visits }) => {
+    await page.goto(PAGE);
+    await button(page, "Not you?").click();
+    await username(page).fill("alice");
+    await page.keyboard.press("Enter");
+    await button(page, "Use password and code").click();
+    await expect(page.getByLabel("Authenticator code")).toBeFocused();
+
+    // That account has already consented, so the server would answer with a code.
+    api.session = json(BOB);
+    api.authorise.next = redirect(api.authorise.location);
+    await page.evaluate(returnToPage);
+    api.login.answers.push(json("invalidsessionstate", 400));
+    await enterCode(page);
+    await expect(alert(page)).toBeVisible();
+    await expect(heading(page)).toHaveText("Sign in to Example");
+    expect(visits).toEqual([]);
+  });
 });
 
 test.describe("consent that can't be used", () => {

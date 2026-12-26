@@ -171,10 +171,12 @@ export class AuthoriseFlow {
       if (run.signal.aborted || session.state !== "authenticated") {
         return false;
       }
-      const isCertain = isAccepted || session.uuid !== step.account?.uuid;
-      if (!isCertain && step.name === "login" && step.isSwitch) {
+      if (!isAccepted && step.name === "login" && step.isSwitch) {
+        // Another account could have signed in elsewhere. The user did not choose that one, and
+        // could continue to the application without seeing it.
         return false;
       }
+      const isCertain = isAccepted || session.uuid !== step.account?.uuid;
       const next = await this.#ask(run.signal).catch((error: unknown) => {
         if (!isCertain && !hasTransactionEnded(error)) {
           throw error;

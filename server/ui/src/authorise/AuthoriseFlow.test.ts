@@ -384,9 +384,14 @@ describe("after a login whose answer was lost", () => {
     expect(sent()).toEqual([]);
     expect(flow.getState().step).toBe(step);
 
+    // This account could have signed in elsewhere.
     session = BOB;
+    expect(await flow.completeLogin(step, false)).toBe(false);
+    expect(sent()).toEqual([]);
+    expect(flow.getState().step).toBe(step);
+
     answers = [consent()];
-    expect(await flow.completeLogin(step, false)).toBe(true);
+    expect(await flow.completeLogin(step, true)).toBe(true);
     expect(flow.getState().step).toMatchObject({ name: "consent", account: idOf(BOB) });
   });
 
