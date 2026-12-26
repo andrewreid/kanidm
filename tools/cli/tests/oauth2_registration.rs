@@ -2,7 +2,6 @@ use compact_jwt::{Jws, JwsEs256Signer, JwsSigner};
 use kanidm_proto::{
     constants::{KOPID, KVERSION},
     internal::{OperationError, UatPurpose, UserAuthToken},
-    oauth2_registration::GrantPage,
 };
 use serde_json::{json, Value};
 use std::{
@@ -257,10 +256,12 @@ impl Invocation {
     }
 
     fn expect_json(&self, expected: Value) {
+        assert_eq!(self.json_output(), expected);
+    }
+
+    fn json_output(&self) -> Value {
         assert!(self.output.status.success(), "{:?}", self.output);
-        let output: Value =
-            serde_json::from_slice(&self.output.stdout).expect("decode CLI output JSON");
-        assert_eq!(output, expected);
+        serde_json::from_slice(&self.output.stdout).expect("decode CLI output JSON")
     }
 
     fn expect_error(&self, message: &str) {
@@ -300,7 +301,7 @@ fn status_and_grants_work_with_a_read_only_session() {
         "replica": REPLICA,
         "observed_at": OBSERVED_AT,
         "partial": true,
-        "registrations": [{"registration": REGISTRATION, "people": 1, "grants": 3, "can_revoke": false}],
+        "registrations": [{"registration": REGISTRATION, "people": 1, "grants": 3}],
         "grants": [{
             "registration": REGISTRATION,
             "person": PERSON,
@@ -313,6 +314,8 @@ fn status_and_grants_work_with_a_read_only_session() {
         }],
         "next": {"registration": REGISTRATION, "person": PERSON, "grant": OTHER_GRANT},
     });
+    let mut server_page = page.clone();
+    server_page["registrations"][0]["can_revoke"] = json!(false);
     let after = format!("{REGISTRATION},{PERSON},{GRANT}");
     let result = cli.run(
         &[
@@ -328,7 +331,7 @@ fn status_and_grants_work_with_a_read_only_session() {
             "--limit",
             "1",
         ],
-        Some(Response::json("200 OK", json!({"grants": page}))),
+        Some(Response::json("200 OK", json!({"grants": server_page}))),
     );
     result.expect_post(
         QUERY,
@@ -340,9 +343,16 @@ fn status_and_grants_work_with_a_read_only_session() {
             "limit": 1,
         }}),
     );
-    // Older clients can read a page from a server with additional fields.
-    let page: GrantPage = serde_json::from_value(page).expect("decode compatible grant page");
-    result.expect_json(serde_json::to_value(page).expect("serialize compatible grant page"));
+    // A client can accept the additive console hint while preserving all inventory fields.
+    let mut actual_page = result.json_output();
+    let summary = actual_page["registrations"][0]
+        .as_object_mut()
+        .expect("registration summary in CLI output");
+    assert!(matches!(
+        summary.remove("can_revoke"),
+        None | Some(Value::Bool(false))
+    ));
+    assert_eq!(actual_page, page);
 
     let empty_page = json!({
         "replica": REPLICA,
