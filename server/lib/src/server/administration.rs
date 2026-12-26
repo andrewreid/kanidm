@@ -4,7 +4,7 @@ use super::{
     access::AccessControlsTransaction, identity::AccessScope, QueryServerReadTransaction,
     QueryServerTransactionPublic, QueryServerWriteTransaction,
 };
-use crate::{be::BackendTransaction, entry::entry_init_fn, prelude::*};
+use crate::{be::BackendTransaction, entry::entry_init_fn, idm::oauth2::dynamic, prelude::*};
 use kanidm_proto::internal::{AdministrationAccess, EntryTypeAccess};
 
 /// The classes of a person that a client creates.
@@ -87,6 +87,7 @@ impl QueryServerReadTransaction<'_> {
                 ),
             },
             custom_field: self.person_field_permissions(ident)?.into(),
+            dynamic_registration_available: dynamic::installed(self),
         })
     }
 
@@ -399,7 +400,8 @@ mod tests {
                     group,
                     oauth2_client,
                     service_account,
-                    custom_field: NOTHING
+                    custom_field: NOTHING,
+                    dynamic_registration_available: false,
                 },
                 "{groups:?}"
             );
@@ -434,7 +436,8 @@ mod tests {
                     group: expected,
                     oauth2_client: NOTHING,
                     service_account: expected,
-                    custom_field: NOTHING
+                    custom_field: NOTHING,
+                    dynamic_registration_available: false,
                 },
                 "{manager}"
             );

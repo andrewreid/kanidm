@@ -918,6 +918,8 @@ A date with a time zone other than UTC is now stored in UTC, as dates from other
 | `POST /v1/oauth2/{id}/_claimmap/{claim}`                            | Set the format of an extra claim                 |     |
 | `POST`, `DELETE /v1/oauth2/{id}/_claimmap/{claim}/{group}`          | Give members of a group values of an extra claim |     |
 | `POST /v1/oauth2/{id}/_attr/key_action_rotate`, `key_action_revoke` | Replace the keys at a time, or revoke one        |     |
+| `POST /v1/oauth2/{id}/_registration/_query`                        | Read dynamic registration policy or grant observations |     |
+| `POST /v1/oauth2/{id}/_registration`                               | Change dynamic policy or revoke reviewed grants |     |
 
 - `{id}` is a UUID or name. The `/v1/oauth2` endpoints only accepted a name, which could belong to another client by the
   time that a request arrives. The web client always uses the UUID.
@@ -966,6 +968,35 @@ A date with a time zone other than UTC is now stored in UTC, as dates from other
 - A refresh token has to work for some time, so the client does not offer `0`.
 - These stay in the command line tool: tags, which the web client does not use, RFC 9068 tokens, which are deprecated,
   and the device flow, which is only in development builds. The setting for strict redirect addresses has no effect.
+
+#### Dynamic registration administration
+
+The OAuth2 client page offers **Dynamic registration** when the authenticated `GET /v1/self/_administration`
+response has `dynamic_registration_available: true`. This reports whether the installation exposes the
+administration API. A missing field is false. Ordinary constructors leave the capability dormant.
+
+The tab uses the resource UUID and the typed [dynamic registration API](oauth2_dynamic_registration.md).
+The status query is `"status"`. A successful status with no current policy and no conflicting generations
+means registration is disabled for this resource. HTTP `404` means the resource or API is unavailable to the
+caller. A current policy can record a historical generation with unknown profiles.
+
+Enable takes explicit scopes, profiles and optional eligibility. Profiles are fixed for the generation.
+Eligibility changes add and remove only visible person or group UUIDs. A parent administrator needs
+search, modify-present and modify-remove access to `oauth2_rs_scope_map` for enable, scope changes, eligibility
+changes and disable. Disable names one generation and revokes its open grants. Resolve policy conflicts by
+disabling the listed generations.
+
+Inventory is an observation from one replica and excludes unused anonymous registrations. The default
+shows active and pending grants. The history option includes retained blocked, expired and revoked grants.
+Counts reflect the whole filtered result visible to the caller. `can_revoke` reflects the current write
+scope and complete authority over the registration's open grants, regardless of paging and person or
+state filters. A missing `can_revoke` is false. Authority is checked again in the write transaction.
+
+For revocation, the browser collects every page for one registration with the person filter cleared and
+history included. It reviews the pending, active and blocked grant UUIDs. Replica or count drift requires
+another review. The server compares the current open set against the submitted UUIDs and returns `409`
+if a different nonempty set is present. It returns the committed count and time, and the operation ID is
+in the response header. After a lost answer, the browser clears the review and reloads observations.
 
 #### Errors
 

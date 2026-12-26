@@ -16,6 +16,7 @@ const Administration = v.object({
   oauth2_client: TypeAccess,
   service_account: TypeAccess,
   custom_field: TypeAccess,
+  dynamic_registration_available: v.optional(v.boolean(), false),
 });
 export type Administration = v.InferOutput<typeof Administration>;
 

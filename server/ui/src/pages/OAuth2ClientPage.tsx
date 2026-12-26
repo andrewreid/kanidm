@@ -1,3 +1,4 @@
+import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { EntryHeader, EntryPage, UuidDetail, type EntryState } from "@/administration/EntryPage";
@@ -8,15 +9,18 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { DetailsCard } from "@/entry/DetailsCard";
 import { isPublicClient, titleOf } from "@/entry/describe";
 import { useDisplayNameField, useNameField } from "@/entry/fields";
+import { administrationQuery } from "@/entry/queries";
 import { usePageView } from "@/layout/usePageView";
 import { AddressesCard } from "@/oauth2/AddressesCard";
 import { ClaimsCard } from "@/oauth2/ClaimsCard";
 import { ConnectionCard } from "@/oauth2/ConnectionCard";
+import { DynamicRegistration } from "@/oauth2/DynamicRegistration";
 import { ImageCard } from "@/oauth2/ImageCard";
 import { KeysCard } from "@/oauth2/KeysCard";
 import { ScopesCard, type ScopesDialog } from "@/oauth2/ScopesCard";
 import { SettingsCard } from "@/oauth2/SettingsCard";
 import { useHomePageField } from "@/oauth2/fields";
+import { useSession } from "@/session/SessionGate";
 
 export function OAuth2ClientPage({ id }: { id: string }) {
   const { t } = useTranslation();
@@ -38,6 +42,10 @@ export function OAuth2ClientPage({ id }: { id: string }) {
 function Client({ state }: { state: EntryState }) {
   const { t } = useTranslation();
   const [{ tab = "details" }, setView] = usePageView();
+  const administration = useQuery(administrationQuery);
+  const { uuid: account } = useSession();
+  const hasRegistration = administration.data?.dynamic_registration_available === true;
+  const selected = tab === "registration" && !hasRegistration ? "details" : tab;
   const [isEditing, setIsEditing] = useState(false);
   const [isEditingSettings, setIsEditingSettings] = useState(false);
   const { entry: client } = state;
@@ -83,12 +91,13 @@ function Client({ state }: { state: EntryState }) {
           )}
         </div>
       )}
-      <Tabs value={tab} onValueChange={(next: string) => setView({ tab: next })}>
+      <Tabs value={selected} onValueChange={(next: string) => setView({ tab: next })}>
         <TabsList>
           <TabsTrigger value="details">{t("entries.details")}</TabsTrigger>
           <TabsTrigger value="connection">{t("clients.connection")}</TabsTrigger>
           <TabsTrigger value="access">{t("clients.access")}</TabsTrigger>
           <TabsTrigger value="advanced">{t("clients.advanced")}</TabsTrigger>
+          {hasRegistration && <TabsTrigger value="registration">{t("dcr.tab")}</TabsTrigger>}
         </TabsList>
         {/* Changes that are not saved stay in the forms. */}
         <TabsContent value="details" keepMounted className="data-hidden:hidden">
@@ -108,6 +117,11 @@ function Client({ state }: { state: EntryState }) {
           <SettingsCard state={state} onEditing={setIsEditingSettings} />
           <KeysCard state={state} />
         </TabsContent>
+        {hasRegistration && (
+          <TabsContent value="registration">
+            <DynamicRegistration key={`${account}/${client.uuid}`} state={state} />
+          </TabsContent>
+        )}
       </Tabs>
     </>
   );
