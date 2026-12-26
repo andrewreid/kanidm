@@ -36,6 +36,7 @@ pub(crate) struct Revalidation<'a> {
     now: Duration,
     published: Option<mapping::Published>,
     actors: BTreeMap<Uuid, Option<(Identity, DestinationAccess)>>,
+    next_validity_change: Option<Duration>,
 }
 
 impl<'a> Revalidation<'a> {
@@ -45,6 +46,7 @@ impl<'a> Revalidation<'a> {
             now,
             published: None,
             actors: BTreeMap::new(),
+            next_validity_change: None,
         }
     }
 
@@ -58,6 +60,16 @@ impl<'a> Revalidation<'a> {
             .entry(id)
             .or_insert_with(|| {
                 let entry = tx.internal_search_uuid(id).ok()?;
+                // Include future-valid and already-expired approvers before
+                // rejecting them. Their next boundary can change the decision.
+                let boundary = [Attribute::AccountValidFrom, Attribute::AccountExpire]
+                    .into_iter()
+                    .filter_map(|attr| entry.get_ava_single_datetime(attr))
+                    .filter_map(|time| (time - time::OffsetDateTime::UNIX_EPOCH).try_into().ok())
+                    .filter(|time: &Duration| *time > self.now)
+                    .min();
+                self.next_validity_change =
+                    self.next_validity_change.into_iter().chain(boundary).min();
                 if !entry.has_class(&EntryClass::Account)
                     || !Account::check_within_valid_time(
                         self.now,
@@ -78,6 +90,10 @@ impl<'a> Revalidation<'a> {
                 target.visible(RULES).then_some((ident, target))
             })
             .as_ref()
+    }
+
+    pub(crate) fn next_validity_change(&self) -> Option<Duration> {
+        self.next_validity_change
     }
 
     pub(crate) fn inputs<'b>(
