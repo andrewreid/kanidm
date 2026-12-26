@@ -27,6 +27,8 @@ pub const COOKIE_AUTH_SESSION_ID: &str = "auth-session-id";
 /// An in-progress login of the HTTP API that issues a cookie. The prefix makes browsers refuse
 /// this cookie from any other host, so that a sibling subdomain can not replace it.
 pub const COOKIE_LOGIN: &str = "__Host-login";
+/// An OAuth2 authorisation request that the user has not completed yet, of the HTTP API.
+pub const COOKIE_AUTHORISE: &str = "__Host-authorise";
 pub const COOKIE_BEARER_TOKEN: &str = "bearer";
 pub const COOKIE_CU_SESSION_TOKEN: &str = "cu-session-token";
 pub const COOKIE_USERNAME: &str = "username";

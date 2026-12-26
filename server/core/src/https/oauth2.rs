@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{errors::WebError, middleware::KOpId, ServerState};
+use crate::config::ServerRole;
 use crate::https::extractors::{AuthorisationHeaders, VerifiedClientInformation};
 use axum::{
     body::Body,
@@ -779,7 +780,15 @@ pub(crate) async fn oauth2_authorise_device_post(
         .map_err(WebError::OAuth2)
 }
 
-pub fn route_setup(state: ServerState) -> Router<ServerState> {
+pub fn route_setup(state: ServerState, role: ServerRole) -> Router<ServerState> {
+    let authorise_get = match role {
+        // This has no pages for a browser.
+        ServerRole::WriteReplicaNoUI => get(oauth2_authorise_get),
+        ServerRole::WriteReplica | ServerRole::ReadOnlyReplica => {
+            get(super::api_authorise::authorise_dispatch_get) // skip_route_check
+        }
+    };
+
     // this has all the openid-related routes
     let openid_router = Router::new()
         // // ⚠️  ⚠️   WARNING  ⚠️  ⚠️
@@ -830,10 +839,7 @@ pub fn route_setup(state: ServerState) -> Router<ServerState> {
         .route("/oauth2", get(super::v1_oauth2::oauth2_get))
         // ⚠️  ⚠️   WARNING  ⚠️  ⚠️
         // IF YOU CHANGE THESE VALUES YOU MUST UPDATE OIDC DISCOVERY URLS
-        .route(
-            OAUTH2_AUTHORISE,
-            post(oauth2_authorise_post).get(oauth2_authorise_get),
-        )
+        .route(OAUTH2_AUTHORISE, authorise_get.post(oauth2_authorise_post))
         // ⚠️  ⚠️   WARNING  ⚠️  ⚠️
         // IF YOU CHANGE THESE VALUES YOU MUST UPDATE OIDC DISCOVERY URLS
         .route(
