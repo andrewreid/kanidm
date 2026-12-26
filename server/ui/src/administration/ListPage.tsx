@@ -18,6 +18,7 @@ import { PageTitle } from "@/layout/PageTitle";
 import { usePageView } from "@/layout/usePageView";
 import { useSession } from "@/session/SessionGate";
 import { CreateDialog } from "./CreateDialog";
+import { PAGES } from "./kinds";
 
 const PAGE_SIZE = 25;
 
@@ -32,7 +33,7 @@ export interface Column {
 interface Props {
   type: EntryType;
   title: string;
-  /** The button to create an entry, and the title of its dialog. */
+  /** The button to create an entry. */
   newLabel: string;
   /** What the search covers: the name, and this too if the user can read it. */
   search: { name: string; attribute: string; both: string };
@@ -44,10 +45,16 @@ interface Props {
   columns: Column[];
   /** More to choose which entries to list. */
   options?: ReactNode;
-  creation: Pick<ComponentProps<typeof CreateDialog>, "description" | "fields" | "refused">;
+  creation: Pick<
+    ComponentProps<typeof CreateDialog>,
+    "description" | "fields" | "refused" | "kinds" | "tab"
+  > & {
+    /** The title of the dialog, if it is not the label of the button. */
+    title?: string;
+  };
 }
 
-/** A list of people or groups, with a search and a way to create one. */
+/** A list of entries of one type, with a search and a way to create one. */
 export function ListPage({ type, title, newLabel, options, creation, ...list }: Props) {
   const administration = useQuery(administrationQuery);
   const access = administration.data?.[type];
@@ -258,7 +265,7 @@ function Table({
           <tr key={entry.uuid} className="hover:bg-muted/45">
             <th scope="row" className={cell}>
               <Link
-                to={type === "person" ? "/people/$id" : "/groups/$id"}
+                to={PAGES[type].entry}
                 params={{ id: entry.uuid }}
                 className="font-medium text-link hover:underline"
               >

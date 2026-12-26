@@ -8,6 +8,7 @@ import { Card } from "@/components/Card";
 import { SearchField } from "@/components/SearchField";
 import { Button } from "@/components/ui/button";
 import { titleOf } from "@/entry/describe";
+import { CardHeader } from "./RowsCard";
 import { pageOf, useKind } from "./kinds";
 
 /** How many are shown at first, and added at a time. */
@@ -78,13 +79,9 @@ export function LinksCard({
   };
   return (
     <Card className="p-0">
-      <div className="flex flex-wrap items-center justify-between gap-3 p-5">
-        <div className="flex-[1_1_17.5rem]">
-          <h2 className="text-lg font-semibold">{title}</h2>
-          <p className="text-muted-foreground">{description}</p>
-        </div>
+      <CardHeader title={title} description={description}>
         {addButton}
-      </div>
+      </CardHeader>
       {(links.length > STEP || text !== null) && (
         <div className="flex px-5 pb-4">
           <SearchField

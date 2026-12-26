@@ -1,7 +1,8 @@
 import * as v from "valibot";
+import { ClientAttributes, clientOf, type OAuth2Client } from "./oauth2Clients";
 import { ApiError, NOT_UNIQUE, request } from "./request";
 
-/** Everything that depends on how SCIM represents a person or group. */
+/** Everything that depends on how SCIM represents a person, group or OAuth2 client. */
 
 /** The attributes that the caller can use in a way: all of them, or these. */
 const Access = v.union([
@@ -37,8 +38,19 @@ const TEXTS = [
   "account_valid_from",
   "account_expire",
   "entry_managed_by",
+  "oauth2_rs_origin_landing",
+  "oauth2_id_token_algorithm",
 ] as const;
-export type TextAttribute = (typeof TEXTS)[number] | CustomField;
+/** The same for values that are not text in SCIM. */
+const SETTINGS = {
+  oauth2_prefer_short_username: "boolean",
+  oauth2_consent_prompt_enable: "boolean",
+  oauth2_allow_insecure_client_disable_pkce: "boolean",
+  oauth2_allow_localhost_redirect: "boolean",
+  // In seconds.
+  oauth2_refresh_token_expiry: "number",
+} as const;
+export type TextAttribute = (typeof TEXTS)[number] | keyof typeof SETTINGS | CustomField;
 
 export interface Mail {
   value: string;
@@ -53,7 +65,7 @@ const Reference = v.object({
 /** Another entry, of which the caller can perhaps see nothing else. */
 export type Reference = v.InferOutput<typeof Reference>;
 
-/** A person or group, and what the caller can do with it now. */
+/** A person, group or OAuth2 client, and what the caller can do with it now. */
 export interface Entry {
   uuid: string;
   classes: string[];
@@ -68,9 +80,15 @@ export interface Entry {
   groups: Reference[];
   /** The custom fields that the caller can see, with or without a value, by the name. */
   customFields: CustomField[];
+  /** All of it is empty for something else. */
+  client: OAuth2Client;
   canSee: (attribute: string) => boolean;
   /** Whether the caller can see, set and remove an attribute. */
   canChange: (attribute: string) => boolean;
+  /** Whether the caller can set an attribute, which they perhaps can't see. */
+  canSet: (attribute: string) => boolean;
+  /** The same for removing it. */
+  canRemove: (attribute: string) => boolean;
   canDelete: boolean;
 }
 
@@ -85,6 +103,7 @@ export const Entry = v.pipe(
     member: References,
     dynmember: References,
     directmemberof: References,
+    ...ClientAttributes.entries,
     extAccessCheck: v.object({
       delete: v.boolean(),
       search: Access,
@@ -96,12 +115,14 @@ export const Entry = v.pipe(
     const { entry_managed_by: managedBy = null, extAccessCheck, ...other } = value;
     const texts: Entry["texts"] = managedBy ? { entry_managed_by: shortName(managedBy.value) } : {};
     for (const [attribute, text] of Object.entries(other)) {
-      if (isCustom(attribute) || isText(attribute)) {
-        if (typeof text !== "string") {
-          addIssue({ message: `The attribute ${attribute} has more than text` });
+      if (isCustom(attribute) || isText(attribute) || isSetting(attribute)) {
+        const expected = isSetting(attribute) ? SETTINGS[attribute] : "string";
+        // The attribute has another type or more than one value.
+        if (typeof text !== expected) {
+          addIssue({ message: `The attribute ${attribute} is not a ${expected}` });
           return NEVER;
         }
-        texts[attribute] = text;
+        texts[attribute] = String(text);
       }
     }
     const { search, modifyPresent, modifyRemove } = extAccessCheck;
@@ -117,10 +138,13 @@ export const Entry = v.pipe(
       members: distinct([...value.member, ...value.dynmember]),
       groups: value.directmemberof,
       customFields: [...customFields].toSorted(),
+      client: clientOf(value.id, value),
       canSee: (attribute) => allows(search, attribute),
       // Without seeing the value, the caller would replace it unknowingly.
       canChange: (attribute) =>
         [search, modifyPresent, modifyRemove].every((access) => allows(access, attribute)),
+      canSet: (attribute) => allows(modifyPresent, attribute),
+      canRemove: (attribute) => allows(modifyRemove, attribute),
       canDelete: extAccessCheck.delete,
     };
   }),
@@ -133,14 +157,21 @@ const distinct = (references: Reference[]): Reference[] => [
 const isText = (attribute: string): attribute is (typeof TEXTS)[number] =>
   (TEXTS as readonly string[]).includes(attribute);
 
+const isSetting = (attribute: string): attribute is keyof typeof SETTINGS =>
+  Object.hasOwn(SETTINGS, attribute);
+
 /** An SPN without the domain. The server accepts either. */
 export const shortName = (spn: string): string => spn.split("@")[0] ?? spn;
 
 /** Attributes to set. Null removes one. */
 export type Changes = Partial<Record<TextAttribute, string | null>> & { mail?: Mail[] | null };
 
-export type EntryType = "person" | "group";
-export const PATHS = { person: "/scim/v1/Person", group: "/scim/v1/Group" } as const;
+export type EntryType = "person" | "group" | "oauth2_client";
+export const PATHS = {
+  person: "/scim/v1/Person",
+  group: "/scim/v1/Group",
+  oauth2_client: "/scim/v1/OAuth2Service",
+} as const;
 
 export function getEntry(type: EntryType, id: string, signal?: AbortSignal): Promise<Entry> {
   const path = `${PATHS[type]}/${encodeURIComponent(id)}?extAccessCheck=true` as const;
@@ -149,7 +180,11 @@ export function getEntry(type: EntryType, id: string, signal?: AbortSignal): Pro
 
 /** Change only these attributes, and return the entry that results. */
 export function saveEntry(id: string, changes: Changes): Promise<Entry> {
-  const body = { id, extAccessCheck: true, ...changes };
+  const values = Object.entries(changes).map(([attribute, value]) => [
+    attribute,
+    isSetting(attribute) && typeof value === "string" ? JSON.parse(value) : value,
+  ]);
+  const body = { id, extAccessCheck: true, ...Object.fromEntries(values) };
   return request("PUT", "/scim/v1/Entry", Entry, { body });
 }
 

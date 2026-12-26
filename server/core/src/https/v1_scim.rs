@@ -13,7 +13,7 @@ use axum::{
     extract::{rejection::JsonRejection, DefaultBodyLimit, Path, Query, State},
     middleware::from_fn,
     response::{Html, IntoResponse, Response},
-    routing::{delete, get, post, put},
+    routing::{delete, get, post},
     Extension, Json, Router,
 };
 use kanidm_proto::{
@@ -27,7 +27,10 @@ use kanidm_proto::{
 };
 use kanidmd_lib::{
     prelude::*,
-    server::administration::{GROUP_CREATE_CLASSES, PERSON_CREATE_CLASSES},
+    server::administration::{
+        GROUP_CREATE_CLASSES, OAUTH2_BASIC_CREATE_CLASSES, OAUTH2_PUBLIC_CREATE_CLASSES,
+        PERSON_CREATE_CLASSES,
+    },
 };
 
 const DEFAULT_SCIM_SYNC_BYTES: usize = 1024 * 1024 * 32;
@@ -858,6 +861,102 @@ async fn scim_oauth2_service_get(
 }
 
 #[utoipa::path(
+    post,
+    path = "/scim/v1/OAuth2Service/_basic",
+    request_body = ScimEntryPostGeneric,
+    responses(
+        (status = 200, content_type=APPLICATION_JSON, body=ScimEntry),
+        ApiResponseWithout200,
+    ),
+    security(("token_jwt" = [])),
+    tag = "scim",
+    operation_id = "scim_oauth2_service_basic_post"
+)]
+/// Create a confidential OAuth2 client, which can keep a secret.
+async fn scim_oauth2_service_basic_post(
+    State(state): State<ServerState>,
+    Extension(kopid): Extension<KOpId>,
+    VerifiedClientInformation(client_auth_info): VerifiedClientInformation,
+    Json(entry_post): Json<ScimEntryPostGeneric>,
+) -> Result<Json<ScimEntryKanidm>, WebError> {
+    state
+        .qe_w_ref
+        .scim_entry_create(
+            client_auth_info,
+            kopid.eventid,
+            OAUTH2_BASIC_CREATE_CLASSES,
+            entry_post,
+        )
+        .await
+        .map(Json::from)
+        .map_err(WebError::from)
+}
+
+#[utoipa::path(
+    post,
+    path = "/scim/v1/OAuth2Service/_public",
+    request_body = ScimEntryPostGeneric,
+    responses(
+        (status = 200, content_type=APPLICATION_JSON, body=ScimEntry),
+        ApiResponseWithout200,
+    ),
+    security(("token_jwt" = [])),
+    tag = "scim",
+    operation_id = "scim_oauth2_service_public_post"
+)]
+/// Create a public OAuth2 client, which can't keep a secret.
+async fn scim_oauth2_service_public_post(
+    State(state): State<ServerState>,
+    Extension(kopid): Extension<KOpId>,
+    VerifiedClientInformation(client_auth_info): VerifiedClientInformation,
+    Json(entry_post): Json<ScimEntryPostGeneric>,
+) -> Result<Json<ScimEntryKanidm>, WebError> {
+    state
+        .qe_w_ref
+        .scim_entry_create(
+            client_auth_info,
+            kopid.eventid,
+            OAUTH2_PUBLIC_CREATE_CLASSES,
+            entry_post,
+        )
+        .await
+        .map(Json::from)
+        .map_err(WebError::from)
+}
+
+#[utoipa::path(
+    get,
+    path = "/scim/v1/OAuth2Service/{id}",
+    responses(
+        (status = 200, content_type=APPLICATION_JSON, body=ScimEntry),
+        ApiResponseWithout200,
+    ),
+    security(("token_jwt" = [])),
+    tag = "scim",
+    operation_id = "scim_oauth2_service_id_get"
+)]
+async fn scim_oauth2_service_id_get(
+    State(state): State<ServerState>,
+    Path(id): Path<String>,
+    Extension(kopid): Extension<KOpId>,
+    VerifiedClientInformation(client_auth_info): VerifiedClientInformation,
+    Query(scim_entry_get_query): Query<ScimEntryGetQuery>,
+) -> Result<Json<ScimEntryKanidm>, WebError> {
+    state
+        .qe_r_ref
+        .scim_entry_id_get(
+            client_auth_info,
+            kopid.eventid,
+            id,
+            EntryClass::OAuth2ResourceServer,
+            scim_entry_get_query,
+        )
+        .await
+        .map(Json::from)
+        .map_err(WebError::from)
+}
+
+#[utoipa::path(
     put,
     path = "/scim/v1/OAuth2Service/{id}",
     responses(
@@ -1316,7 +1415,15 @@ pub fn route_setup() -> Router<ServerState> {
         .route("/scim/v1/OAuth2Service", get(scim_oauth2_service_get))
         .route(
             "/scim/v1/OAuth2Service/{id}",
-            put(scim_oauth2_service_id_put),
+            get(scim_oauth2_service_id_get).put(scim_oauth2_service_id_put),
+        )
+        .route(
+            "/scim/v1/OAuth2Service/_basic",
+            post(scim_oauth2_service_basic_post),
+        )
+        .route(
+            "/scim/v1/OAuth2Service/_public",
+            post(scim_oauth2_service_public_post),
         )
         //  Class      /Class          GET                  List or query Schema Classes
         //

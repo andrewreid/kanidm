@@ -1,6 +1,13 @@
 import { Link } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
-import { KeyIcon, LayersIcon, LayoutGridIcon, UserIcon, UsersIcon } from "lucide-react";
+import {
+  KeyIcon,
+  LayersIcon,
+  LayoutGridIcon,
+  MonitorIcon,
+  UserIcon,
+  UsersIcon,
+} from "lucide-react";
 import { useTranslation } from "react-i18next";
 import type { AuthenticatedSession } from "@/api/session";
 import { administrationQuery, isOffered } from "@/entry/queries";
@@ -31,6 +38,12 @@ export function Navigation({ session, onNavigate }: Props) {
   const administration = [
     { to: "/people", label: t("people.title"), icon: UsersIcon, visible: isOffered(data?.person) },
     { to: "/groups", label: t("groups.title"), icon: LayersIcon, visible: isOffered(data?.group) },
+    {
+      to: "/oauth2-clients",
+      label: t("clients.title"),
+      icon: MonitorIcon,
+      visible: isOffered(data?.oauth2_client),
+    },
   ] as const;
   const listOf = (items: typeof own | typeof administration) => (
     <ul className="flex flex-col gap-0.5">

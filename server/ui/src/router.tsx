@@ -18,6 +18,8 @@ import { GroupPage } from "@/pages/GroupPage";
 import { GroupsPage } from "@/pages/GroupsPage";
 import { LoginPage } from "@/pages/LoginPage";
 import { NotFoundPage } from "@/pages/NotFoundPage";
+import { OAuth2ClientPage } from "@/pages/OAuth2ClientPage";
+import { OAuth2ClientsPage } from "@/pages/OAuth2ClientsPage";
 import { PeoplePage } from "@/pages/PeoplePage";
 import { PersonPage } from "@/pages/PersonPage";
 import { ProfilePage } from "@/pages/ProfilePage";
@@ -94,6 +96,22 @@ const groupRoute = createRoute({
     return <GroupPage key={id} id={id} />;
   },
   staticData: { parent: { to: "/groups", title: (t) => t("groups.title") } },
+});
+
+const clientsRoute = createRoute({
+  getParentRoute: () => sessionRoute,
+  path: "/oauth2-clients",
+  component: OAuth2ClientsPage,
+});
+
+const clientRoute = createRoute({
+  getParentRoute: () => sessionRoute,
+  path: "/oauth2-clients/$id",
+  component: () => {
+    const { id } = clientRoute.useParams();
+    return <OAuth2ClientPage key={id} id={id} />;
+  },
+  staticData: { parent: { to: "/oauth2-clients", title: (t) => t("clients.title") } },
 });
 
 const notFoundRoute = createRoute({
@@ -182,6 +200,8 @@ export function createAppRouter() {
         personRoute,
         groupsRoute,
         groupRoute,
+        clientsRoute,
+        clientRoute,
         notFoundRoute,
       ]),
       loginRoute,
@@ -210,6 +230,6 @@ declare module "@tanstack/react-router" {
   }
   interface StaticDataRouteOption {
     /** The list that the page belongs to, for a link in the top bar. */
-    parent?: { to: "/people" | "/groups"; title: (t: TFunction) => string };
+    parent?: { to: "/people" | "/groups" | "/oauth2-clients"; title: (t: TFunction) => string };
   }
 }

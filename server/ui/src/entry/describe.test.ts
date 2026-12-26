@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Entry } from "@/api/entry";
+import { NO_CLIENT } from "@/api/oauth2Clients";
 import { fromLocalInput, toLocalInput } from "./dates";
 import { canResetCredentials, titleOf, validityOf } from "./describe";
 
@@ -16,8 +17,11 @@ function person(texts: Entry["texts"], hidden: string[] = []): Entry {
     members: [],
     groups: [],
     customFields: [],
+    client: NO_CLIENT,
     canSee: (attribute) => !hidden.includes(attribute),
     canChange: () => false,
+    canSet: () => false,
+    canRemove: () => false,
     canDelete: false,
   };
 }

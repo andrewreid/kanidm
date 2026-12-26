@@ -1,5 +1,5 @@
 import type { Changes, Entry, Mail, TextAttribute } from "@/api/entry";
-import { fromLocalInput, isDate, toLocalInput } from "./dates";
+import { fromHours, fromLocalInput, isDate, isDuration, toHours, toLocalInput } from "./dates";
 
 /** What the user has entered. */
 export interface Draft {
@@ -10,9 +10,24 @@ export interface Draft {
 export function draftOf({ texts, mail }: Pick<Entry, "texts" | "mail">): Draft {
   const shown = Object.entries(texts).map(([attribute, value]) => [
     attribute,
-    value && isDate(attribute) ? toLocalInput(value) : value,
+    value && toInput(attribute, value),
   ]);
   return { texts: Object.fromEntries(shown), mail };
+}
+
+/** The value as the user enters it. */
+function toInput(attribute: string, value: string): string {
+  if (isDate(attribute)) {
+    return toLocalInput(value);
+  }
+  return isDuration(attribute) ? toHours(value) : value;
+}
+
+function fromInput(attribute: string, value: string): string {
+  if (isDate(attribute)) {
+    return fromLocalInput(value);
+  }
+  return isDuration(attribute) ? fromHours(value) : value;
 }
 
 /** The attributes that differ from the entry, and that the user can change. */
@@ -25,7 +40,7 @@ export function changesOf(entry: Entry, draft: Draft, attributes: TextAttribute[
     // Only what the user changed loses the spaces around it.
     const value = attribute.startsWith("ext_") ? after : after.trim();
     if (entry.canChange(attribute) && after !== before && value !== before) {
-      changes[attribute] = (isDate(attribute) ? fromLocalInput(value) : value) || null;
+      changes[attribute] = value ? fromInput(attribute, value) : null;
     }
   }
   const mail = distinct(draft.mail);

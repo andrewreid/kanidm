@@ -11,12 +11,14 @@ interface Props {
 }
 
 function mainElement(popup: HTMLElement | null): HTMLElement | null {
-  return popup?.querySelector<HTMLElement>("input:not([hidden]), [data-main-action]") ?? popup;
+  return (
+    popup?.querySelector<HTMLElement>("input:not([hidden]), select, [data-main-action]") ?? popup
+  );
 }
 
 /**
  * A dialog that is open for as long as it is shown. The focus begins in the first field or on the
- * main button, and returns to what opened the dialog.
+ * main button, which cancels something destructive. It returns to what opened the dialog.
  */
 export function PageDialog({ title, description, step, onClose, children }: Props) {
   const [opener] = useState(() => document.activeElement);

@@ -28,6 +28,14 @@ export function fromLocalInput(value: string): string {
   return Number.isNaN(date.getTime()) ? value : date.toISOString();
 }
 
+/** The attribute with a duration, which is stored in seconds and shown in hours. */
+export const isDuration = (attribute: string): boolean =>
+  attribute === "oauth2_refresh_token_expiry";
+
+const HOUR = 3600;
+export const toHours = (seconds: string): string => String(Number(seconds) / HOUR);
+export const fromHours = (hours: string): string => String(Math.round(Number(hours) * HOUR));
+
 export function formatDateTime(value: string | Date): string {
   return new Intl.DateTimeFormat(undefined, { dateStyle: "long", timeStyle: "short" }).format(
     new Date(value),

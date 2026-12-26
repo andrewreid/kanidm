@@ -130,21 +130,22 @@ test.describe("list", () => {
 
   test("what the user can't do", async ({ page, api }) => {
     const none = { view: false, create: false };
-    api.directory.administration = { person: { view: true, create: false }, group: none };
+    const others = { group: none, oauth2_client: none };
+    api.directory.administration = { person: { view: true, create: false }, ...others };
     await page.goto("/ui/people");
     await expect(rows(page)).toHaveCount(2);
     await expect(button(page, "New person")).toHaveCount(0);
     await expect(link(page, "Groups")).toHaveCount(0);
 
     // Nobody else is there yet.
-    api.directory.administration = { person: { view: false, create: true }, group: none };
+    api.directory.administration = { person: { view: false, create: true }, ...others };
     api.directory.entries = [];
     await page.reload();
     await expect(link(page, "People")).toBeVisible();
     await expect(main(page)).toContainText("No people yet");
     await expect(button(page, "New person")).toBeVisible();
 
-    api.directory.administration = { person: none, group: none };
+    api.directory.administration = { person: none, ...others };
     await page.reload();
     await expect(main(page)).toContainText("You can't view people");
     await expect(link(page, "People")).toHaveCount(0);
@@ -413,7 +414,8 @@ test.describe("person", () => {
 
     await button(page, "Remove staff").click();
     await expect(dialog(page, "Remove Carol Jones from staff?")).toBeVisible();
-    await expect(button(page, "Remove")).toBeFocused();
+    // Holding Enter must not confirm it.
+    await expect(button(page, "Cancel")).toBeFocused();
     await button(page, "Remove").click();
     await expect(toast(page, "Removed")).toBeVisible();
     expect(api.directory.changes.at(-1)).toEqual([
@@ -514,7 +516,7 @@ test.describe("person", () => {
     await button(page, "Delete").click();
     await unlock(page);
     const deleting = dialog(page, "Delete Carol Jones?");
-    await expect(deleting.getByRole("button", { name: "Delete" })).toBeFocused();
+    await expect(deleting.getByRole("button", { name: "Cancel" })).toBeFocused();
     await deleting.getByRole("button", { name: "Cancel" }).click();
     expect(api.directory.changes).toEqual([]);
 

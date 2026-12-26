@@ -1,4 +1,4 @@
-import { shortName, type Entry } from "@/api/entry";
+import { shortName, type Entry, type EntryType } from "@/api/entry";
 
 /** What to call an entry, from what the user can see of it. */
 export function titleOf({ texts, uuid }: Pick<Entry, "texts" | "uuid">): string {
@@ -32,6 +32,20 @@ export const isDynamic = hasClass("dyngroup");
 export const isSynced = hasClass("sync_object");
 export const isGroup = hasClass("group");
 export const isPerson = hasClass("person");
+export const isClient = hasClass("oauth2_resource_server");
+/** The OAuth2 client is an application that can't keep a secret, such as one on a device. */
+export const isPublicClient = hasClass("oauth2_resource_server_public");
+
+/** Null for something that has no page, or whose type the user can't see. */
+export function typeOf(entry: Pick<Entry, "classes">): EntryType | null {
+  if (isPerson(entry)) {
+    return "person";
+  }
+  if (isGroup(entry)) {
+    return "group";
+  }
+  return isClient(entry) ? "oauth2_client" : null;
+}
 
 const CREDENTIALS = ["attested_passkeys", "passkeys", "primary_credential"];
 /** Only people with a UNIX account have these. */

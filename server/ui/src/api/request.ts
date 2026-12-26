@@ -77,7 +77,10 @@ type Method = "GET" | "POST" | "PUT" | "DELETE";
 type Path = `/v1/${string}` | `/scim/v1/${string}`;
 
 interface RequestOptions {
-  /** Sent as JSON. It can hold a password, so it must not become part of an error. */
+  /**
+   * Sent as JSON, unless it is a form with a file. It can hold a password, so it must not become part
+   * of an error.
+   */
   body?: unknown;
   signal?: AbortSignal;
   /** The answer holds a secret, so an error must not keep any of it. */
@@ -119,13 +122,15 @@ export async function requestWithOperationId<Schema extends v.GenericSchema>(
     throw new ServerUnreachableError("The server did not answer", { cause });
   };
 
+  const isForm = body instanceof FormData;
   const response = await fetch(path, {
     method,
     headers: {
       Accept: "application/json",
-      ...(body !== undefined && { "Content-Type": "application/json" }),
+      // The browser adds the type of a form.
+      ...(body !== undefined && !isForm && { "Content-Type": "application/json" }),
     },
-    ...(body !== undefined && { body: JSON.stringify(body) }),
+    ...(body !== undefined && { body: isForm ? body : JSON.stringify(body) }),
     cache: "no-store",
     credentials: "same-origin",
     redirect: "error",

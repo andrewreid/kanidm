@@ -48,6 +48,7 @@ const KINDS = '(class eq "person" or class eq "group" or class eq "service_accou
 export function NameField({
   type,
   exclude = [],
+  hasDynamic = false,
   label,
   hint,
   error,
@@ -57,6 +58,8 @@ export function NameField({
   type: "group" | "any";
   /** Entries that it makes no sense to choose. */
   exclude?: Pick<Reference, "uuid">[];
+  /** Whether to suggest groups whose members only the server can change. */
+  hasDynamic?: boolean;
 }) {
   const { t } = useTranslation();
   const kindOf = useKind();
@@ -65,7 +68,10 @@ export function NameField({
   const { data = [] } = useQuery(suggestionsQuery(type, text));
   const excluded = new Set(exclude.map(({ uuid }) => uuid));
   const suggestions = data
-    .filter((entry) => !excluded.has(entry.uuid) && !isDynamic(entry) && entry.texts.name !== text)
+    .filter(
+      (entry) =>
+        !excluded.has(entry.uuid) && (hasDynamic || !isDynamic(entry)) && entry.texts.name !== text,
+    )
     .slice(0, SHOWN);
   return (
     <Autocomplete.Root

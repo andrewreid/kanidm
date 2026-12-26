@@ -2,7 +2,7 @@ import * as v from "valibot";
 import { Entry, PATHS, type Changes, type EntryType, type Reference } from "./entry";
 import { ApiError, request } from "./request";
 
-/** Listing, creating and deleting people and groups. See "Slice 5" of the web client design. */
+/** Listing, creating and deleting people, groups and OAuth2 clients. See "Slice 5" of the web client design. */
 
 const TypeAccess = v.object({
   /** Whether the user can see such an entry other than their own. */
@@ -10,7 +10,11 @@ const TypeAccess = v.object({
   /** Whether the user can create one once editing is unlocked. */
   create: v.boolean(),
 });
-const Administration = v.object({ person: TypeAccess, group: TypeAccess });
+const Administration = v.object({
+  person: TypeAccess,
+  group: TypeAccess,
+  oauth2_client: TypeAccess,
+});
 export type Administration = v.InferOutput<typeof Administration>;
 
 /** What to offer the user. The server decides about each request by itself. */
@@ -39,6 +43,7 @@ const LIST_ATTRIBUTES = [
   "entry_managed_by",
   "mail",
   "name",
+  "oauth2_rs_origin_landing",
   "spn",
 ].join(",");
 
@@ -63,10 +68,18 @@ export function listEntries(
 export const contains = (attributes: string[], text: string): string =>
   `(${attributes.map((attribute) => `${attribute} co ${JSON.stringify(text)}`).join(" or ")})`;
 
+/** An OAuth2 client is created as one of these, which can't change later. */
+export type ClientKind = "_basic" | "_public";
+
 /** Create an entry, and return its UUID. */
-export async function createEntry(type: EntryType, attributes: Changes): Promise<string> {
+export async function createEntry(
+  type: EntryType,
+  attributes: Changes,
+  kind?: ClientKind,
+): Promise<string> {
   const Created = v.object({ id: v.string() });
-  return (await request("POST", PATHS[type], Created, { body: attributes })).id;
+  const path = kind ? (`${PATHS[type]}/${kind}` as const) : PATHS[type];
+  return (await request("POST", path, Created, { body: attributes })).id;
 }
 
 /** Move an entry to the recycle bin. */

@@ -14,6 +14,12 @@ const tab = async (page: Page, name: string) => {
 const saved = (page: Page, text: string) =>
   expect(page.getByRole("status").filter({ hasText: new RegExp(`^${text}$`) })).toBeVisible();
 
+/** One pixel. */
+const PNG = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+  "base64",
+);
+
 /** Create a person who is in these groups, and sign in as them. */
 async function signInAs(page: Page, accounts: Accounts, ...groups: string[]) {
   const user = await accounts.createWithPassword(uniqueName(), "Synthetic Administrator");
@@ -194,12 +200,173 @@ test("the service desk only changes some details", async ({ page, accounts }) =>
   await expect(page.getByRole("dialog")).toContainText("/ui/reset?token=");
 });
 
+test("manage an OAuth2 client", async ({ page, accounts }) => {
+  const user = await signInAs(page, accounts, "idm_oauth2_admins");
+  const [name, readers, editors] = [uniqueName(), uniqueName(), uniqueName()];
+  await accounts.createGroup(readers);
+  await accounts.createGroup(editors);
+  const card = (title: string) =>
+    page.locator("div.rounded-xl", {
+      has: page.getByRole("heading", { name: title, exact: true }),
+    });
+  const items = (title: string) => card(title).getByRole("listitem");
+
+  await link(page, "OAuth2 clients").click();
+  await button(page, "New client").click();
+  await unlock(page, user);
+  await field(page, "Display name").fill("Synthetic Wiki");
+  await field(page, "Name").fill(user.username);
+  await field(page, "Home page").fill("https://wiki.example/start");
+  await button(page, "Create").click();
+  await expect(page.getByRole("alert")).toHaveText("That name is already in use.");
+  await field(page, "Name").fill(name);
+  await button(page, "Create").click();
+  await expect(heading(page)).toHaveText("Synthetic Wiki");
+  await expect(main(page)).toContainText("Confidential client");
+
+  // What the application needs. The server has to know these addresses.
+  const discovery = page.getByRole("definition").filter({ hasText: "/.well-known/" });
+  const { pathname } = new URL((await discovery.textContent()) ?? "");
+  expect(pathname).toBe(`/oauth2/openid/${name}/.well-known/openid-configuration`);
+  const secret = async () => {
+    const shown = page.getByRole("dialog").locator("code, .font-mono").first();
+    await expect(shown).toHaveText(/^\w{20,}$/);
+    const text = await shown.textContent();
+    await button(page, "Done").click();
+    return text;
+  };
+  await button(page, "Show secret").click();
+  const first = await secret();
+  await button(page, "Replace secret").click();
+  await button(page, "Replace").click();
+  expect(await secret()).not.toBe(first);
+
+  await button(page, "Add address").click();
+  await field(page, "Address").fill("https://wiki.example/callback");
+  await button(page, "Add").click();
+  await expect(items("Redirect addresses")).toHaveText([
+    "https://wiki.example/startHome page",
+    "https://wiki.example/callbackRemove",
+  ]);
+  await button(page, "Remove https://wiki.example/callback").click();
+  await button(page, "Remove").click();
+  await expect(items("Redirect addresses")).toHaveCount(1);
+
+  await button(page, "Allow a group").click();
+  for (const notGroup of ["no_such_group", user.username]) {
+    await field(page, "Group").fill(notGroup);
+    await button(page, "Allow").click();
+    await expect(page.getByRole("alert")).toHaveText(/^No group has this name\./);
+  }
+  await field(page, "Group").fill(readers);
+  await field(page, "Other scopes").fill("wiki:read");
+  await button(page, "Allow").click();
+  await expect(items("Who can sign in")).toContainText([/openid.*wiki:read/]);
+  await expect(items("Who can sign in")).toContainText([readers]);
+  await expect(main(page)).not.toContainText("Nobody can sign in yet.");
+  await button(page, `Change ${readers}`).click();
+  await field(page, "Other scopes").fill("");
+  await page.getByRole("checkbox", { name: "email" }).uncheck();
+  await button(page, "Save").click();
+  await expect(items("Who can sign in")).not.toContainText(["wiki:read"]);
+  await expect(items("Who can sign in")).toContainText([/openid, profile|profile, openid/]);
+
+  await card("Extra scopes").getByRole("button", { name: "Add group" }).click();
+  await field(page, "Group").fill(editors);
+  await field(page, "Scopes").fill("admin");
+  await button(page, "Add").click();
+  await expect(items("Extra scopes")).toContainText(["admin"]);
+  await button(page, `Remove ${editors}`).click();
+  await button(page, "Remove").click();
+  await expect(items("Extra scopes")).toHaveCount(0);
+
+  await button(page, "Add claim").click();
+  await field(page, "Claim").fill("role");
+  await field(page, "Group").fill(readers);
+  await field(page, "Values").fill("reader");
+  await field(page, "Format").selectOption("One text, separated by commas");
+  await button(page, "Add").click();
+  await expect(items("Extra claims")).toContainText([
+    /^roleOne text, separated by commas/,
+    "reader",
+  ]);
+  await button(page, "Add group to role").click();
+  await field(page, "Group").fill(editors);
+  await field(page, "Values").fill("editor, reader");
+  await button(page, "Add").click();
+  await expect(items("Extra claims")).toHaveCount(3);
+  await button(page, "Format of role").click();
+  await field(page, "Format").selectOption("A list");
+  await button(page, "Save").click();
+  await expect(items("Extra claims").first()).toContainText("A list");
+  for (const group of [readers, editors]) {
+    await button(page, `Remove ${group} from role`).click();
+    await button(page, "Remove").click();
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+  }
+  await expect(items("Extra claims")).toHaveCount(0);
+
+  const advanced = await tab(page, "Advanced");
+  await advanced.getByRole("button", { name: "Edit" }).click();
+  await field(page, "Username format").selectOption(`Short: ${user.username}`);
+  await field(page, "Proof key (PKCE)").selectOption("Not required (less secure)");
+  await field(page, "Token signature").selectOption("RS256 (for older applications)");
+  await field(page, "Refresh tokens work for (hours)").fill("1.5");
+  await button(page, "Save").click();
+  await saved(page, "Saved");
+  await page.reload();
+  await expect(advanced).toContainText(`Short: ${user.username}`);
+  await expect(advanced).toContainText("Not required (less secure)");
+  await expect(advanced).toContainText("1.5 hours");
+
+  // The server creates a key for the other algorithm, and keeps the one that it used before.
+  const inUse = items("Keys").filter({ hasText: "In use" });
+  await expect(inUse).toHaveCount(2);
+  await expect(inUse.filter({ hasText: "RS256" })).toHaveCount(1);
+  await expect(items("Keys").filter({ hasText: "ES256" })).toContainText("Replaced");
+  await button(page, "Replace keys").click();
+  await button(page, "Replace").click();
+  await expect(items("Keys").filter({ hasText: "Replaced" })).toHaveCount(4);
+  await expect(items("Keys").filter({ hasText: "In use" })).toHaveCount(2);
+  await items("Keys").filter({ hasText: "Replaced" }).getByRole("button").first().click();
+  await button(page, "Revoke").click();
+  await saved(page, "Key revoked");
+  await expect(items("Keys").filter({ hasText: "Revoked" })).toHaveCount(1);
+
+  await tab(page, "Details");
+  await button(page, "Add image").click();
+  const choose = (buffer: Buffer) =>
+    field(page, "Image").setInputFiles({ name: "logo.png", mimeType: "image/png", buffer });
+  await choose(Buffer.from("This is not an image"));
+  await button(page, "Save").click();
+  await expect(page.getByRole("alert")).toHaveText(/^This image can't be used\./);
+  await choose(PNG);
+  await button(page, "Save").click();
+  const image = main(page).locator("img");
+  await expect(image).toBeVisible();
+  await expect
+    .poll(() => image.evaluate((shown: HTMLImageElement) => shown.naturalWidth))
+    .toBeGreaterThan(0);
+  await button(page, "Remove image").click();
+  await button(page, "Remove").click();
+  await expect(image).toHaveCount(0);
+
+  await link(page, "OAuth2 clients").first().click();
+  await search(page).fill(name.slice(3).toUpperCase());
+  await expect(rows(page)).toHaveText(["Synthetic Wiki"]);
+  await rows(page).click();
+  await button(page, "Delete").click();
+  await page.getByRole("dialog").getByRole("button", { name: "Delete" }).click();
+  await expect(heading(page)).toHaveText("OAuth2 clients");
+});
+
 test("people without a role administer nothing", async ({ page, accounts }) => {
   await signInAs(page, accounts);
   await expect(page.getByText("Administration")).toHaveCount(0);
   for (const [path, text] of [
     ["people", "You can't view people"],
     ["groups", "You can't view groups"],
+    ["oauth2-clients", "You can't view OAuth2 clients"],
   ]) {
     await page.goto(`/ui/${path}`);
     await expect(main(page)).toContainText(text ?? "");

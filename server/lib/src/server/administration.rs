@@ -2,7 +2,7 @@
 
 use super::{
     access::AccessControlsTransaction, identity::AccessScope, QueryServerReadTransaction,
-    QueryServerTransactionPublic,
+    QueryServerTransactionPublic, QueryServerWriteTransaction,
 };
 use crate::{be::BackendTransaction, entry::entry_init_fn, prelude::*};
 use kanidm_proto::internal::{AdministrationAccess, EntryTypeAccess};
@@ -11,6 +11,18 @@ use kanidm_proto::internal::{AdministrationAccess, EntryTypeAccess};
 pub const PERSON_CREATE_CLASSES: &[EntryClass] = &[EntryClass::Account, EntryClass::Person];
 /// The classes of a group that a client creates.
 pub const GROUP_CREATE_CLASSES: &[EntryClass] = &[EntryClass::Group];
+/// The classes of an OAuth2 client that can keep a secret.
+pub const OAUTH2_BASIC_CREATE_CLASSES: &[EntryClass] = &[
+    EntryClass::Account,
+    EntryClass::OAuth2ResourceServer,
+    EntryClass::OAuth2ResourceServerBasic,
+];
+/// The classes of an OAuth2 client that can't, such as an app on a device.
+pub const OAUTH2_PUBLIC_CREATE_CLASSES: &[EntryClass] = &[
+    EntryClass::Account,
+    EntryClass::OAuth2ResourceServer,
+    EntryClass::OAuth2ResourceServerPublic,
+];
 
 impl QueryServerReadTransaction<'_> {
     /// Which types of entries this user can see and create. This is advice to the user, derived
@@ -23,6 +35,15 @@ impl QueryServerReadTransaction<'_> {
         if !matches!(ident.origin, IdentType::User(_)) {
             return Ok(AdministrationAccess::default());
         }
+
+        let oauth2_client = [
+            (Attribute::Name, Value::new_iname("access_check")),
+            (Attribute::DisplayName, Value::new_utf8s("access_check")),
+            (
+                Attribute::OAuth2RsOriginLanding,
+                Value::Url(URL_SERVICE_DOCUMENTATION.clone()),
+            ),
+        ];
 
         Ok(AdministrationAccess {
             person: EntryTypeAccess {
@@ -43,6 +64,12 @@ impl QueryServerReadTransaction<'_> {
                     GROUP_CREATE_CLASSES,
                     &[(Attribute::Name, Value::new_iname("access_check"))],
                 ),
+            },
+            oauth2_client: EntryTypeAccess {
+                view: self.can_view_others(ident, EntryClass::OAuth2ResourceServer)?,
+                create: [OAUTH2_BASIC_CREATE_CLASSES, OAUTH2_PUBLIC_CREATE_CLASSES]
+                    .into_iter()
+                    .any(|classes| self.can_create(ident, classes, &oauth2_client)),
             },
         })
     }
@@ -129,6 +156,23 @@ impl QueryServerReadTransaction<'_> {
     }
 }
 
+impl QueryServerWriteTransaction<'_> {
+    /// Refuse to give access to an entry that is not a group. It has no members, so doing that would
+    /// have no effect.
+    pub fn require_group(&mut self, uuid: Uuid) -> Result<(), OperationError> {
+        let is_group = self.internal_exists(&filter!(f_and!([
+            f_eq(Attribute::Class, EntryClass::Group.into()),
+            f_eq(Attribute::Uuid, PartialValue::Uuid(uuid))
+        ])))?;
+        if is_group {
+            Ok(())
+        } else {
+            error!(%uuid, "The target is not a group");
+            Err(OperationError::NoMatchingEntries)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -136,6 +180,7 @@ mod tests {
     const UUID_PERSON: Uuid = uuid!("a0a1c1a3-3a0c-4b46-9d2a-8f0f8c1d0001");
     const UUID_OTHER_PERSON: Uuid = uuid!("a0a1c1a3-3a0c-4b46-9d2a-8f0f8c1d0002");
     const UUID_TEAM: Uuid = uuid!("a0a1c1a3-3a0c-4b46-9d2a-8f0f8c1d0003");
+    const UUID_CLIENT: Uuid = uuid!("a0a1c1a3-3a0c-4b46-9d2a-8f0f8c1d0004");
 
     const NOTHING: EntryTypeAccess = EntryTypeAccess {
         view: false,
@@ -169,6 +214,7 @@ mod tests {
             UUID_IDM_PEOPLE_ON_BOARDING,
             UUID_IDM_SERVICE_DESK,
             UUID_IDM_GROUP_ADMINS,
+            UUID_IDM_OAUTH2_ADMINS,
         ] {
             let modlist = if groups.contains(&group) {
                 ModifyList::new_append(Attribute::Member, Value::ReferN(UUID_PERSON))
@@ -203,6 +249,14 @@ mod tests {
         // There is nobody to administer yet, but they can be created.
         let access = access_of_member(server, &[UUID_IDM_PEOPLE_ADMINS]).await;
         assert!(access.person.create);
+        let access = access_of_member(server, &[UUID_IDM_OAUTH2_ADMINS]).await;
+        assert_eq!(
+            access.oauth2_client,
+            EntryTypeAccess {
+                view: false,
+                create: true
+            }
+        );
 
         let mut write = server.write(duration_from_epoch_now()).await.unwrap();
         write
@@ -214,25 +268,55 @@ mod tests {
                     (Attribute::Name, Value::new_iname("team")),
                     (Attribute::Uuid, Value::Uuid(UUID_TEAM))
                 ),
+                entry_init!(
+                    (Attribute::Class, EntryClass::Object.to_value()),
+                    (Attribute::Class, EntryClass::Account.to_value()),
+                    (
+                        Attribute::Class,
+                        EntryClass::OAuth2ResourceServer.to_value()
+                    ),
+                    (
+                        Attribute::Class,
+                        EntryClass::OAuth2ResourceServerPublic.to_value()
+                    ),
+                    (Attribute::Name, Value::new_iname("wiki")),
+                    (Attribute::DisplayName, Value::new_utf8s("Wiki")),
+                    (Attribute::Uuid, Value::Uuid(UUID_CLIENT)),
+                    (
+                        Attribute::OAuth2RsOriginLanding,
+                        Value::Url(URL_SERVICE_DOCUMENTATION.clone())
+                    )
+                ),
             ])
             .unwrap();
         write.commit().unwrap();
 
-        for (groups, person, group) in [
-            (&[][..], NOTHING, NOTHING),
-            (&[UUID_IDM_PEOPLE_ADMINS][..], EVERYTHING, NOTHING),
-            (&[UUID_IDM_PEOPLE_ON_BOARDING][..], EVERYTHING, NOTHING),
-            (&[UUID_IDM_SERVICE_DESK][..], VIEW, NOTHING),
-            (&[UUID_IDM_GROUP_ADMINS][..], NOTHING, EVERYTHING),
+        for (groups, person, group, oauth2_client) in [
+            (&[][..], NOTHING, NOTHING, NOTHING),
+            (&[UUID_IDM_PEOPLE_ADMINS][..], EVERYTHING, NOTHING, NOTHING),
+            (
+                &[UUID_IDM_PEOPLE_ON_BOARDING][..],
+                EVERYTHING,
+                NOTHING,
+                NOTHING,
+            ),
+            (&[UUID_IDM_SERVICE_DESK][..], VIEW, NOTHING, NOTHING),
+            (&[UUID_IDM_GROUP_ADMINS][..], NOTHING, EVERYTHING, NOTHING),
+            (&[UUID_IDM_OAUTH2_ADMINS][..], NOTHING, NOTHING, EVERYTHING),
             (
                 &[UUID_IDM_PEOPLE_ADMINS, UUID_IDM_GROUP_ADMINS][..],
                 EVERYTHING,
                 EVERYTHING,
+                NOTHING,
             ),
         ] {
             assert_eq!(
                 access_of_member(server, groups).await,
-                AdministrationAccess { person, group },
+                AdministrationAccess {
+                    person,
+                    group,
+                    oauth2_client
+                },
                 "{groups:?}"
             );
         }
@@ -261,7 +345,8 @@ mod tests {
                 access_of_member(server, &[]).await,
                 AdministrationAccess {
                     person: NOTHING,
-                    group: expected
+                    group: expected,
+                    oauth2_client: NOTHING
                 },
                 "{manager}"
             );

@@ -1,6 +1,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { shortName, type Entry } from "@/api/entry";
+import { NO_CLIENT } from "@/api/oauth2Clients";
 import { ApiError } from "@/api/request";
 import type { AuthenticatedSession } from "@/api/session";
 import { firstLetter } from "@/components/firstLetter";
@@ -48,8 +49,11 @@ function accountOnly({ uuid, spn, display_name }: AuthenticatedSession): Entry {
     members: [],
     groups: [],
     customFields: [],
+    client: NO_CLIENT,
     canSee: () => true,
     canChange: () => false,
+    canSet: () => false,
+    canRemove: () => false,
     canDelete: false,
   };
 }

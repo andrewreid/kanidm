@@ -517,6 +517,10 @@ pub(crate) async fn oauth2_id_image_get(
     super::oauth2::oauth2_image_get(state, client_auth_info, rs_name).await
 }
 
+fn invalid_image() -> WebError {
+    OperationError::InvalidAttribute(Attribute::Image.to_string()).into()
+}
+
 #[utoipa::path(
     post,
     path = "/v1/oauth2/{rs_name}/_image",
@@ -551,22 +555,22 @@ pub(crate) async fn oauth2_id_image_post(
                         val
                     } else {
                         debug!("Invalid content type: {}", val);
-                        return Err(OperationError::InvalidRequestState.into());
+                        return Err(invalid_image());
                     }
                 }
                 None => {
                     debug!("No content type header provided");
-                    return Err(OperationError::InvalidRequestState.into());
+                    return Err(invalid_image());
                 }
             };
             let data = match field.bytes().await {
                 Ok(val) => val,
-                Err(_e) => return Err(OperationError::InvalidRequestState.into()),
+                Err(_e) => return Err(invalid_image()),
             };
 
             let filetype = match ImageType::try_from_content_type(&content_type) {
                 Ok(val) => val,
-                Err(_err) => return Err(OperationError::InvalidRequestState.into()),
+                Err(_err) => return Err(invalid_image()),
             };
 
             image = Some(ImageValue {
