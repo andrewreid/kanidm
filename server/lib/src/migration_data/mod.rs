@@ -6,6 +6,7 @@ pub(crate) mod dl_1_12;
 pub(crate) mod dl_1_13;
 
 pub(crate) mod oauth2_dcr;
+pub(crate) mod scim_outbound;
 pub(crate) mod system;
 
 #[cfg(test)]

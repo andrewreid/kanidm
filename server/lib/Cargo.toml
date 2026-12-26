@@ -68,7 +68,7 @@ tracing = { workspace = true, features = ["attributes"] }
 unicode-segmentation = { workspace = true }
 url = { workspace = true, features = ["serde"] }
 utoipa = { workspace = true }
-uuid = { workspace = true, features = ["serde", "v4"] }
+uuid = { workspace = true, features = ["serde", "v4", "v5"] }
 webauthn-rs = { workspace = true, features = [
     "resident-key-support",
     "preview-features",
@@ -94,8 +94,15 @@ whoami = { workspace = true }
 [dev-dependencies]
 compact_jwt = { workspace = true, features = ["unsafe_release_without_verify"] }
 futures = { workspace = true }
+http-body-util = { workspace = true }
+hyper = { workspace = true }
+hyper-util = { workspace = true }
 kanidmd_lib_macros = { workspace = true }
+reqwest = { workspace = true }
 tempfile = { workspace = true }
+time = { workspace = true, features = ["parsing"] }
+tokio = { workspace = true, features = ["io-util", "macros"] }
+tokio-rustls = { workspace = true }
 # This is needed so that we can use a test feature across the crate boundary to proto
 # so we can enable certain hidden test only attributes.
 kanidm_proto = { workspace = true, features = ["test"] }

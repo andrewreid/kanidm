@@ -2092,6 +2092,16 @@ impl<'a> BackendWriteTransaction<'a> {
         }
     }
 
+    /// Whether any entry has this class, even if it is recycled. This reads every entry, because a
+    /// restored database has no indexes until it is reindexed.
+    pub(crate) fn contains_class(&mut self, class: &str) -> Result<bool, OperationError> {
+        let class = PartialValue::new_iutf8(class);
+        let entries = self.get_idlayer().get_identry(&IdList::AllIds)?;
+        Ok(entries
+            .iter()
+            .any(|entry| entry.attribute_equality(Attribute::Class, &class)))
+    }
+
     /// If any RUV elements are present in the DB, load them now. This provides us with
     /// the RUV boundaries and change points from previous operations of the server, so
     /// that ruv_rebuild can "fill in" the gaps.

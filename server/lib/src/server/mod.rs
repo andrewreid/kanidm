@@ -55,7 +55,7 @@ use std::{
     sync::Arc,
 };
 use time::OffsetDateTime;
-use tokio::sync::{Semaphore, SemaphorePermit};
+use tokio::sync::{Notify, Semaphore, SemaphorePermit};
 use tracing::trace;
 
 pub(crate) mod access;
@@ -70,6 +70,7 @@ pub(crate) mod migrations;
 pub mod modify;
 pub(crate) mod recycle;
 pub mod scim;
+pub mod scim_outbound;
 pub(crate) mod utils;
 
 const RESOLVE_FILTER_CACHE_MAX: usize = 256;
@@ -196,6 +197,11 @@ pub struct QueryServer {
     key_providers: Arc<KeyProviders>,
     schema_manifest_publisher: Option<url::Url>,
     can_publish_schema_manifest: bool,
+    scim_outbound_wake: Arc<Notify>,
+    scim_outbound_invalidate: Option<Arc<scim_outbound::Invalidate>>,
+    /// Opt in to the production writer wait path for explicit lock/revocation race tests.
+    #[cfg(test)]
+    test_wait_for_writer: bool,
 }
 
 pub struct QueryServerReadTransaction<'a> {
@@ -258,6 +264,12 @@ pub struct QueryServerWriteTransaction<'a> {
     can_publish_schema_manifest: bool,
     #[cfg(test)]
     pub(crate) test_oauth2_dcr_schema: bool,
+    scim_outbound_wake: &'a Notify,
+    scim_outbound_invalidate: Option<&'a scim_outbound::Invalidate>,
+    // The outbound SCIM writer only recorded its own progress, so it needs no wake-up.
+    scim_outbound_status_only: bool,
+    #[cfg(test)]
+    pub(crate) test_replication_1_14: bool,
     // We store a set of flags that indicate we need a reload of
     // schema or acp, which is tested by checking the classes of the
     // changing content.
@@ -2178,12 +2190,16 @@ impl QueryServer {
             db_tickets: Arc::new(Semaphore::new(pool_size as usize)),
             read_tickets: Arc::new(Semaphore::new(read_ticket_pool as usize)),
             write_ticket: Arc::new(Semaphore::new(1)),
+            #[cfg(test)]
+            test_wait_for_writer: false,
             resolve_filter_cache,
             dyngroup_cache,
             cid_max,
             key_providers,
             schema_manifest_publisher: None,
             can_publish_schema_manifest: false,
+            scim_outbound_wake: Arc::new(Notify::new()),
+            scim_outbound_invalidate: None,
         })
     }
 
@@ -2308,7 +2324,11 @@ impl QueryServer {
     #[instrument(level = "debug", skip_all)]
     async fn write_acquire_ticket(&self) -> Option<(SemaphorePermit<'_>, SemaphorePermit<'_>)> {
         // Guarantee we are the only writer on the thread pool
-        let write_ticket = if cfg!(test) {
+        #[cfg(test)]
+        let wait_for_writer = self.test_wait_for_writer;
+        #[cfg(not(test))]
+        let wait_for_writer = true;
+        let write_ticket = if !wait_for_writer {
             self.write_ticket
                 .try_acquire()
                 .inspect_err(|err| {
@@ -2416,6 +2436,11 @@ impl QueryServer {
             can_publish_schema_manifest: self.can_publish_schema_manifest,
             #[cfg(test)]
             test_oauth2_dcr_schema: false,
+            scim_outbound_wake: &self.scim_outbound_wake,
+            scim_outbound_invalidate: self.scim_outbound_invalidate.as_deref(),
+            scim_outbound_status_only: false,
+            #[cfg(test)]
+            test_replication_1_14: false,
             txn_name_to_uuid: Default::default(),
         };
         txn.be_txn.check_ready()?;
@@ -2658,6 +2683,7 @@ impl<'a> QueryServerWriteTransaction<'a> {
             DOMAIN_LEVEL_1_11 => self.migrate_schema_1_11()?,
             DOMAIN_LEVEL_1_12 => self.migrate_schema_1_12()?,
             DOMAIN_LEVEL_1_13 => self.migrate_schema_1_13()?,
+            DOMAIN_LEVEL_1_14 => self.migrate_schema_1_14()?,
             _ => {
                 debug_assert!(false, "domain level was not configured in reload_schema");
                 return Err(OperationError::MG0001InvalidReMigrationLevel);
@@ -3464,7 +3490,7 @@ impl<'a> PreparedQueryServerWriteTransaction<'a> {
             curtime: _,
             trim_cid: _,
             changed_flags,
-            changed_uuid: _,
+            changed_uuid,
             dynamic_eligibility_joins: _,
             resolve_filter_cache: _,
             resolve_filter_cache_clear,
@@ -3474,6 +3500,11 @@ impl<'a> PreparedQueryServerWriteTransaction<'a> {
             can_publish_schema_manifest: _,
             #[cfg(test)]
                 test_oauth2_dcr_schema: _,
+            scim_outbound_wake,
+            scim_outbound_invalidate: _,
+            scim_outbound_status_only,
+            #[cfg(test)]
+                test_replication_1_14: _,
         } = self.0;
         debug_assert!(!committed);
 
@@ -3501,6 +3532,10 @@ impl<'a> PreparedQueryServerWriteTransaction<'a> {
         // Keep both permits until the complete outer publication has finished.
         drop(_db_ticket);
         drop(_write_ticket);
+        // Wake only after durable/cache publication and release of the transaction tickets.
+        if !changed_uuid.is_empty() && !scim_outbound_status_only {
+            scim_outbound_wake.notify_one();
+        }
         Ok(())
     }
 }

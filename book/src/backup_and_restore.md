@@ -18,8 +18,10 @@ different service user, stop every process using the database and explicitly tra
 and permissions together. Keep the same lock inode; never delete it. Shared group metadata does not prove that a user
 belongs to that group; verify the database owner's access during an operator handoff.
 
-When changing service accounts, transfer ownership of the stopped database, its lock and any SQLite `-wal`, `-shm`
-or `-journal` files together. Never delete these files to clear an error.
+When changing service accounts, transfer ownership of the stopped database, its lock, any outbound SCIM activation file
+and any SQLite `-wal`, `-shm` or `-journal` files together. Never delete these files to clear an error. For a host copy,
+[isolate the copy before boot](developers/designs/scim_outbound.md#full-host-copy-rehearsal) to prevent a second writer
+from contacting an outbound provider.
 
 ## Method 1 - Automatic Backup
 

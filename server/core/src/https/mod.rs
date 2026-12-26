@@ -69,6 +69,7 @@ mod v1;
 mod v1_domain;
 mod v1_oauth2;
 mod v1_scim;
+mod v1_scim_outbound;
 mod v1_session;
 mod views;
 

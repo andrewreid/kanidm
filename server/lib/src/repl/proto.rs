@@ -14,6 +14,8 @@ use std::{collections::BTreeMap, fmt};
 
 pub enum ConsumerState {
     Ok,
+    /// The supplier declined to send changes. Refreshing this consumer would be wrong.
+    UnwillingToSupply,
     RefreshRequired,
 }
 

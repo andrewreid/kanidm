@@ -555,6 +555,8 @@ async fn repl_run_consumer_inner(
             // return to bypass the failure message.
             Some(socket_addr)
         }
+        // A refusal is neither a successful exchange nor a request to refresh this node.
+        ConsumerState::UnwillingToSupply => None,
         ConsumerState::RefreshRequired => {
             if automatic_refresh {
                 warn!("Consumer is out of date and must be refreshed. This will happen *now*.");

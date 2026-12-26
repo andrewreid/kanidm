@@ -25,6 +25,8 @@ pub mod messages;
 pub mod oauth2;
 /// Draft dynamic client registration and its administration.
 pub mod oauth2_registration;
+/// Draft outbound provisioning controls.
+pub mod scim_outbound;
 pub mod scim_v1;
 pub mod v1;
 

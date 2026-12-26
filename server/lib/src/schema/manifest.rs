@@ -93,7 +93,7 @@ impl DomainSchemaManifest {
         Ok(())
     }
 
-    fn valid_name(name: &str) -> bool {
+    pub(crate) fn valid_name(name: &str) -> bool {
         name.len() <= 64
             && name.strip_prefix(ATTRIBUTE_PREFIX).is_some_and(|suffix| {
                 suffix
@@ -270,6 +270,30 @@ impl DomainSchemaManifest {
                 .person_attributes
                 .iter()
                 .all(|attr| self.document.person_attributes.contains(attr))
+    }
+
+    /// Return only published string fields installed under the same identity in
+    /// this transaction's person schema. A name alone is insufficient.
+    pub(crate) fn person_strings(&self, schema: &impl SchemaTransaction) -> BTreeSet<Attribute> {
+        let Some(person) = schema.get_classes().get(EntryClass::Person.as_str()) else {
+            return BTreeSet::new();
+        };
+        self.document
+            .person_attributes
+            .iter()
+            .filter_map(|field| {
+                let attr = Attribute::from(field.name.as_str());
+                let active = schema.get_attributes().get(&attr)?;
+                (matches!(field.syntax, ManifestSyntax::String)
+                    && matches!(attr, Attribute::Custom(_))
+                    && active.uuid == field.uuid
+                    && active.syntax == SyntaxType::Utf8String
+                    && !active.multivalue
+                    && !active.phantom
+                    && person.may.contains(&attr))
+                .then_some(attr)
+            })
+            .collect()
     }
 
     pub(crate) fn contains(&self, attr: &Attribute) -> bool {

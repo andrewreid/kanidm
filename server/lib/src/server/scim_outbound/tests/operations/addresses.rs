@@ -1,0 +1,313 @@
+//! Provider administration outside the writer. Only the writer uses the fault proxy.
+//! Read both Users independently by ID since login lookups miss aliases.
+
+use super::*;
+use client::{ObservedUser, ScimClient};
+use serde_json::json;
+
+const LOGIN: &str = "sam@example.org";
+const RENAMED: &str = "renamed@example.org";
+
+fn direct(lab: &Lab) -> ScimClient {
+    ScimClient::new(lab.fixture.credential(), Some(&lab.ca.certificate_path()))
+}
+
+async fn edit(client: &ScimClient, id: &str, operations: serde_json::Value) -> ObservedUser {
+    let version = client.get(id).await.etag.unwrap();
+    let reply = client.patch(id, Some(&version), operations).await;
+    assert_eq!(reply.status, hyper::StatusCode::OK);
+    client.get(id).await.user.unwrap()
+}
+
+#[derive(Clone, Copy)]
+enum Reuse {
+    Alias,
+    Login,
+    Contact,
+}
+
+async fn reassign(
+    lab: &Lab,
+    client: &ScimClient,
+    id: &str,
+    reuse: Reuse,
+) -> (ObservedUser, Status) {
+    // Model the observed sequence of an administrator renaming a suspended User
+    // and a second User claiming the released address through SCIM.
+    lab.fixture.hold(id);
+    lab.fixture.rename(id, RENAMED, Some(&STAFF_ID.to_string()));
+    let other = lab
+        .fixture
+        .add_local_user("other@consulting.example.org", None);
+    let change = match reuse {
+        Reuse::Alias | Reuse::Contact => {
+            json!([{"op": "add", "path": "emails", "value": [{"value": LOGIN}]}])
+        }
+        Reuse::Login => json!([{"op": "replace", "path": "userName", "value": LOGIN}]),
+    };
+    let owner = edit(client, &other, change).await;
+    assert_eq!(owner.id, other);
+    assert_eq!(owner.active, Some(true));
+    match reuse {
+        Reuse::Alias | Reuse::Contact => assert!(owner.aliases.contains(LOGIN)),
+        Reuse::Login => assert_eq!(owner.user_name, LOGIN),
+    }
+    let issues = match reuse {
+        Reuse::Alias => vec![Issue::AliasConflict, Issue::DisputedLogin],
+        Reuse::Login => vec![Issue::LoginConflict, Issue::DisputedLogin],
+        // A generic provider's contact email is not a routing claim.
+        Reuse::Contact => vec![Issue::DisputedLogin],
+    };
+    let disputed = Status::Held(Hold::Issues(issues));
+    assert_eq!(lab.pass().await[&STAFF_ID], disputed);
+    (owner, disputed)
+}
+
+async fn former_primary(server: &QueryServer, reuse: Reuse) {
+    let mut lab = Lab::start(server, Behaviour::default()).await;
+    lab.only_staff().await;
+    assert_eq!(lab.pass().await[&STAFF_ID], Status::Settled);
+    let id = provider_id(&lab.row(STAFF_ID).await);
+    let client = direct(&lab);
+
+    let (owner, disputed) = reassign(&lab, &client, &id, reuse).await;
+
+    // Even with the original account reactivated externally, hold a real display change.
+    lab.fixture.reactivate(&id);
+    lab.modify(
+        SAM,
+        Modify::Set(
+            Attribute::DisplayName,
+            ValueSetUtf8::new("Samantha Lee".into()),
+        ),
+    )
+    .await;
+    lab.restart();
+    assert_eq!(lab.pass().await[&STAFF_ID], disputed);
+    assert_eq!(lab.forwarded("PATCH"), 0);
+    let original = client.get(&id).await.user.unwrap();
+    assert_eq!(original.active, Some(true));
+    assert_eq!(original.user_name, RENAMED);
+
+    lab.leave_staff().await;
+    assert_eq!(lab.pass().await[&STAFF_ID], Status::Settled);
+    let row = lab.row(STAFF_ID).await;
+    assert_eq!(provider_id(&row), id);
+    assert_eq!(login(&row), Some(LOGIN));
+    assert_eq!(active(&row), Some(false));
+    assert!(!is_pending(&row));
+
+    // Requalification cannot adopt either the changed login or the new owner.
+    lab.modify(STAFF_GROUP, m_pres(Attribute::Member, &Value::ReferN(SAM)))
+        .await;
+    assert_eq!(lab.pass().await[&STAFF_ID], disputed);
+    let requalified = lab.row(STAFF_ID).await;
+    assert_eq!(provider_id(&requalified), id);
+    assert_eq!(login(&requalified), Some(LOGIN));
+    assert_eq!((lab.forwarded("POST"), lab.forwarded("PATCH")), (1, 1));
+    let suspended = client.get(&id).await.user.unwrap();
+    assert_ne!(suspended.version, original.version);
+    assert_eq!(
+        suspended,
+        ObservedUser {
+            active: Some(false),
+            version: suspended.version.clone(),
+            ..original
+        }
+    );
+    assert_eq!(client.get(&owner.id).await.user.unwrap(), owner);
+}
+
+#[qs_test]
+async fn former_primary_reused_as_alias(server: &QueryServer) {
+    former_primary(server, Reuse::Alias).await;
+}
+
+#[qs_test]
+async fn former_primary_reused_as_login(server: &QueryServer) {
+    former_primary(server, Reuse::Login).await;
+}
+
+async fn already_suspended(mut lab: Lab, reuse: Reuse) {
+    lab.only_staff().await;
+    assert_eq!(lab.pass().await[&STAFF_ID], Status::Settled);
+    let before = lab.row(STAFF_ID).await.unwrap();
+    let id = before.link().unwrap().provider_id;
+    let client = direct(&lab);
+    let (owner, disputed) = reassign(&lab, &client, id, reuse).await;
+    let original = client.get(id).await.user.unwrap();
+    assert_eq!(original.active, Some(false));
+    assert_eq!(original.user_name, RENAMED);
+
+    // A read of the original User settles inactivity without attributing the
+    // administrator's hold to a writer attempt or accepting a new login.
+    lab.leave_staff().await;
+    assert_eq!(lab.pass().await[&STAFF_ID], Status::Settled);
+    let done = lab.row(STAFF_ID).await.unwrap();
+    assert_eq!(done.attempts, before.attempts);
+    assert_eq!(done.desired, Desired::Suspended);
+    assert_eq!(done.completed_revision, Some(done.revision));
+    assert!(done.inactive_observed_at.is_some());
+    assert!(done.suspension_due_at.is_none());
+    assert_eq!(done.link().unwrap().provider_id, id);
+    assert_eq!(done.link().unwrap().confirmed_login, LOGIN);
+    let observed = done.confirmed.as_ref().unwrap();
+    assert_eq!(observed.login, RENAMED);
+    assert_eq!(observed.active, Some(false));
+    lab.restart();
+    assert_eq!(lab.pass().await[&STAFF_ID], Status::Settled);
+    assert_eq!(lab.row(STAFF_ID).await.unwrap(), done);
+
+    // The operator can distinguish a completed removal from a safe address.
+    let actor = lab.operator().await;
+    let mut tx = lab.server.read().await.unwrap();
+    let Reply::Explanation(Some(rows)) = admin::query(
+        &mut tx,
+        &actor,
+        DEST,
+        Query::Explain { person: SAM },
+        duration_from_epoch_now(),
+    )
+    .unwrap() else {
+        panic!("Expected an assignment explanation")
+    };
+    drop(tx);
+    let staff = rows.iter().find(|r| r.assignment == STAFF_ID).unwrap();
+    assert_eq!(staff.eligibility, Eligibility::ConfirmedRemoval);
+    assert_eq!(staff.action, kanidm_proto::scim_outbound::Action::NoChange);
+    assert_eq!(staff.issues, [Issue::DisputedLogin]);
+    assert!(!staff.outstanding);
+    assert_eq!(staff.observed_at, done.inactive_observed_at);
+
+    lab.modify(STAFF_GROUP, m_pres(Attribute::Member, &Value::ReferN(SAM)))
+        .await;
+    assert_eq!(lab.pass().await[&STAFF_ID], disputed);
+    assert_eq!((lab.forwarded("POST"), lab.forwarded("PATCH")), (1, 0));
+    assert_eq!(client.get(id).await.user.unwrap(), original);
+    assert_eq!(client.get(&owner.id).await.user.unwrap(), owner);
+}
+
+#[qs_test]
+async fn suspended_former_primary_reused_as_alias(server: &QueryServer) {
+    already_suspended(Lab::start(server, Behaviour::default()).await, Reuse::Alias).await;
+}
+
+#[qs_test]
+async fn suspended_former_primary_reused_as_login(server: &QueryServer) {
+    already_suspended(Lab::start(server, Behaviour::default()).await, Reuse::Login).await;
+}
+
+#[qs_test]
+async fn suspended_former_primary_is_only_a_contact_on_a_generic_provider(server: &QueryServer) {
+    let lab = Lab::configured(
+        server,
+        Behaviour::default(),
+        AddressPolicy::Generic,
+        ["@example.org", "@consulting.example.org"],
+    )
+    .await;
+    lab.designate_and_activate().await;
+    already_suspended(lab, Reuse::Contact).await;
+}
+
+#[qs_test]
+async fn former_primary_cannot_recover_an_uncertain_create(server: &QueryServer) {
+    let mut lab = Lab::start(server, Behaviour::default()).await;
+    lab.only_staff().await;
+    lab.proxy.inject(Fault::StallResponse);
+    tokio::select! {
+        report = lab.writer.reconcile(DEST) => panic!("Expected interrupted create: {report:?}"),
+        () = lab.proxy.stalled() => {}
+    }
+    // Only the proxy saw which User was created. The two lookups now point to
+    // different Users. Neither can be linked, even when suspension is due.
+    let id = lab.proxy.forwarded_creates()[0]
+        .resource_id
+        .clone()
+        .unwrap();
+    lab.fixture
+        .rename(&id, RENAMED, Some(&STAFF_ID.to_string()));
+    let other = lab.fixture.add_local_user(LOGIN, None);
+    let client = direct(&lab);
+    let original = client.get(&id).await.user.unwrap();
+    let owner = client.get(&other).await.user.unwrap();
+    lab.restart();
+    assert_eq!(lab.pass().await[&STAFF_ID], OUTSTANDING);
+    lab.leave_staff().await;
+    assert_eq!(lab.pass().await[&STAFF_ID], OUTSTANDING);
+    let row = lab.row(STAFF_ID).await.unwrap();
+    assert!(row.link().is_none());
+    assert!(row.pending_suspension());
+    assert_eq!((lab.forwarded("POST"), lab.forwarded("PATCH")), (1, 0));
+    assert_eq!(client.get(&id).await.user.unwrap(), original);
+    assert_eq!(client.get(&other).await.user.unwrap(), owner);
+}
+
+/// A replacement can even have matching login and externalId. The missing
+/// opaque ID must leave a visible, pending suspension after a restart.
+#[qs_test]
+async fn former_primary_on_a_replacement_user_does_not_transfer_the_link(server: &QueryServer) {
+    let mut lab = Lab::start(server, Behaviour::default()).await;
+    lab.only_staff().await;
+    assert_eq!(lab.pass().await[&STAFF_ID], Status::Settled);
+    let id = provider_id(&lab.row(STAFF_ID).await);
+    let external = STAFF_ID.to_string();
+    lab.fixture.remove(&external);
+    let other = lab.fixture.add_local_user(LOGIN, Some(&external));
+    assert_ne!(id, other);
+    let client = direct(&lab);
+    let replacement = client.get(&other).await.user.unwrap();
+
+    lab.leave_staff().await;
+    lab.restart();
+    assert_eq!(lab.pass().await[&STAFF_ID], issue(Issue::MissingLinkedUser));
+    let row = lab.row(STAFF_ID).await;
+    assert_eq!(provider_id(&row), id);
+    assert!(is_pending(&row));
+    assert_eq!((lab.forwarded("POST"), lab.forwarded("PATCH")), (1, 0));
+    assert_eq!(client.get(&other).await.user.unwrap(), replacement);
+}
+
+#[qs_test]
+async fn managed_alias_drift_waits_for_the_address_to_be_free(server: &QueryServer) {
+    let mut lab = Lab::start(server, Behaviour::default()).await;
+    lab.only_staff().await;
+    let alias = "staff@consulting.example.org";
+    set_staff_alias(server, alias).await;
+    assert_eq!(lab.pass().await[&STAFF_ID], Status::Settled);
+    let id = provider_id(&lab.row(STAFF_ID).await);
+    let client = direct(&lab);
+    let remove = json!([{"op": "remove", "path": format!(r#"emails[value eq "{alias}"]"#)}]);
+    lab.fixture.add_local_alias(&id, "local@example.org");
+    let changed = edit(&client, &id, remove.clone()).await;
+    let other = lab
+        .fixture
+        .add_local_user("other@consulting.example.org", None);
+    let owner = edit(
+        &client,
+        &other,
+        json!([{"op": "add", "path": "emails", "value": [{"value": alias}]}]),
+    )
+    .await;
+    lab.restart();
+    assert_eq!(lab.pass().await[&STAFF_ID], issue(Issue::AliasConflict));
+    assert_eq!(lab.forwarded("PATCH"), 0);
+    assert_eq!(client.get(&id).await.user.unwrap(), changed);
+    assert_eq!(client.get(&other).await.user.unwrap(), owner);
+
+    let released = edit(&client, &other, remove).await;
+    // Reconcile once, then check that the restored route needs no further write.
+    for _ in 0..2 {
+        assert_eq!(lab.pass().await[&STAFF_ID], Status::Settled);
+        assert_eq!((lab.forwarded("POST"), lab.forwarded("PATCH")), (1, 1));
+    }
+    assert_eq!(
+        client.get(&id).await.user.unwrap().aliases,
+        BTreeSet::from(["local@example.org".into(), alias.into()])
+    );
+    assert_eq!(client.get(&other).await.user.unwrap(), released);
+    assert_eq!(
+        lab.row(STAFF_ID).await.unwrap().managed_aliases[&STAFF_GROUP],
+        alias
+    );
+}

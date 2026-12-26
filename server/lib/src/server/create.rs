@@ -26,6 +26,7 @@ impl QueryServerWriteTransaction<'_> {
         let candidates: Vec<Entry<EntryInit, EntryNew>> = ce.entries.clone();
 
         self.guard_oauth2_policies(&ce.ident, candidates.iter())?;
+        self.guard_outbound_records(&ce.ident, candidates.iter())?;
         // Do we have rights to perform these creates?
         // create_allow_operation
         let access = self.get_accesscontrols();

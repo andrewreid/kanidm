@@ -1,0 +1,195 @@
+//! Isolates a destination that fails as a whole, and finds out when it works again.
+//!
+//! The quarantine is in the replicated directory, so it also lasts through a restart and a
+//! handover. [`Writer::check`] enforces it before every request.
+
+use super::*;
+
+pub(super) const UNAUTHORIZED: u16 = 401;
+const FORBIDDEN: u16 = 403;
+const REQUEST_TIMEOUT: u16 = 408;
+
+/// Why a read failed, if that can apply to the whole destination.
+pub(super) fn failure(error: &ReadError) -> Option<FailureReason> {
+    match error {
+        ReadError::NotSent => Some(FailureReason::Unreachable),
+        ReadError::Interrupted => Some(FailureReason::Unavailable),
+        ReadError::Status(error) => match error.status {
+            UNAUTHORIZED => Some(FailureReason::CredentialRejected),
+            FORBIDDEN | REQUEST_TIMEOUT | 500.. => Some(FailureReason::Unavailable),
+            _ => None,
+        },
+        // The provider processed the request, even if the result can't be used.
+        ReadError::Cached
+        | ReadError::TooLarge
+        | ReadError::Malformed
+        | ReadError::FilterIgnored
+        | ReadError::Inconsistent => None,
+    }
+}
+
+impl Writer {
+    /// Check the credential and connection with a read, even during a quarantine. This changes
+    /// nothing at the provider.
+    ///
+    /// The caller must check the operator's authority over the credential. If this succeeds then
+    /// the next pass can start.
+    pub async fn check_destination(&self, destination: Uuid) -> Result<(), Stopped> {
+        let _pass = self.lock(destination).await;
+        self.check_now(destination).await?;
+        self.server.scim_outbound_wake().notify_one();
+        Ok(())
+    }
+
+    /// Return an error for as long as the destination must stay quarantined.
+    pub(super) async fn end_quarantine(&self, destination: Uuid) -> Result<(), Stopped> {
+        let mut tx = self.server.read().await?;
+        let config = Config::read(&mut tx, destination)?;
+        let health = Health::read(&mut tx, destination)?;
+        drop(tx);
+        match health.quarantine() {
+            None => Ok(()),
+            Some(quarantine) if quarantine.is_due(&config, now_seconds()) => {
+                self.check_now(destination).await
+            }
+            Some(quarantine) => Err(Stopped::Quarantined(quarantine.next_check_at)),
+        }
+    }
+
+    async fn check_now(&self, destination: Uuid) -> Result<(), Stopped> {
+        let session = self.open(destination, Purpose::Check).await?;
+        if let Err(stopped) = self.contact(&session).await {
+            self.record_failure(destination, session.revision, &stopped)
+                .await;
+            return Err(stopped);
+        }
+        let mut tx = self.write().await?;
+        let mut health = Health::read(&mut tx, destination)?;
+        let config = Config::read(&mut tx, destination)?;
+        self.check_config(&session, tx.scim_outbound_replica(), &config, &health)?;
+        if health.quarantine().is_some() {
+            info!(%destination, "The outbound SCIM destination answers again");
+            health.answered();
+            health.save(&mut tx, destination)?;
+            tx.commit()?;
+        }
+        Ok(())
+    }
+
+    /// Whether the provider answers anything. A provider can fail to list Users, but still find a
+    /// single one. That is enough for a suspension.
+    pub(super) async fn contact(&self, session: &Session) -> Result<(), Stopped> {
+        let mut tx = self.check(session).await?;
+        let linked = Config::assignments(&mut tx, session.destination)?
+            .values()
+            .find_map(|row| ProviderId::new(row.link()?.provider_id));
+        drop(tx);
+
+        // Nothing has this identifier, so the answer is small.
+        let id = session.destination.to_string();
+        let lookup = session
+            .client
+            .lookup_checked(Query::ExternalId(&id), || async {
+                self.check(session).await.map(drop)
+            })
+            .await?;
+        let Some(reason) = lookup.users.err().as_ref().and_then(failure) else {
+            return Ok(());
+        };
+        if let (FailureReason::Unavailable, Some(linked)) = (reason, linked) {
+            drop(self.check(session).await?);
+            match session.client.read(&linked).await {
+                Ok(_) => return Ok(()),
+                Err(error) if failure(&error).is_none() => return Ok(()),
+                Err(error) => check_read(&error)?,
+            }
+        }
+        Err(reason.into())
+    }
+
+    /// Record the result of a pass, for operators and for a quarantine. The caller must still hold
+    /// the destination's lock.
+    pub(super) async fn record_health(&self, destination: Uuid, report: &Report) {
+        // A failed quarantine check already recorded its own observation.
+        let Some(revision) = report.revision else {
+            return;
+        };
+        match &report.stopped {
+            Some(stopped) => self.record_failure(destination, revision, stopped).await,
+            None => self.save_health(destination, revision, Ok(report)).await,
+        }
+    }
+
+    /// The same for a request outside of a pass, if it failed. A success of only one request
+    /// doesn't show that everything works.
+    pub(super) async fn record_failure(
+        &self,
+        destination: Uuid,
+        revision: Uuid,
+        stopped: &Stopped,
+    ) {
+        let reason = match stopped {
+            Stopped::CredentialRejected => FailureReason::CredentialRejected,
+            Stopped::Unreachable => FailureReason::Unreachable,
+            Stopped::Unavailable => FailureReason::Unavailable,
+            // The provider had no part in this.
+            _ => return,
+        };
+        self.save_health(destination, revision, Err(reason)).await;
+    }
+
+    async fn save_health(
+        &self,
+        destination: Uuid,
+        revision: Uuid,
+        result: Result<&Report, FailureReason>,
+    ) {
+        if let Err(err) = self.try_save_health(destination, revision, result).await {
+            error!(%destination, ?err, "Failed to record the state of outbound SCIM");
+        }
+    }
+
+    async fn try_save_health(
+        &self,
+        destination: Uuid,
+        revision: Uuid,
+        result: Result<&Report, FailureReason>,
+    ) -> Result<(), Stopped> {
+        let mut tx = self.write().await?;
+        let config = Config::read(&mut tx, destination)?;
+        // Rotation or redesignation supersedes observations from an older session.
+        if config.revision != revision {
+            return Ok(());
+        }
+        let saved = Health::read(&mut tx, destination)?;
+        // Another writer's records are not ours to change.
+        self.designation(tx.scim_outbound_replica(), &config)?;
+
+        let mut health = saved.clone();
+        let now = now_seconds();
+        match result {
+            Err(reason) => {
+                if health.fail(reason, &config, now) {
+                    error!(%destination, ?reason, "Quarantined an outbound SCIM destination");
+                }
+            }
+            Ok(report) => {
+                health.held = report
+                    .assignments
+                    .values()
+                    .filter(|status| **status != Status::Settled)
+                    .count();
+                health.unresolved = report.unresolved;
+                if let Some(failure) = health.finish(report.complete, now) {
+                    let failing_since = failure.first_at;
+                    info!(%destination, failing_since, "An outbound SCIM destination recovered");
+                }
+            }
+        }
+        if health.differs(&saved) {
+            health.save(&mut tx, destination)?;
+            tx.commit()?;
+        }
+        Ok(())
+    }
+}

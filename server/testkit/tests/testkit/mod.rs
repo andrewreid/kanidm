@@ -15,6 +15,7 @@ mod oauth2_registration_test;
 mod oauth2_test;
 mod person;
 mod proto_v1_test;
+mod scim_outbound;
 mod scim_test;
 mod service_account;
 mod session;

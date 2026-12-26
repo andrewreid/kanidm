@@ -1793,6 +1793,54 @@ async fn eligibility_is_an_additional_check(idms: &IdmServer, _delayed: &mut Idm
     ));
 }
 
+/// A shared directory change must publish grant revocation before waking the SCIM writer.
+#[qs_test(oauth2_dcr_test_fixture = true)]
+async fn eligibility_revocation_publishes_before_outbound_wake(server: &QueryServer) {
+    let ct = duration_from_epoch_now();
+    let idms = replica(server).await;
+    let logins = setup(&idms, ct).await;
+    enable(&idms, &logins, SERVICE, [STAFF], ct).await;
+    modify(&idms, STAFF, join(SAM), ct).await;
+    let client_id = register(&idms, ct).await;
+    let tokens = connect(&idms, &logins.sam, &client_id, ct).await;
+    let wake = server.scim_outbound_wake();
+    // Consume the coalesced notifications from fixture construction and approval.
+    tokio::time::timeout(Duration::from_millis(50), wake.notified())
+        .await
+        .unwrap();
+
+    let removal = ModifyList::new_list(vec![leave(SAM)]);
+    let mut tx = idms.proxy_write(ct).await.unwrap();
+    tx.qs_write.internal_modify_uuid(STAFF, &removal).unwrap();
+    drop(tx);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(10), wake.notified())
+            .await
+            .is_err()
+    );
+    assert!(is_active(&idms, &tokens, ct).await);
+
+    let mut tx = idms.proxy_write(ct).await.unwrap();
+    tx.qs_write.internal_modify_uuid(STAFF, &removal).unwrap();
+    // Uncommitted membership changes cannot wake an observer.
+    assert!(
+        tokio::time::timeout(Duration::from_millis(10), wake.notified())
+            .await
+            .is_err()
+    );
+    tx.commit().unwrap();
+    tokio::time::timeout(Duration::from_millis(50), wake.notified())
+        .await
+        .unwrap();
+    // A fresh outer IDM reader sees the revoked grant after the notification.
+    // This also requires all directory/cache transaction tickets to be released.
+    assert!(
+        !tokio::time::timeout(Duration::from_secs(1), is_active(&idms, &tokens, ct))
+            .await
+            .unwrap()
+    );
+}
+
 /// Each kind of membership counts alone, and only losing the last one ends the grants.
 #[idm_test(oauth2_dcr_test_fixture = true)]
 async fn losing_the_last_path_is_permanent(idms: &IdmServer, _delayed: &mut IdmServerDelayed) {

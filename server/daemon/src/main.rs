@@ -37,8 +37,9 @@ use kanidmd_core::{
     create_server_core, dbscan_get_id2entry_core, dbscan_list_id2entry_core,
     dbscan_list_index_analysis_core, dbscan_list_index_core, dbscan_list_indexes_core,
     dbscan_list_quarantined_core, dbscan_quarantine_id2entry_core, dbscan_restore_quarantined_core,
-    domain_rename_core, reindex_server_core, restore_server_core, vacuum_server_core,
-    verify_server_core, CoreAction,
+    domain_rename_core, reindex_server_core, restore_server_core,
+    scim_outbound::ActivationStore,
+    vacuum_server_core, verify_server_core, CoreAction,
 };
 use kanidmd_lib::{
     be::{
@@ -581,7 +582,13 @@ async fn start_daemon(opt: KanidmdParser, config: Configuration) -> ExitCode {
             commands: DbCommands::DcrRecovery { .. }
         }
     );
-    let offline_local_metadata = dcr_recovery_command;
+    let offline_local_metadata = dcr_recovery_command
+        || matches!(
+            opt.commands,
+            KanidmdOpt::Database {
+                commands: DbCommands::MarkScimRestored
+            }
+        );
     let telemetry = if offline_local_metadata {
         &None
     } else {
@@ -1170,10 +1177,26 @@ async fn kanidm_main(config: Configuration, opt: KanidmdParser) -> ExitCode {
             commands: DbCommands::Restore(ropt),
         } => {
             info!("Running in restore mode ...");
-            if let Err(error) = restore_server_core(&config, &ropt.path).await {
-                error!(?error, "Database restore failed");
+            if let Err(err) = restore_server_core(&config, &ropt.path).await {
+                error!(?err, "Database restore failed");
                 return ExitCode::FAILURE;
             }
+        }
+        KanidmdOpt::Database {
+            commands: DbCommands::MarkScimRestored,
+        } => {
+            let Some(database) = config.db_path.as_deref() else {
+                error!("An on-disk database is required to deactivate a host copy");
+                return ExitCode::FAILURE;
+            };
+            if let Err(err) = ActivationStore::mark_host_copy_restored(database) {
+                error!(
+                    ?err,
+                    "Could not verify outbound SCIM deactivation. Keep the copy offline"
+                );
+                return ExitCode::FAILURE;
+            }
+            info!("Cleared local outbound SCIM activations and verified the restore marker. Keep provider access blocked during recovery");
         }
         KanidmdOpt::Database {
             commands: DbCommands::DcrRecovery { command },

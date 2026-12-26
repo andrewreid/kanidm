@@ -57,6 +57,10 @@ enum DbCommands {
     #[clap(name = "restore")]
     /// Restore the database content (offline)
     Restore(RestoreOpt),
+    /// Clear local outbound SCIM activations on a stopped host copy before first boot.
+    /// Keep provider access blocked until the previous writer is isolated and recovery is reviewed.
+    #[clap(name = "mark-scim-restored")]
+    MarkScimRestored,
     #[clap(name = "verify")]
     /// Verify database and entity consistency.
     Verify,
