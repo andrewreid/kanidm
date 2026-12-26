@@ -1,8 +1,9 @@
 # Outbound SCIM extraction provenance
 
-This downstream-only final-tree extraction targets `andrewreid/kanidm` master `01b24a46f81e859ec6159d3dd06e27367634be83` (1.13.0-dev).
+This downstream-only final-tree extraction started from `andrewreid/kanidm` master `01b24a46f81e859ec6159d3dd06e27367634be83` (1.13.0-dev).
+The current target baseline is master `2610d7c38a20f4a099c23da12a737f49da424a11`, including the merged transaction-publication fix from PR #17.
 The authoritative source is the local integration commit `60a8f5af773c21c74870a78dae4627ce6ebd3f3f` on `scim/stage3-integration`, descended from `88e50153753e97b9867694170b1d84ebde3660ac`.
-No upstream commits are imported or rebased by this change. Existing baseline history, MPL 2.0 licence and notices remain intact.
+No upstream commits are imported or rebased by this change. Current downstream master was merged with its history intact; MPL 2.0 licence and notices remain intact.
 The source branch and original commits remain available locally; this manifest records their exact identities without claiming new authorship.
 
 The dedicated SCIM protocol, evaluator, durable storage, ACPs, provider client, writer, API, browser, testkit and restore files are copied from the source final tree.
@@ -14,6 +15,36 @@ No release target or replication limit is raised, and no provider, cluster or pr
 
 The source had 219 changed paths and 75,344 insertions against its merge base. This extraction is independently validated; historical combined-tree passes and disposable host/provider/browser rehearsals are not current extraction evidence.
 AI tools (OpenAI Codex and Claude) materially assisted source implementation, extraction, tests and review. Human maintainer security/schema review, merge, release and activation remain required.
+
+## Reviewed fix wave and baseline merge
+
+The five reviewed fix lanes were integrated as original commits in the order below, with `git cherry-pick -x` recording each origin. Local dependency copies were excluded. Each final owner range and follow-up delta received an exact Claude Opus 5.6 review at high effort in the maintainer's local review record; this supports the required human review and does not replace it.
+
+The fix wave retains durable confirmed-removal evidence for uncertain creates and alias updates, repairs absent selectors without granting access to hidden live sources, reapproves current mapping authority without changing assignment identities, and exposes an explicit effective enable/recovery capability. Worker fixes preserve read backoff, independent-destination progress, coherent time and validity scheduling, final caller revalidation and shutdown errors. Browser fixes preserve mutation errors and announcements, permission gates and confirmation evidence. Restore preflights unavailable input before invalidation and returns failures through the real CLI, while persistent-lock compatibility remains intact.
+
+After the 19 fix commits, current master `2610d7c38a20f4a099c23da12a737f49da424a11` was merged as `dbec2638251bc21b520f907b1aff7ea69397935f`. Two conflicts were resolved: the library manifest keeps the union of SCIM test dependencies with one `tempfile` entry; the query transaction retains PR #17's prepared owner, durable/backend and outer-cache publication, then releases both transaction tickets before notifying the SCIM worker. No DCR, relay or private-profile code was imported. The generic transaction fix is inherited baseline behavior, not a second implementation in this SCIM change.
+
+| Lane | Reviewed original | Integrated commit |
+| --- | --- | --- |
+| shared | `6a6dc47479d93bd8cdcd5ecc642e38e3da445661` | `cd7bd0af406c7912d1926ec4fa1417c58f04349e` |
+| shared | `810b4ed62477ddb57c6de206d96d44bf9433f6b3` | `72cc156094220f33a9cf8d0cf5cecc0fc5068911` |
+| shared | `447c8f4c4b26c46b54a14a82a2526358055ddc01` | `a008f4a717d8fbcb06d02ab48b36d0f072d202b7` |
+| intent | `1b764890aa119479362d597e8a85a466aa799327` | `2cf38be31f2362ca7e4df272c89e1db7efc86078` |
+| dependencies | `259a1ebee6cb96bb22d90c6ab200abbae8eca716` | `67945f2fa203c9701eb028a665fe503944ea8576` |
+| dependencies | `bd234cd2e682f8ef6ec4e6824928a066a40b410d` | `94d3119d4321fc5a72249f87d6833482e4794cc5` |
+| worker | `66bf594e2e8a3a3c9e3605a2f3556675e7429b8b` | `10cd114fc79a80ed416daf651886402eaf6ff97e` |
+| worker | `e5594fd47dc287455d165e1ba2715ce1d7fb2bfa` | `5042b9e87cf6ed8dd15ade7a37fc7ef53b9d8592` |
+| worker | `4235c4f744c73f06126b9cb903297dcd150a0ce7` | `f4ae9d22ff75e22d018f2b5b0f535b9f4b1f2f58` |
+| worker | `0de37220a646302d776fbc1adc86f25327d60ab5` | `1446989291bba98ee6e5fb1a407398be7b01580a` |
+| admin | `180a871ce06f91f108552500f12ef88253a42f54` | `50a25b64534886f34aa03761e8d77f88f70cfc95` |
+| admin | `0b722b0225e672ec0ca27498474621d715b3ec6d` | `6121e1c6d1de95892131a79f0d156aa4144bcd6e` |
+| admin | `3148db1d228409593dc55cb9f68ca8aafa189a87` | `324af735137dba67f85c6d74244c59cbf7feb1d3` |
+| admin | `3d166271881b999bbc9d9fc8e0cb526f14120635` | `20161ac4e801151a2f2ec3b8ea8d1a4f2c15493a` |
+| admin | `82cce4c6d36549294b5d52e5db9a58acb74d792b` | `ea8095462462d879ed290d7725aea47ef0e8432e` |
+| ui | `7c19884d418decf9e6800131ee0c96de355a31e0` | `c2b83fa056b1c2ee86e06e68ef32d541921a603e` |
+| ui | `7b53a29b74c581fb5fb7a0cad160684c179c1073` | `b9ba0cf37992f2c9f3f107228f0a4fe36866e8ce` |
+| ui | `46052fd479c39911cdac85cfaf74955d720c8430` | `6af7e1b904688591b46e02d1af6d2ffefbc31947` |
+| ui | `dc46fe74ee5b54f7359f042acd91f664454ecb06` | `726196183341453cd3e697b74d5244cd9ffe5d08` |
 
 ## Source commit record
 
