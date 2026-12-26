@@ -37,8 +37,9 @@ use kanidmd_core::{
     create_server_core, dbscan_get_id2entry_core, dbscan_list_id2entry_core,
     dbscan_list_index_analysis_core, dbscan_list_index_core, dbscan_list_indexes_core,
     dbscan_list_quarantined_core, dbscan_quarantine_id2entry_core, dbscan_restore_quarantined_core,
-    domain_rename_core, reindex_server_core, restore_server_core, vacuum_server_core,
-    verify_server_core, CoreAction,
+    domain_rename_core, reindex_server_core, restore_server_core,
+    scim_outbound::ActivationStore,
+    vacuum_server_core, verify_server_core, CoreAction,
 };
 use serde::Serialize;
 use sketching::{pipeline::TracingPipelineGuard, tracing_forest::util::*};
@@ -493,19 +494,27 @@ async fn scripting_command(cmd: ScriptingCommand, config: Configuration) -> Exit
 
 // We have to do this because we can't use tracing until we've started the logging pipeline, and we can't start the logging pipeline until the tokio runtime's doing its thing.
 async fn start_daemon(opt: KanidmdParser, config: Configuration) -> ExitCode {
-    // if we have a server config and it has an OTEL URL, then we'll start the logging pipeline now.
-
-    // TODO: only send to stderr when we're not in a TTY
-    let (provider, logging_subscriber) = match sketching::pipeline::start_logging_pipeline(
-        &config.otel_grpc_endpoint,
-        config.log_level,
-    ) {
-        Err(err) => {
-            eprintln!("Error starting logger - {err:} - Bailing on startup!");
-            return ExitCode::FAILURE;
+    // Local metadata maintenance must stay offline, including any telemetry exporter.
+    let offline_local_metadata = matches!(
+        opt.commands,
+        KanidmdOpt::Database {
+            commands: DbCommands::MarkScimRestored
         }
-        Ok(val) => val,
+    );
+    let telemetry = if offline_local_metadata {
+        &None
+    } else {
+        &config.otel_grpc_endpoint
     };
+
+    let (provider, logging_subscriber) =
+        match sketching::pipeline::start_logging_pipeline(telemetry, config.log_level) {
+            Err(err) => {
+                eprintln!("Error starting logger - {err:} - Bailing on startup!");
+                return ExitCode::FAILURE;
+            }
+            Ok(val) => val,
+        };
 
     if let Err(err) = tracing::subscriber::set_global_default(logging_subscriber).map_err(|err| {
         eprintln!("Error starting logger - {err:} - Bailing on startup!");
@@ -530,7 +539,7 @@ async fn start_daemon(opt: KanidmdParser, config: Configuration) -> ExitCode {
         return err;
     };
 
-    if let Some(db_path) = config.db_path.as_ref() {
+    let database = if let Some(db_path) = config.db_path.as_ref() {
         let db_pathbuf = db_path.to_path_buf();
         // We can't check the db_path permissions because it may not exist yet!
         if let Some(db_parent_path) = db_pathbuf.parent() {
@@ -571,32 +580,74 @@ async fn start_daemon(opt: KanidmdParser, config: Configuration) -> ExitCode {
                 warn!("WARNING: DB folder {} has 'everyone' permission bits in the mode. This could be a security risk ...", db_par_path_buf.to_str().unwrap_or("invalid file path"));
             }
         }
+        db_path
     } else {
         error!("No db_path set in configuration, server startup will FAIL!");
         return ExitCode::FAILURE;
-    }
+    };
 
-    let lock_was_setup = match &opt.commands {
+    // Keep the file open through shutdown. Leave the lock file in place so that
+    // contenders always lock the same file, even across process restarts.
+    let _database_lock = match &opt.commands {
         // we aren't going to touch the DB so we can carry on
         KanidmdOpt::ShowReplicationCertificate
+        | KanidmdOpt::ShowReplicationCertificateMetadata
+        | KanidmdOpt::DomainSettings {
+            commands:
+                DomainSettingsCmds::Show
+                | DomainSettingsCmds::UpgradeCheck
+                | DomainSettingsCmds::Raise
+                | DomainSettingsCmds::Remigrate { .. },
+        }
+        | KanidmdOpt::CertGenerate
         | KanidmdOpt::RenewReplicationCertificate
         | KanidmdOpt::RefreshReplicationConsumer { .. }
         | KanidmdOpt::ResumeSchemaPublication { .. }
         | KanidmdOpt::RecoverAccount { .. }
         | KanidmdOpt::DisableAccount { .. } => None,
         _ => {
-            // Okay - Lets now create our lock and go.
-            #[allow(clippy::expect_used)]
-            let klock_path = match config.db_path.clone() {
-                Some(val) => val.with_extension("klock"),
-                None => std::env::temp_dir().join("kanidmd.klock"),
+            // A maintenance user can reuse an existing lock. Only the owner of an
+            // existing database should create a persistent lock or a host-copy marker.
+            let can_create = match metadata(database) {
+                Ok(db) => {
+                    if offline_local_metadata && !db.is_file() {
+                        error!("Offline local maintenance requires an existing database file");
+                        return ExitCode::FAILURE;
+                    }
+                    #[cfg(unix)]
+                    {
+                        db.uid() == get_effective_uid()
+                    }
+                    #[cfg(not(unix))]
+                    {
+                        true
+                    }
+                }
+                Err(err)
+                    if !offline_local_metadata && err.kind() == std::io::ErrorKind::NotFound =>
+                {
+                    true
+                }
+                Err(err) => {
+                    error!(?err, "Unable to inspect the configured database");
+                    return ExitCode::FAILURE;
+                }
             };
-
-            let flock = match File::create(&klock_path) {
+            if offline_local_metadata && !can_create {
+                error!("Run offline local maintenance as the database owner");
+                return ExitCode::FAILURE;
+            }
+            let klock_path = database.with_extension("klock");
+            let flock = match File::options()
+                .write(true)
+                .create(can_create)
+                .truncate(false)
+                .open(&klock_path)
+            {
                 Ok(flock) => flock,
                 Err(err) => {
                     error!(
-                        "ERROR: Refusing to start - unable to create kanidmd exclusive lock at {}",
+                        "Unable to open the exclusive lock at {}. Run maintenance as the database owner. If ownership changed, stop all database processes and check the owner and permissions of the database and its lock file. Do not delete the lock file",
                         klock_path.display()
                     );
                     error!(?err);
@@ -616,23 +667,11 @@ async fn start_daemon(opt: KanidmdParser, config: Configuration) -> ExitCode {
                 }
             };
 
-            Some(klock_path)
+            Some(flock)
         }
     };
 
-    let result_code = kanidm_main(config, opt).await;
-
-    if let Some(klock_path) = lock_was_setup {
-        if let Err(reason) = std::fs::remove_file(&klock_path) {
-            warn!(
-                ?reason,
-                "WARNING: Unable to clean up kanidmd exclusive lock at {}",
-                klock_path.display()
-            );
-        }
-    }
-
-    result_code
+    kanidm_main(config, opt).await
 }
 
 fn main() -> ExitCode {
@@ -952,6 +991,22 @@ async fn kanidm_main(config: Configuration, opt: KanidmdParser) -> ExitCode {
         } => {
             info!("Running in restore mode ...");
             restore_server_core(&config, &ropt.path).await;
+        }
+        KanidmdOpt::Database {
+            commands: DbCommands::MarkScimRestored,
+        } => {
+            let Some(database) = config.db_path.as_deref() else {
+                error!("An on-disk database is required to deactivate a host copy");
+                return ExitCode::FAILURE;
+            };
+            if let Err(err) = ActivationStore::mark_host_copy_restored(database) {
+                error!(
+                    ?err,
+                    "Could not verify outbound SCIM deactivation. Keep the copy offline"
+                );
+                return ExitCode::FAILURE;
+            }
+            info!("Cleared local outbound SCIM activations and verified the restore marker. Keep provider access blocked during recovery");
         }
         KanidmdOpt::ResumeSchemaPublication { verified_hash } => {
             return submit_admin_req_human(

@@ -25,6 +25,7 @@ impl QueryServerWriteTransaction<'_> {
         // change id so we can track what's happening.
         let candidates: Vec<Entry<EntryInit, EntryNew>> = ce.entries.clone();
 
+        self.guard_outbound_records(&ce.ident, candidates.iter())?;
         // Do we have rights to perform these creates?
         // create_allow_operation
         let access = self.get_accesscontrols();

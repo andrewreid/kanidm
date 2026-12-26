@@ -1,0 +1,396 @@
+//! Quarantine, planned handover, status and the background task.
+
+use super::*;
+use exporter::Monitor;
+use fixture::Outage;
+
+const OTHER_DEST: Uuid = uuid!("20b251c4-f496-4b05-9429-71296e73ce06");
+
+impl Lab {
+    async fn health(&self) -> Health {
+        let mut tx = self.server.read().await.unwrap();
+        Health::read(&mut tx, DEST).unwrap()
+    }
+
+    async fn stopped(&self) -> Option<Stopped> {
+        self.writer.reconcile(DEST).await.stopped
+    }
+
+    /// Install the same credential again, as if it were a new one.
+    async fn rotate(&self) {
+        let mut tx = write(&self.server).await;
+        let token = self.proxy.credential().expose().to_string();
+        change(&mut tx, Change::Credential(Some(token)));
+        tx.commit().unwrap();
+    }
+
+    /// End Sam's only path to Consulting, without changing the configuration.
+    async fn leave_consulting(&self) {
+        self.modify(CONTRACTORS, m_purge(Attribute::Member)).await;
+    }
+
+    async fn assert_quarantined(&self) {
+        let requests = self.proxy.events().len();
+        assert!(matches!(
+            self.stopped().await,
+            Some(Stopped::Quarantined(_))
+        ));
+        assert_eq!(self.proxy.events().len(), requests);
+    }
+}
+
+#[qs_test]
+async fn rejected_credential_is_quarantined_until_it_works(server: &QueryServer) {
+    let mut lab = Lab::start(server, Behaviour::default()).await;
+    lab.pass().await;
+    let completed_at = lab.health().await.completed_at;
+    assert!(completed_at.is_some());
+    let token = lab.fixture.replace_token("another-token");
+    assert_eq!(lab.stopped().await, Some(Stopped::CredentialRejected));
+    let first_at = lab.health().await.failure.unwrap().first_at;
+
+    // Sam leaves during the quarantine. The suspension can't be sent, but it is recorded.
+    lab.leave_consulting().await;
+    for _ in 0..2 {
+        lab.assert_quarantined().await;
+        // A restart changes nothing.
+        lab.restart();
+    }
+    let row = lab.row(CONSULTING_ID).await;
+    assert!(is_pending(&row));
+    let due_at = row.unwrap().suspension_due_at;
+    assert!(due_at.is_some());
+
+    // A new credential is checked at once, with a single request. This one is wrong too.
+    let requests = lab.proxy.events().len();
+    lab.rotate().await;
+    assert_eq!(lab.stopped().await, Some(Stopped::CredentialRejected));
+    assert_eq!(lab.proxy.events().len(), requests + 1);
+    lab.assert_quarantined().await;
+    let health = lab.health().await;
+    assert_eq!(health.failure.unwrap().first_at, first_at);
+    assert_eq!(health.completed_at, completed_at);
+    assert_eq!(
+        lab.row(CONSULTING_ID).await.unwrap().suspension_due_at,
+        due_at
+    );
+    assert_eq!(lab.forwarded("PATCH"), 0);
+
+    lab.fixture.replace_token(&token);
+    lab.assert_quarantined().await;
+    let requests = lab.proxy.events().len();
+    lab.rotate().await;
+    let statuses = lab.pass().await;
+    assert_eq!(statuses.get(&CONSULTING_ID), Some(&Status::Settled));
+    let row = lab.row(CONSULTING_ID).await;
+    assert_eq!(active(&row), Some(false));
+    assert_eq!(row.unwrap().suspension_due_at, None);
+    assert_eq!(lab.health().await.failure, None);
+    // The suspension came right after the check, and before the inventory.
+    let methods: Vec<_> = lab.proxy.events()[requests..]
+        .iter()
+        .filter_map(|event| event.method.clone())
+        .collect();
+    assert_eq!(methods[..3], ["GET", "GET", "PATCH"]);
+}
+
+/// An outage has to persist before it is a quarantine. The first time of the failure stays the
+/// same until a whole pass succeeds.
+#[qs_test]
+async fn persistent_outage_is_quarantined(server: &QueryServer) {
+    let lab = Lab::start(server, Behaviour::default()).await;
+    lab.pass().await;
+    let outage = |outage| {
+        lab.fixture
+            .set_behaviour(|behaviour| behaviour.outage = outage)
+    };
+    outage(Outage::Everything);
+    for count in 1..=3 {
+        assert_eq!(lab.stopped().await, Some(Stopped::Unavailable));
+        let health = lab.health().await;
+        assert_eq!(health.failure.as_ref().unwrap().count, count);
+        assert_eq!(health.quarantine().is_some(), count == 3);
+    }
+    lab.assert_quarantined().await;
+    let first_at = lab.health().await.failure.unwrap().first_at;
+
+    // An operator's check ends the quarantine, but not the failure.
+    assert_eq!(
+        lab.writer.check_destination(DEST).await,
+        Err(Stopped::Unavailable)
+    );
+    lab.assert_quarantined().await;
+    outage(Outage::None);
+    assert_eq!(lab.writer.check_destination(DEST).await, Ok(()));
+    let health = lab.health().await;
+    assert!(health.quarantine().is_none());
+    assert_eq!(health.failure.unwrap().first_at, first_at);
+
+    // It fails again at once, so it is quarantined at once.
+    outage(Outage::Everything);
+    assert_eq!(lab.stopped().await, Some(Stopped::Unavailable));
+    lab.assert_quarantined().await;
+    assert_eq!(lab.health().await.failure.unwrap().first_at, first_at);
+
+    outage(Outage::None);
+    lab.writer.check_destination(DEST).await.unwrap();
+    assert_eq!(lab.stopped().await, None);
+    assert_eq!(lab.health().await.failure, None);
+}
+
+/// The provider can't list Users, but it still accepts a suspension. That isn't a quarantine.
+#[qs_test]
+async fn failing_lists_do_not_stop_suspensions(server: &QueryServer) {
+    let lab = Lab::start(server, Behaviour::default()).await;
+    lab.pass().await;
+    let completed_at = lab.health().await.completed_at;
+    lab.fixture
+        .set_behaviour(|behaviour| behaviour.outage = Outage::Lists);
+    for _ in 0..4 {
+        assert_eq!(lab.stopped().await, None);
+    }
+    lab.leave_consulting().await;
+    let statuses = lab.pass().await;
+    assert_eq!(statuses.get(&CONSULTING_ID), Some(&Status::Settled));
+    assert!(matches!(
+        statuses.get(&STAFF_ID),
+        Some(Status::Held(Hold::Issues(_)))
+    ));
+    assert_eq!(lab.forwarded("PATCH"), 1);
+    let health = lab.health().await;
+    assert_eq!(health.failure, None);
+    assert_eq!((health.held, health.completed_at), (1, completed_at));
+}
+
+/// Sam is removed and purged before the provider accepts the suspension.
+#[qs_test]
+async fn suspension_stays_due_after_a_purge(server: &QueryServer) {
+    let lab = Lab::start(server, Behaviour::default()).await;
+    lab.pass().await;
+    let token = lab.fixture.replace_token("another-token");
+    lab.stopped().await;
+    let mut tx = write(server).await;
+    tx.internal_delete_uuid(SAM).unwrap();
+    tx.commit().unwrap();
+    lab.assert_quarantined().await;
+
+    let now = duration_from_epoch_now();
+    for age in [2, 4] {
+        let mut tx = server
+            .write(now + Duration::from_secs(CHANGELOG_MAX_AGE * age))
+            .await
+            .unwrap();
+        tx.purge_recycled().unwrap();
+        tx.purge_tombstones().unwrap();
+        tx.commit().unwrap();
+    }
+    let mut tx = server.read().await.unwrap();
+    assert!(tx.internal_search_all_uuid(SAM).is_err());
+    drop(tx);
+
+    lab.fixture.replace_token(&token);
+    lab.rotate().await;
+    lab.pass().await;
+    for id in [STAFF_ID, CONSULTING_ID] {
+        let row = lab.row(id).await;
+        assert_eq!(active(&row), Some(false));
+        assert!(!is_pending(&row));
+    }
+    assert_eq!(lab.forwarded("PATCH"), 2);
+}
+
+/// An administrator suspends the User first, so nothing is left to do.
+#[qs_test]
+async fn suspension_by_an_administrator_is_not_overdue(server: &QueryServer) {
+    let lab = Lab::start(server, Behaviour::default()).await;
+    lab.pass().await;
+    let id = provider_id(&lab.row(CONSULTING_ID).await);
+    lab.fixture.hold(&id);
+    lab.leave_consulting().await;
+    assert_eq!(lab.pass().await.get(&CONSULTING_ID), Some(&Status::Settled));
+    let row = lab.row(CONSULTING_ID).await;
+    assert!(!is_pending(&row));
+    assert_eq!(active(&row), Some(false));
+    assert_eq!(lab.forwarded("PATCH"), 0);
+}
+
+#[qs_test]
+async fn drained_writer_needs_a_new_designation(server: &QueryServer) {
+    let lab = Lab::start_inactive(server, Behaviour::default()).await;
+    let generation = lab.designate().await;
+    assert_eq!(
+        lab.writer.drain(DEST).await,
+        Err(Stopped::NotActivated),
+        "Only the active host can vouch for what it sent"
+    );
+    lab.writer.activate(DEST, generation).await.unwrap();
+    enable_if_disabled(server, &lab.writer, DEST).await;
+    lab.only_staff().await;
+
+    // This waits for the request in flight, whose outcome is then part of the records.
+    lab.proxy.inject(Fault::LoseResponse);
+    let (report, drained) = tokio::join!(lab.writer.reconcile(DEST), async {
+        lab.requests(1).await;
+        lab.writer.drain(DEST).await
+    });
+    assert_eq!(report.assignments.get(&STAFF_ID), Some(&Status::Settled));
+    assert_eq!(drained, Ok(()));
+
+    assert_silent(&lab, Stopped::NotActivated).await;
+    assert_eq!(
+        lab.writer.activate(DEST, generation).await,
+        Err(Stopped::Activation(ActivationError::Retired))
+    );
+    assert_silent(&lab, Stopped::NotActivated).await;
+
+    lab.designate_and_activate().await;
+    assert_eq!(lab.pass().await.get(&STAFF_ID), Some(&Status::Settled));
+    lab.modify(CONTRACTORS, m_pres(Attribute::Member, &Value::ReferN(SAM)))
+        .await;
+    assert_eq!(lab.pass().await.get(&CONSULTING_ID), Some(&Status::Settled));
+    assert_eq!(lab.forwarded("POST"), 2);
+}
+
+/// Another server's progress must not wake this one, or two servers could wake each other forever.
+#[qs_pair_test(domain_level = DOMAIN_LEVEL_1_14)]
+async fn replicated_progress_does_not_wake(server_a: &QueryServer, server_b: &QueryServer) {
+    let refresh = server_a
+        .read()
+        .await
+        .unwrap()
+        .supplier_provide_refresh()
+        .unwrap();
+    let mut tx = write(server_b).await;
+    tx.test_replication_1_14 = true;
+    tx.consumer_apply_refresh(refresh).unwrap();
+    tx.commit().unwrap();
+    let mut tx = write(server_a).await;
+    let endpoint = "https://provider.example.org/scim".parse().unwrap();
+    Config::create(&mut tx, DEST, endpoint, AddressPolicy::Generic).unwrap();
+    tx.commit().unwrap();
+
+    let wake = server_b.scim_outbound_wake();
+    let replicate = || async {
+        let mut tx = write(server_b).await;
+        let state = tx.consumer_get_state().unwrap();
+        let changes = server_a
+            .read()
+            .await
+            .unwrap()
+            .supplier_provide_changes(state)
+            .unwrap();
+        tx.test_replication_1_14 = true;
+        tx.consumer_apply_changes(changes).unwrap();
+        tx.commit().unwrap();
+        tokio::time::timeout(Duration::from_millis(50), wake.notified())
+            .await
+            .is_ok()
+    };
+    assert!(replicate().await);
+
+    let mut tx = write(server_a).await;
+    let health = Health {
+        seen_at: Some(1),
+        ..Health::default()
+    };
+    health.save(&mut tx, DEST).unwrap();
+    tx.commit().unwrap();
+    assert!(!replicate().await);
+    let mut tx = server_b.read().await.unwrap();
+    assert_eq!(Health::read(&mut tx, DEST).unwrap(), health);
+    drop(tx);
+
+    let mut tx = write(server_a).await;
+    change(&mut tx, Change::Designate(Uuid::new_v4()));
+    tx.commit().unwrap();
+    assert!(replicate().await);
+}
+
+/// One destination never answers. The other one continues, and a shutdown waits for the outcome.
+#[qs_test]
+async fn slow_destination_does_not_delay_another(server: &QueryServer) {
+    let lab = Lab::start(server, Behaviour::default()).await;
+    lab.only_staff().await;
+    lab.pass().await;
+
+    let behaviour = Behaviour {
+        domains: vec!["example.org".into()],
+        ..Behaviour::default()
+    };
+    let slow = Fixture::start(&lab.ca, behaviour).await;
+    let ca = lab.ca.certificate_path();
+    let slow_proxy = FaultProxy::start(&lab.ca, slow.credential(), Some(&ca)).await;
+    let mut tx = write(server).await;
+    let credential = slow_proxy.credential();
+    let endpoint = credential.endpoint().clone();
+    Config::create(&mut tx, OTHER_DEST, endpoint, AddressPolicy::Generic).unwrap();
+    let staff = rule([Source::Person(SAM)], "@example.org");
+    apply_destination_rule(&mut tx, OTHER_DEST, STAFF, staff);
+    let config = Config::read(&mut tx, OTHER_DEST).unwrap();
+    let token = credential.expose().to_string();
+    let config = config
+        .change(&mut tx, Change::Credential(Some(token)))
+        .unwrap();
+    let replica = tx.scim_outbound_replica();
+    let config = config.change(&mut tx, Change::Designate(replica)).unwrap();
+    tx.commit().unwrap();
+
+    let background = Arc::new(writer(server, &lab.ca));
+    let generation = config.designation.unwrap().generation;
+    background.activate(OTHER_DEST, generation).await.unwrap();
+    enable_if_disabled(server, &background, OTHER_DEST).await;
+    slow_proxy.inject(Fault::StallResponse);
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let worker = background.clone();
+    let task = tokio::spawn(async move {
+        worker
+            .run(async move {
+                let _ = stopped.await;
+            })
+            .await
+    });
+    tokio::time::timeout(Duration::from_secs(10), slow_proxy.stalled())
+        .await
+        .unwrap();
+
+    lab.modify(
+        SAM,
+        Modify::Set(Attribute::DisplayName, ValueSetUtf8::new("Sam L".into())),
+    )
+    .await;
+    let updated = async {
+        while lab.forwarded("PATCH") == 0 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+    // The client gives up on the slow one after ten seconds.
+    tokio::time::timeout(Duration::from_secs(8), updated)
+        .await
+        .unwrap();
+    let monitor = background.monitor();
+    assert!(monitor.heartbeat_at.is_some());
+    assert!(monitor.destinations[&OTHER_DEST].running_since.is_some());
+    assert!(monitor.destinations[&DEST].finished_at.is_some());
+
+    stop.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(15), task)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(background.monitor(), Monitor::default());
+    let mut tx = server.read().await.unwrap();
+    let rows = Config::assignments(&mut tx, OTHER_DEST).unwrap();
+    drop(tx);
+    let attempt = rows.values().next().unwrap().attempts.last().unwrap();
+    assert_eq!(attempt.outcome, Outcome::Uncertain);
+    // The outcome was recorded, so this wasn't cut off.
+    assert!(attempt.observed_at.is_some());
+
+    let report = writer(server, &lab.ca).reconcile(OTHER_DEST).await;
+    assert_eq!(report.stopped, None);
+    assert!(report
+        .assignments
+        .values()
+        .all(|status| *status == Status::Settled));
+    assert_eq!(slow_proxy.forwarded_creates().len(), 1);
+}

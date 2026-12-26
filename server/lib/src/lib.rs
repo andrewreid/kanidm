@@ -32,6 +32,10 @@ extern crate rusqlite;
 #[macro_use]
 extern crate tracing;
 
+// The tests of the outbound SCIM storage compile its writer from `kanidmd_core`.
+#[cfg(test)]
+extern crate self as kanidmd_lib;
+
 // #[macro_use]
 // extern crate sketching;
 

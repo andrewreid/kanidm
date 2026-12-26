@@ -35,6 +35,7 @@ mod https;
 mod interval;
 mod ldaps;
 mod repl;
+pub mod scim_outbound;
 mod tcp;
 mod utils;
 
@@ -44,6 +45,7 @@ use crate::{
     config::{Configuration, ServerRole},
     interval::IntervalActor,
     repl::ReplicationServerHandles,
+    scim_outbound::{ActivationStore, Writer},
     utils::touch_file_or_quit,
 };
 use crypto_glue::{
@@ -54,10 +56,11 @@ use kanidm_proto::{
     backup::BackupCompression, internal::OperationError, scim_v1::client::ScimAssertGeneric,
 };
 use kanidmd_lib::{
-    be::{Backend, BackendConfig, BackendTransaction},
+    be::{Backend, BackendConfig, BackendTransaction, BackendWriteTransaction},
     idm::ldap::LdapServer,
     prelude::*,
     schema::Schema,
+    server::scim_outbound::has_destinations,
     status::StatusActor,
     value::CredentialType,
 };
@@ -114,22 +117,18 @@ async fn setup_qs_idms(
     be: Backend,
     schema: Schema,
     config: &Configuration,
-) -> Result<(QueryServer, IdmServer, IdmServerDelayed, IdmServerAudit), OperationError> {
+) -> Result<
+    (
+        QueryServer,
+        IdmServer,
+        IdmServerDelayed,
+        IdmServerAudit,
+        Option<ActivationStore>,
+    ),
+    OperationError,
+> {
     let curtime = duration_from_epoch_now();
-    // Create a query_server implementation
-    let query_server = configured_query_server(be, schema, config, curtime)?;
-
-    // TODO #62: Should the IDM parts be broken out to the IdmServer?
-    // What's important about this initial setup here is that it also triggers
-    // the schema and acp reload, so they are now configured correctly!
-    // Initialise the schema core.
-    //
-    // Now search for the schema itself, and validate that the system
-    // in memory matches the BE on disk, and that it's syntactically correct.
-    // Write it out if changes are needed.
-    query_server
-        .initialise_helper(curtime, DOMAIN_TGT_LEVEL)
-        .await?;
+    let (query_server, activation) = initialise_query_server(be, schema, config, curtime).await?;
 
     // We generate a SINGLE idms only!
     let is_integration_test = config.integration_test_config.is_some();
@@ -141,7 +140,7 @@ async fn setup_qs_idms(
     )
     .await?;
 
-    Ok((query_server, idms, idms_delayed, idms_audit))
+    Ok((query_server, idms, idms_delayed, idms_audit, activation))
 }
 
 async fn setup_qs(
@@ -149,23 +148,20 @@ async fn setup_qs(
     schema: Schema,
     config: &Configuration,
 ) -> Result<QueryServer, OperationError> {
-    let curtime = duration_from_epoch_now();
-    // Create a query_server implementation
-    let query_server = configured_query_server(be, schema, config, curtime)?;
+    let (server, _) =
+        initialise_query_server(be, schema, config, duration_from_epoch_now()).await?;
+    Ok(server)
+}
 
-    // TODO #62: Should the IDM parts be broken out to the IdmServer?
-    // What's important about this initial setup here is that it also triggers
-    // the schema and acp reload, so they are now configured correctly!
-    // Initialise the schema core.
-    //
-    // Now search for the schema itself, and validate that the system
-    // in memory matches the BE on disk, and that it's syntactically correct.
-    // Write it out if changes are needed.
-    query_server
-        .initialise_helper(curtime, DOMAIN_TGT_LEVEL)
-        .await?;
-
-    Ok(query_server)
+async fn initialise_query_server(
+    be: Backend,
+    schema: Schema,
+    config: &Configuration,
+    curtime: Duration,
+) -> Result<(QueryServer, Option<ActivationStore>), OperationError> {
+    let (server, activation) = configured_query_server(be, schema, config, curtime)?;
+    server.initialise_helper(curtime, DOMAIN_TGT_LEVEL).await?;
+    Ok((server, activation))
 }
 
 fn configured_query_server(
@@ -173,7 +169,7 @@ fn configured_query_server(
     schema: Schema,
     config: &Configuration,
     curtime: Duration,
-) -> Result<QueryServer, OperationError> {
+) -> Result<(QueryServer, Option<ActivationStore>), OperationError> {
     let local_origin = config
         .schema_manifest_local_origin
         .as_ref()
@@ -186,10 +182,63 @@ fn configured_query_server(
             "schema_manifest_local_origin must match schema_manifest_publisher".into(),
         ));
     }
-    QueryServer::new(be, schema, config.domain.clone(), curtime).map(|server| {
-        server
-            .with_schema_manifest_publisher(config.schema_manifest_publisher.clone(), local_origin)
-    })
+    let server = QueryServer::new(be, schema, config.domain.clone(), curtime)?
+        .with_schema_manifest_publisher(config.schema_manifest_publisher.clone(), local_origin);
+    // Refresh and the worker must serialise changes through the same activation store.
+    let Some(db_path) = &config.db_path else {
+        return Ok((server, None));
+    };
+    let activation = ActivationStore::for_database(db_path);
+    let refresh = activation.clone();
+    let server = server.with_scim_outbound_invalidation(Arc::new(move || {
+        refresh.invalidate().map_err(|err| {
+            error!(?err, "Unable to deactivate outbound SCIM on this host");
+            OperationError::InvalidState
+        })
+    }));
+    Ok((server, Some(activation)))
+}
+
+async fn outbound_writer(
+    server: QueryServer,
+    activation: Option<ActivationStore>,
+    config: &Configuration,
+    config_test: bool,
+) -> Option<Arc<Writer>> {
+    let store = activation?;
+    if config_test
+        || config.integration_test_config.is_some()
+        || config.role == ServerRole::ReadOnlyReplica
+    {
+        return None;
+    }
+    let tx = server
+        .read()
+        .await
+        .inspect_err(|err| {
+            error!(?err, "Unable to check outbound SCIM schema");
+        })
+        .ok()?;
+    // Unsupported domain levels, including the current release, have no worker.
+    kanidmd_lib::idm::scim_outbound::storage::check_schema(&tx).ok()?;
+    drop(tx);
+    let writer = Arc::new(Writer::new(server, store, None));
+    writer
+        .finish_restore()
+        .await
+        .inspect_err(|err| {
+            error!(
+                ?err,
+                "Outbound SCIM disabled until restored designations can be retired"
+            );
+        })
+        .ok()?;
+    Some(writer)
+}
+
+async fn outbound_shutdown(mut receiver: broadcast::Receiver<CoreAction>) {
+    // A lost shutdown signal must also stop the writer.
+    while let Ok(CoreAction::Reload) = receiver.recv().await {}
 }
 
 #[cfg(test)]
@@ -350,6 +399,174 @@ mod schema_publisher_tests {
         txn.commit().unwrap();
         let mut txn = server.write(duration_from_epoch_now()).await.unwrap();
         assert!(txn.resume_schema_publication(None).is_err());
+    }
+}
+
+#[cfg(test)]
+mod scim_outbound_activation_tests {
+    use super::*;
+    use kanidmd_lib::entry::{Entry, EntryInit, EntryNew};
+    use serde_json::json;
+
+    async fn start(config: &Configuration) -> QueryServer {
+        let schema = Schema::new().unwrap();
+        let backend = setup_backend(config, &schema).unwrap();
+        setup_qs(backend, schema, config).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn inactive_release_never_starts_a_writer() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = Configuration::new_for_test();
+        config.db_path = Some(dir.path().join("unconfigured.db"));
+        config.integration_test_config = None;
+        let server = start(&config).await;
+        let store = ActivationStore::for_database(config.db_path.as_ref().unwrap());
+        assert!(outbound_writer(server, Some(store), &config, false)
+            .await
+            .is_none());
+        assert!(!dir
+            .path()
+            .join("unconfigured.db.scim-outbound.json")
+            .exists());
+    }
+
+    #[tokio::test]
+    async fn shutdown_ignores_reload_and_stops_on_lost_messages() {
+        let (send, receive) = broadcast::channel(1);
+        let stop = outbound_shutdown(receive);
+        tokio::pin!(stop);
+        send.send(CoreAction::Reload).unwrap();
+        tokio::select! {
+            biased;
+            () = &mut stop => panic!("Reload stopped the writer"),
+            () = tokio::task::yield_now() => {}
+        }
+        send.send(CoreAction::Shutdown).unwrap();
+        stop.await;
+        let receive = send.subscribe();
+        send.send(CoreAction::Shutdown).unwrap();
+        send.send(CoreAction::Reload).unwrap();
+        outbound_shutdown(receive).await;
+    }
+
+    /// Nothing can activate a host without the draft schema, so write the record.
+    fn activate(db_path: &Path) -> (ActivationStore, Uuid) {
+        let store = ActivationStore::for_database(db_path);
+        let destination = Uuid::new_v4();
+        let designation = json!({"replica": Uuid::new_v4(), "generation": Uuid::new_v4()});
+        let record = json!({
+            "version": 1,
+            "active": {destination.to_string(): designation},
+            "restored": false,
+            "retired": [],
+        });
+        let mut path = db_path.as_os_str().to_owned();
+        path.push(".scim-outbound.json");
+        std::fs::write(path, record.to_string()).unwrap();
+        assert!(store.get(destination).unwrap().is_some());
+        (store, destination)
+    }
+
+    #[tokio::test]
+    async fn restore_deactivates_new_and_previous_hosts() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = Configuration::new_for_test();
+        let db_path = dir.path().join("kanidm.db");
+        config.db_path = Some(db_path.clone());
+        drop(start(&config).await);
+        let (store, destination) = activate(&db_path);
+
+        // An ordinary restart keeps the activation, and a backup doesn't contain it.
+        drop(start(&config).await);
+        assert!(store.get(destination).unwrap().is_some());
+        let backup = dir.path().join("backup.json.gz");
+        backup_server_core(&config, Some(&backup));
+        assert!(backup.exists());
+
+        restore_server_core(&config, &backup).await;
+        assert_eq!(store.get(destination), Ok(None));
+        drop(start(&config).await);
+        assert_eq!(store.get(destination), Ok(None));
+
+        // A new host was never active, and this backup has no designation to retire.
+        config.db_path = Some(dir.path().join("other.db"));
+        restore_server_core(&config, &backup).await;
+        assert!(dir.path().join("other.db").exists());
+        assert!(!dir.path().join("other.db.scim-outbound.json").exists());
+    }
+
+    /// A new host could otherwise be activated for the generation of the original one.
+    #[tokio::test]
+    async fn restore_marks_a_new_host_if_the_backup_has_destinations() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = Configuration::new_for_test();
+        config.db_path = Some(dir.path().join("kanidm.db"));
+        let server = start(&config).await;
+        let mut txn = server.write(duration_from_epoch_now()).await.unwrap();
+        txn.internal_create(vec![entry_init!(
+            (Attribute::Class, EntryClass::Object.to_value()),
+            (Attribute::Class, EntryClass::Group.to_value()),
+            (Attribute::Name, Value::new_iname("synthetic_destination"))
+        )])
+        .unwrap();
+        txn.commit().unwrap();
+        let mut backup = Vec::new();
+        server
+            .read()
+            .await
+            .unwrap()
+            .get_be_txn()
+            .backup(&mut backup, BackupCompression::NoCompression)
+            .unwrap();
+        drop(server);
+
+        // No release registers the class, so nothing can create such an entry here.
+        let mut backup: serde_json::Value = serde_json::from_slice(&backup).unwrap();
+        let entry = backup["entries"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|entry| entry.to_string().contains("synthetic_destination"))
+            .unwrap();
+        entry["ent"]["V3"]["attrs"]["class"]["I8"]
+            .as_array_mut()
+            .unwrap()
+            .push("scimoutbounddestination".into());
+        let path = dir.path().join("backup.json");
+        std::fs::write(&path, backup.to_string()).unwrap();
+
+        let db_path = dir.path().join("other.db");
+        config.db_path = Some(db_path.clone());
+        restore_server_core(&config, &path).await;
+        let record = std::fs::read(dir.path().join("other.db.scim-outbound.json")).unwrap();
+        let record: serde_json::Value = serde_json::from_slice(&record).unwrap();
+        assert_eq!(record["restored"], true);
+        let store = ActivationStore::for_database(&db_path);
+        assert_eq!(store.get(Uuid::new_v4()), Ok(None));
+    }
+
+    #[tokio::test]
+    async fn refresh_deactivates_the_configured_host() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = Configuration::new_for_test();
+        config.db_path = Some(dir.path().join("supplier.db"));
+        let supplier = start(&config).await;
+        let db_path = dir.path().join("consumer.db");
+        config.db_path = Some(db_path.clone());
+        let consumer = start(&config).await;
+        let (store, destination) = activate(&db_path);
+
+        let refresh = supplier
+            .read()
+            .await
+            .unwrap()
+            .supplier_provide_refresh()
+            .unwrap();
+        let mut txn = consumer.write(duration_from_epoch_now()).await.unwrap();
+        txn.consumer_apply_refresh(refresh).unwrap();
+        txn.commit().unwrap();
+        assert_eq!(store.get(destination), Ok(None));
     }
 }
 
@@ -611,9 +828,39 @@ pub fn backup_server_core(config: &Configuration, dst_path: Option<&Path>) {
     // Let the txn abort, even on success.
 }
 
+/// The host that made a backup can still be an active outbound SCIM writer, so nobody may activate
+/// this one for the same designations. Do this before the restore is committed, so that an
+/// interruption can't skip it.
+fn retire_restored_designations(
+    config: &Configuration,
+    be_wr_txn: &mut BackendWriteTransaction<'_>,
+) -> Result<(), OperationError> {
+    let Some(db_path) = config.db_path.as_ref() else {
+        return Ok(());
+    };
+    if !has_destinations(be_wr_txn)? {
+        return Ok(());
+    }
+    ActivationStore::for_database(db_path)
+        .mark_restored()
+        .map_err(|err| {
+            error!(?err, "Unable to retire restored outbound SCIM designations");
+            OperationError::InvalidState
+        })
+}
+
 pub async fn restore_server_core(config: &Configuration, dst_path: &Path) {
     // If it's an in memory database, we don't need to touch anything
     if let Some(db_path) = config.db_path.as_ref() {
+        // The backup can predate what this host already sent. Do this first, so that an
+        // interrupted restore can't leave an active writer.
+        if let Err(err) = ActivationStore::for_database(db_path).invalidate_for_restore() {
+            error!(
+                ?err,
+                "Unable to deactivate outbound SCIM, refusing to restore"
+            );
+            std::process::exit(1);
+        }
         touch_file_or_quit(db_path);
     }
 
@@ -657,6 +904,7 @@ pub async fn restore_server_core(config: &Configuration, dst_path: &Path) {
 
     let r = be_wr_txn
         .restore(input, compression)
+        .and_then(|_| retire_restored_designations(config, &mut be_wr_txn))
         .and_then(|_| be_wr_txn.commit());
 
     if r.is_err() {
@@ -718,7 +966,7 @@ async fn reindex_inner(be: Backend, schema: Schema, config: &Configuration) {
 
     debug!("Attempting to init query server ...");
 
-    let (qs, _idms, _idms_delayed, _idms_audit) = match setup_qs_idms(be, schema, config).await {
+    let (qs, _idms, _idms_delayed, _idms_audit, _) = match setup_qs_idms(be, schema, config).await {
         Ok(t) => t,
         Err(e) => {
             error!("Unable to setup query server or idm server -> {:?}", e);
@@ -851,7 +1099,7 @@ pub async fn verify_server_core(config: &Configuration) {
         }
     };
 
-    let server = match configured_query_server(be, schema_mem, config, curtime) {
+    let (server, _) = match configured_query_server(be, schema_mem, config, curtime) {
         Ok(qs) => qs,
         Err(err) => {
             error!(?err, "Failed to setup query server");
@@ -1138,6 +1386,7 @@ pub(crate) enum TaskName {
     DelayedActionActor,
     HttpsServer,
     IntervalActor,
+    OutboundScim,
     LdapActor,
     ReplicationSupervisor,
     TlsAcceptorReload,
@@ -1156,6 +1405,7 @@ impl Display for TaskName {
                 TaskName::DelayedActionActor => "Delayed Action Actor",
                 TaskName::HttpsServer => "HTTPS Server",
                 TaskName::IntervalActor => "Interval Actor",
+                TaskName::OutboundScim => "Outbound SCIM",
                 TaskName::LdapActor => "LDAP Acceptor Actor",
                 TaskName::ReplicationSupervisor => "Replication Supervisor",
                 TaskName::TlsAcceptorReload => "TlsAcceptor Reload Monitor",
@@ -1265,13 +1515,14 @@ pub async fn create_server_core(
         }
     };
     // Start the IDM server.
-    let (_qs, idms, idms_delayed, idms_audit) = match setup_qs_idms(be, schema, &config).await {
-        Ok(t) => t,
-        Err(e) => {
-            error!("Unable to setup query server or idm server -> {:?}", e);
-            return Err(());
-        }
-    };
+    let (qs, idms, idms_delayed, idms_audit, activation) =
+        match setup_qs_idms(be, schema, &config).await {
+            Ok(t) => t,
+            Err(e) => {
+                error!("Unable to setup query server or idm server -> {:?}", e);
+                return Err(());
+            }
+        };
 
     // Any pre-start tasks here.
     if let Some(itc) = &config.integration_test_config {
@@ -1357,12 +1608,10 @@ pub async fn create_server_core(
     let idms_arc = Arc::new(idms);
     let ldap_arc = Arc::new(ldap);
 
-    // Pass it to the actor for threading.
-    // Start the read query server with the given be path: future config
-    let server_read_ref = QueryServerReadV1::start_static(idms_arc.clone(), ldap_arc.clone());
-
-    // Create the server async write entry point.
-    let server_write_ref = QueryServerWriteV1::start_static(idms_arc.clone());
+    let writer = outbound_writer(qs, activation, &config, config_test).await;
+    let server_read_ref =
+        QueryServerReadV1::start_static(idms_arc.clone(), ldap_arc, writer.clone());
+    let server_write_ref = QueryServerWriteV1::start_static(idms_arc.clone(), writer.clone());
 
     let mut handles: Vec<(TaskName, task::JoinHandle<()>)> = Vec::with_capacity(16);
 
@@ -1383,6 +1632,15 @@ pub async fn create_server_core(
         )
         .await
     };
+
+    // Only dispatch after the listeners, replication and migration tasks started successfully.
+    if startup_success.is_ok() {
+        if let Some(writer) = writer {
+            let shutdown = outbound_shutdown(broadcast_tx.subscribe());
+            let handle = task::spawn(async move { writer.run(shutdown).await });
+            handles.push((TaskName::OutboundScim, handle));
+        }
+    }
 
     let mut server_ctx = CoreHandle {
         clean_shutdown: false,

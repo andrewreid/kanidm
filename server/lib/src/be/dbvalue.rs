@@ -782,6 +782,18 @@ pub enum DbValueApplicationPassword {
     },
 }
 
+/// Secrets are recoverable in backups and replication, but diagnostics for
+/// database or replication records must never include the stored values.
+#[derive(Serialize, Deserialize, PartialEq, Eq)]
+#[serde(transparent)]
+pub struct DbSecrets(pub(crate) Vec<String>);
+
+impl fmt::Debug for DbSecrets {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("hidden")
+    }
+}
+
 #[derive(Serialize, Deserialize, Debug, PartialEq, Eq)]
 pub enum DbValueSetV2 {
     #[serde(rename = "U8")]
@@ -817,7 +829,7 @@ pub enum DbValueSetV2 {
     #[serde(rename = "CR")]
     Credential(Vec<DbValueCredV1>),
     #[serde(rename = "RU")]
-    SecretValue(Vec<String>),
+    SecretValue(DbSecrets),
     #[serde(rename = "SK")]
     SshKey(Vec<DbValueTaggedStringV1>),
     #[serde(rename = "SP")]
@@ -922,7 +934,7 @@ impl DbValueSetV2 {
             DbValueSetV2::Reference(set) => set.len(),
             DbValueSetV2::JsonFilter(set) => set.len(),
             DbValueSetV2::Credential(set) => set.len(),
-            DbValueSetV2::SecretValue(set) => set.len(),
+            DbValueSetV2::SecretValue(set) => set.0.len(),
             DbValueSetV2::SshKey(set) => set.len(),
             DbValueSetV2::Spn(set) => set.len(),
             DbValueSetV2::Uint32(set) => set.len(),

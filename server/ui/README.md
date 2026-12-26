@@ -50,6 +50,29 @@ To try other methods, add them on the credentials page. Requesting an account an
 development `kanidmd` sends no email. To try the page that sets credentials with a link, use "Use another device" on the
 credentials page.
 
+### Experimental outbound SCIM
+
+Open `/ui/scim-outbound` and enter a destination UUID, or link directly to `/ui/scim-outbound/<destination-uuid>`. The
+sidebar shows the link for sessions with the `experimentalfeatures` hint. Access to each destination comes from the
+server. Rule changes require an active editing session. Review the assignment losses before applying changes. A rejected
+or stale review requires a fresh read.
+
+This build has no release schema or grants for outbound provisioning. A standard disposable server shows the unavailable
+state. Use `pnpm test:browser provisioning` to exercise the operator workflows with synthetic HTTP responses. The writer
+controls read the committed designation and activation on this replica. Activation requires explicit confirmation of
+previous writer isolation. On the guarded rehearsal schema, operators with designation authority can read the responding
+replica UUID. An authorised editor can enable the reviewed destination only on the active writer with its matching
+revision and generation. This does not change the 1.13 release schema. A local credential test time records a completed
+probe on the current process at this revision, including unsuccessful probes.
+
+Login, display and alias templates can reference published single-valued person strings such as
+`{ext_firstname|remove_whitespace|lowercase}.{ext_lastname|lowercase}@example.org`. Fixed values stay literal. Grant the
+mapping approver `acp_search_attr` for each field on both the person and the specific destination. The destination grant
+controls field use and stores no person data. The approver also needs rule editing and `scimoutboundrouting` for logins
+and aliases or `scimoutbounddisplay` for display names. A person who can edit a custom field cannot supply it for their
+own login or aliases. Loss of approval holds updates. A missing optional alias input preserves any previously managed
+alias. Neither condition prevents confirmed suspension.
+
 ### Applications
 
 To try signing in to an application, register an OAuth2 client in this `kanidmd`. In the application, set the

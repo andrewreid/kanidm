@@ -3359,6 +3359,11 @@ pub(crate) fn route_setup(state: ServerState) -> Router<ServerState> {
             "/v1/oauth2/{rs_name}/_claimmap/{claim_name}",
             post(super::v1_oauth2::oauth2_id_claimmap_join_post),
         )
+        .route("/v1/scim_outbound", post(super::v1_scim_outbound::mutate))
+        .route(
+            "/v1/scim_outbound/{id}/_query",
+            post(super::v1_scim_outbound::query),
+        )
         .route("/v1/raw/create", post(raw_create))
         .route("/v1/raw/modify", post(raw_modify))
         .route("/v1/raw/delete", post(raw_delete))
