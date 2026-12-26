@@ -805,19 +805,21 @@ async fn start_daemon(opt: KanidmdParser, config: Configuration) -> ExitCode {
                         Err(error) => return Err(error),
                     };
                     let current_uid = get_effective_uid();
-                    if _created && database_owner.uid() != current_uid {
+                    if _created {
                         let uid = (current_uid == 0).then_some(database_owner.uid());
                         // Best effort: matching group metadata can preserve
                         // shared access, but is not proof of user membership.
-                        if let Err(error) =
-                            std::os::unix::fs::fchown(&flock, uid, Some(database_owner.gid()))
-                        {
-                            warn!(?error, "Unable to align the new lock owner/group");
-                        }
-                        if let Err(error) = flock.set_permissions(std::fs::Permissions::from_mode(
-                            database_owner.mode() & 0o660,
-                        )) {
-                            warn!(?error, "Unable to align the new lock permissions");
+                        match std::os::unix::fs::fchown(&flock, uid, Some(database_owner.gid())) {
+                            Ok(()) => {
+                                // Never add group writes to an unrelated group
+                                // if aligning the stored database gid failed.
+                                if let Err(error) = flock.set_permissions(
+                                    std::fs::Permissions::from_mode(database_owner.mode() & 0o660),
+                                ) {
+                                    warn!(?error, "Unable to align the new lock permissions");
+                                }
+                            }
+                            Err(error) => warn!(?error, "Unable to align the new lock owner/group"),
                         }
                     }
                     // Root can recover its own DB; an unprivileged DB owner

@@ -624,6 +624,18 @@ fn group_server_lock_preserves_database_owner_recovery_access() {
     fs::set_permissions(path.join("key.pem"), fs::Permissions::from_mode(0o640)).unwrap();
     let lock = path.join("kanidm.klock");
     fs::remove_file(&lock).unwrap(); // Quiescent disposable pre-upgrade fixture only.
+    assert!(cli(path)
+        .args(STATUS)
+        .uid(owner)
+        .gid(owner)
+        .output()
+        .unwrap()
+        .status
+        .success());
+    let owner_first = fs::metadata(&lock).unwrap();
+    assert_eq!(owner_first.uid(), owner);
+    assert_eq!(owner_first.gid(), owner);
+    assert_eq!(owner_first.mode() & 0o660, 0o660);
     let mut child = common::Server(
         cli(path)
             .arg("server")
@@ -721,4 +733,23 @@ fn first_start_lock_uses_creator_and_existing_database_owner() {
         fs::metadata(path.join("kanidm.klock")).unwrap().uid(),
         service
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn owner_first_metadata_lock_preserves_database_group_permissions() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let dir = fixture();
+    let path = dir.path();
+    let database = path.join("kanidm.db");
+    fs::set_permissions(&database, fs::Permissions::from_mode(0o660)).unwrap();
+    let owner = fs::metadata(&database).unwrap();
+    assert_eq!(status(path)["state"], "Unheld");
+    let lock = path.join("kanidm.klock");
+    let created = fs::metadata(&lock).unwrap();
+    assert_eq!(created.uid(), owner.uid());
+    assert_eq!(created.gid(), owner.gid());
+    assert_eq!(created.mode() & 0o660, 0o660);
+    mark(path);
+    assert_eq!(fs::metadata(&lock).unwrap().ino(), created.ino());
 }
