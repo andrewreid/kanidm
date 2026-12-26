@@ -919,15 +919,16 @@ pub async fn restore_server_core(
 ) -> Result<(), OperationError> {
     // Inspect backup input before touching a database or creating a DCR hold.
     let input = std::fs::File::open(dst_path).map_err(|error| {
-        error!(?error, "Unable to open backup input");
+        error!(?error, path = %dst_path.display(), "File::open error reading backup input");
         OperationError::FsError
     })?;
     let metadata = input.metadata().map_err(|error| {
-        error!(?error, "Unable to inspect backup input");
+        error!(?error, path = %dst_path.display(), "Unable to inspect backup input");
         OperationError::FsError
     })?;
     // Existing non-directory inputs may be pipes; do not require a regular file.
     if metadata.is_dir() {
+        error!(path = %dst_path.display(), "Backup input is a directory");
         return Err(OperationError::FsError);
     }
 
