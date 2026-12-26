@@ -2162,6 +2162,24 @@ mod tests {
             .jws_es256_sign(&jws, start)
             .unwrap();
         let first_kid = first.header().kid.clone().unwrap();
+        // A peer that receives this key material while its wall clock lags
+        // must select the same initial signer without creating another key.
+        let lagging = start - Duration::from_secs(5);
+        let from_lagging_time = tx
+            .get_key_providers()
+            .get_key_object(policy)
+            .unwrap()
+            .jws_es256_sign(&jws, lagging)
+            .unwrap();
+        assert_eq!(from_lagging_time.header().kid, first.header().kid);
+        assert_eq!(
+            tx.get_key_providers()
+                .get_key_object(policy)
+                .unwrap()
+                .jws_es256_kid()
+                .len(),
+            1
+        );
         tx.internal_modify_uuid(
             policy,
             &ModifyList::new_append(
@@ -2208,6 +2226,74 @@ mod tests {
             current.jws_es256_sign(&jws, cutover).unwrap().header().kid,
             second.header().kid
         );
+        tx.commit().unwrap();
+    }
+
+    #[qs_test(oauth2_dcr_test_fixture = true)]
+    async fn test_dcr_same_second_rotation_retains_only_public_predecessor(server: &QueryServer) {
+        use crate::migration_data::oauth2_dcr::{KEY_ACTION_RETAIN, REGISTRATION};
+        let now = duration_from_epoch_now();
+        let policy = Uuid::new_v4();
+        let jws = JwsBuilder::from(vec![0, 1, 2, 3, 4]).build();
+        let mut tx = server.write(now).await.unwrap();
+        crate::idm::oauth2::dynamic::fixtures::install_schema(&mut tx);
+        tx.internal_create(vec![entry_init!(
+            (Attribute::Class, EntryClass::Object.to_value()),
+            (Attribute::Class, EntryClass::KeyObject.to_value()),
+            (Attribute::Class, EntryClass::KeyObjectJwtEs256.to_value()),
+            (Attribute::Class, Value::new_iutf8n(REGISTRATION)),
+            (Attribute::Uuid, Value::Uuid(policy)),
+            (Attribute::Refers, Value::Refer(UUID_DOMAIN_INFO))
+        )])
+        .unwrap();
+        tx.reload().unwrap();
+        let first = tx
+            .get_key_providers()
+            .get_key_object(policy)
+            .unwrap()
+            .jws_es256_sign(&jws, now)
+            .unwrap();
+        let first_kid = KeyId::from(first.header().kid.clone().unwrap());
+        // Creation, rotation and retention deliberately use this same transaction second.
+        tx.internal_modify_uuid(
+            policy,
+            &ModifyList::new_append(Attribute::KeyActionRotate, Value::new_datetime_epoch(now)),
+        )
+        .unwrap();
+        tx.reload().unwrap();
+        let second = tx
+            .get_key_providers()
+            .get_key_object(policy)
+            .unwrap()
+            .jws_es256_sign(&jws, now)
+            .unwrap();
+        assert_ne!(second.header().kid, first.header().kid);
+        tx.internal_modify_uuid(
+            policy,
+            &ModifyList::new_append(Attribute::from(KEY_ACTION_RETAIN), Value::Bool(true)),
+        )
+        .unwrap();
+        tx.reload().unwrap();
+        let current = tx.get_key_providers().get_key_object(policy).unwrap();
+        assert_eq!(current.jws_es256_kid().len(), 2);
+        assert!(current.jws_verify(&first).is_ok());
+        assert!(current
+            .jws_es256_sign(&jws, now - Duration::from_secs(1))
+            .is_err());
+        assert_eq!(
+            current.jws_es256_sign(&jws, now).unwrap().header().kid,
+            second.header().kid
+        );
+        let entry = tx.internal_search_uuid(policy).unwrap();
+        let keys = entry
+            .get_ava_set(Attribute::KeyInternalData)
+            .unwrap()
+            .as_key_internal_map()
+            .unwrap();
+        let retained = keys.get(&first_kid).unwrap();
+        assert_eq!(retained.valid_from, 0);
+        assert_eq!(retained.status, KeyStatus::Retained);
+        assert!(JwsEs256Signer::from_es256_der(&retained.der).is_err());
         tx.commit().unwrap();
     }
 

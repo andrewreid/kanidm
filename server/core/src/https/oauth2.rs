@@ -437,6 +437,9 @@ async fn oauth2_authorise(
                 .body(Body::empty())
                 .unwrap()
         }
+        Err(Oauth2Error::InvalidTarget) => {
+            WebError::OAuth2(Oauth2Error::InvalidTarget).into_response()
+        }
         Err(Oauth2Error::TemporarilyUnavailable) => {
             WebError::OAuth2(Oauth2Error::TemporarilyUnavailable).into_response()
         }

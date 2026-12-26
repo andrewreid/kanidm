@@ -704,8 +704,8 @@ async fn start_daemon(opt: KanidmdParser, config: Configuration) -> ExitCode {
         | KanidmdOpt::DisableAccount { .. } => None,
         _ => {
             // Normal startup may use legitimate group or root access to the database.
-            // A maintenance user can reuse an existing lock, but only the database
-            // owner may create one or mark a host copy as restored.
+            // Local DCR metadata maintenance still requires the database owner.
+            // New ordinary locks preserve that owner's access for later recovery.
             let can_create = match metadata(database) {
                 Ok(db) => {
                     if offline_local_metadata && !db.is_file() {
@@ -787,30 +787,52 @@ async fn start_daemon(opt: KanidmdParser, config: Configuration) -> ExitCode {
             };
 
             #[cfg(unix)]
-            if _created && get_effective_uid() == 0 {
-                // A failed root configtest may precede database creation. Hand
-                // only this new, locked inode to the database/directory owner
-                // so the service user can subsequently open the same lock.
-                let owner = metadata(database).or_else(|error| {
-                    if error.kind() == std::io::ErrorKind::NotFound {
-                        metadata(
-                            database
-                                .parent()
-                                .filter(|parent| !parent.as_os_str().is_empty())
-                                .unwrap_or_else(|| std::path::Path::new(".")),
-                        )
-                    } else {
-                        Err(error)
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let prepared = (|| -> std::io::Result<()> {
+                    let owner = metadata(database).or_else(|error| {
+                        if error.kind() == std::io::ErrorKind::NotFound {
+                            metadata(
+                                database
+                                    .parent()
+                                    .filter(|parent| !parent.as_os_str().is_empty())
+                                    .unwrap_or_else(|| std::path::Path::new(".")),
+                            )
+                        } else {
+                            Err(error)
+                        }
+                    })?;
+                    if _created {
+                        // Keep legitimate shared-group access. Root hands only
+                        // this newly created, locked inode to the DB/directory
+                        // owner; unprivileged creators retain their own uid.
+                        let uid = (get_effective_uid() == 0).then_some(owner.uid());
+                        std::os::unix::fs::fchown(&flock, uid, Some(owner.gid()))?;
+                        flock.set_permissions(std::fs::Permissions::from_mode(
+                            owner.mode() & 0o660,
+                        ))?;
                     }
-                });
-                let result = owner.and_then(|owner| {
-                    std::os::unix::fs::fchown(&flock, Some(owner.uid()), Some(owner.gid()))
-                });
-                if let Err(error) = result {
-                    error!(
-                        ?error,
-                        "Unable to preserve database-owner access to the new persistent lock"
-                    );
+                    {
+                        // A failed creation handoff must not be bypassed on a
+                        // later attempt. Do not repair or re-own an existing
+                        // inode: require operator repair with all processes stopped.
+                        let lock = flock.metadata()?;
+                        let shared_rw = (owner.mode() & 0o600) >> 3;
+                        let owner_can_share =
+                            lock.gid() == owner.gid() && lock.mode() & shared_rw == shared_rw;
+                        if lock.uid() != owner.uid()
+                            && ((lock.uid() == 0 && owner.uid() != 0) || !owner_can_share)
+                        {
+                            return Err(std::io::Error::new(
+                                std::io::ErrorKind::PermissionDenied,
+                                "persistent lock does not preserve database-owner access",
+                            ));
+                        }
+                    }
+                    Ok(())
+                })();
+                if let Err(error) = prepared {
+                    error!(?error, "Unable to preserve database-owner access to the persistent lock; stop all database processes and repair ownership/permissions without deleting the lock");
                     return ExitCode::FAILURE;
                 }
             }

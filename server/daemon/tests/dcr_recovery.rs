@@ -578,3 +578,73 @@ fn root_failed_configtest_hands_new_lock_to_directory_owner() {
     assert!(run(path, &["database", "verify"]));
     assert_eq!(fs::metadata(&lock).unwrap().uid(), service_uid);
 }
+
+/// A second service uid with write access through the database's group must
+/// leave a lock that the database owner can use for offline recovery.
+#[cfg(unix)]
+#[test]
+#[ignore = "requires root and changes only disposable fixture ownership"]
+fn group_server_lock_preserves_database_owner_recovery_access() {
+    use std::os::unix::{
+        fs::{chown, MetadataExt, PermissionsExt},
+        process::CommandExt,
+    };
+    assert_eq!(kanidm_utils_users::get_effective_uid(), 0);
+    let dir = setup();
+    let path = dir.path();
+    let owner = 65534;
+    let service = 65533;
+    chown(path, Some(owner), Some(owner)).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o770)).unwrap();
+    for command in ["cert-generate", "configtest"] {
+        assert!(cli(path)
+            .arg(command)
+            .uid(owner)
+            .gid(owner)
+            .output()
+            .unwrap()
+            .status
+            .success());
+    }
+    fs::set_permissions(path.join("kanidm.db"), fs::Permissions::from_mode(0o660)).unwrap();
+    fs::set_permissions(path.join("key.pem"), fs::Permissions::from_mode(0o640)).unwrap();
+    let lock = path.join("kanidm.klock");
+    fs::remove_file(&lock).unwrap(); // Quiescent disposable pre-upgrade fixture only.
+    let mut child = common::Server(
+        cli(path)
+            .arg("server")
+            .uid(service)
+            .gid(owner)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !path.join("admin.sock").exists() {
+        assert!(child.0.try_wait().unwrap().is_none());
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    let metadata = fs::metadata(&lock).unwrap();
+    assert_eq!(metadata.gid(), owner);
+    assert_eq!(metadata.mode() & 0o660, 0o660);
+    let inode = metadata.ino();
+    drop(child);
+    assert!(cli(path)
+        .args(MARK)
+        .uid(owner)
+        .gid(owner)
+        .output()
+        .unwrap()
+        .status
+        .success());
+    assert_eq!(fs::metadata(&lock).unwrap().ino(), inode);
+    // Model a failed root handoff. Retrying does not bypass or repair it.
+    chown(&lock, Some(0), Some(0)).unwrap();
+    for _ in 0..2 {
+        assert!(!run(path, &["configtest"]));
+    }
+    assert_eq!(fs::metadata(&lock).unwrap().uid(), 0);
+    assert_eq!(fs::metadata(&lock).unwrap().ino(), inode);
+}

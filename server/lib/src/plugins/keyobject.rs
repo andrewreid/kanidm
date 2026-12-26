@@ -240,13 +240,15 @@ impl KeyObjectManagement {
                     // Assert that this object has a valid es256 key present. Post revoke, it may NOT
                     // be present. This differs to rotate, in that the assert verifies we have at least
                     // *one* key that is valid in all conditions.
-                    // DCR retention deliberately removes earlier private signers.
-                    // Check its current signer at wall time, independently of the
+                    // The first key stays valid from zero for lagging replicas
+                    // and so a same-second rotation can retain its predecessor.
+                    // Later DCR assertions use wall time independently of the
                     // Lamport revision or the status of superseded keys.
                     let assert_at = if entry.attribute_equality(
                         Attribute::Class,
                         &PartialValue::new_iutf8(REGISTRATION),
-                    ) {
+                    ) && !key_object.jws_es256_kid().is_empty()
+                    {
                         valid_from
                     } else {
                         Duration::ZERO
