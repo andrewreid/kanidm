@@ -207,8 +207,6 @@ const step = (name: string, value: object) => json({ step: name, ...value });
 export const redirect = (location: string) => json({ step: "redirect", location });
 export const loginStep = (login_hint: string | null = null, client_name = "Forgejo") =>
   step("login", { login_hint, client_name });
-export const verifyStep = (client_name = "Forgejo") => step("verify", { client_name });
-export const deniedStep = (client_name = "Forgejo") => step("denied", { client_name });
 /** The transaction has expired or ended, or is not the one of this browser. */
 export const ended = json("ui0003invalidoauth2resume", 400);
 
@@ -225,14 +223,27 @@ class MockAuthorise {
   /** The name and body of every request, in order. */
   readonly requests: { action: string | undefined; body: unknown }[] = [];
   hasEnded = false;
+  /** The account that the steps are for. This must be the one of the session. */
+  account = ALICE;
   #tokens = 0;
+
+  /** A step that needs a session. */
+  #accountStep(name: string, value: object): Handler {
+    return (route) => {
+      const { uuid, spn } = this.account;
+      return step(name, { account: { uuid, spn }, ...value })(route);
+    };
+  }
+
+  verify = (client_name = "Forgejo") => this.#accountStep("verify", { client_name });
+  denied = (client_name = "Forgejo") => this.#accountStep("denied", { client_name });
 
   /** Ask for consent, with a new token each time. */
   consent(value: { client_name?: string; scopes?: string[] } = {}): Handler {
     return (route) => {
       this.#tokens += 1;
       const consent_token = `synthetic-token-${this.#tokens}`;
-      return step("consent", {
+      return this.#accountStep("consent", {
         client_name: "Forgejo",
         scopes: ["email", "openid"],
         pii_scopes: ["email"],
@@ -283,6 +294,7 @@ export class MockApi {
   readonly login = new MockLogin((purpose, username) => {
     if (purpose === "signIn") {
       this.session = json(ACCOUNTS[username]);
+      this.authorise.account = ACCOUNTS[username] ?? ALICE;
     } else {
       this.session = json(purpose === "unlock" ? unlockedSession() : ALICE);
     }

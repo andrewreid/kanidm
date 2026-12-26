@@ -39,6 +39,10 @@ const AppLocation = v.pipe(
   }),
 );
 
+/** The account that the server decided the step for. */
+const Account = v.object({ uuid: v.string(), spn: v.string() });
+export type Account = v.InferOutput<typeof Account>;
+
 const RedirectStep = v.object({ step: v.literal("redirect"), location: AppLocation });
 
 const Step = v.variant("step", [
@@ -47,15 +51,16 @@ const Step = v.variant("step", [
     client_name: v.string(),
     login_hint: v.nullish(v.string()),
   }),
-  v.object({ step: v.literal("verify"), client_name: v.string() }),
+  v.object({ step: v.literal("verify"), client_name: v.string(), account: Account }),
   v.object({
     step: v.literal("consent"),
     client_name: v.string(),
+    account: Account,
     scopes: v.array(v.string()),
-    consent_token: v.string(),
+    consent_token: v.pipe(v.string(), v.nonEmpty()),
   }),
   RedirectStep,
-  v.object({ step: v.literal("denied"), client_name: v.string() }),
+  v.object({ step: v.literal("denied"), client_name: v.string(), account: Account }),
 ]);
 export type AuthoriseStep = v.InferOutput<typeof Step>;
 

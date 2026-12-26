@@ -7,7 +7,6 @@ import {
   OPERATION_ID,
   PASSWORD,
   TX,
-  deniedStep,
   ended,
   expect,
   json,
@@ -17,7 +16,6 @@ import {
   state,
   test as base,
   unreachable,
-  verifyStep,
   type MockApi,
 } from "./api.ts";
 import { Authenticator } from "../authenticator.ts";
@@ -196,14 +194,14 @@ test.describe("signing in", () => {
   });
 
   test("then no access", async ({ page, api }) => {
-    api.authorise.afterLogin = deniedStep();
+    api.authorise.afterLogin = api.authorise.denied();
     await page.goto(PAGE);
     await signIn(page);
     await expect(heading(page)).toHaveText("You can't sign in to Forgejo");
   });
 
   test("then verifying", async ({ page, api }) => {
-    api.authorise.afterLogin = verifyStep();
+    api.authorise.afterLogin = api.authorise.verify();
     await page.goto(PAGE);
     await signIn(page);
     await expect(heading(page)).toHaveText("Confirm it's you");
@@ -282,7 +280,7 @@ test.describe("signing in", () => {
 
 test.describe("verifying", () => {
   test.beforeEach(({ api }) => {
-    api.authorise.next = verifyStep();
+    api.authorise.next = api.authorise.verify();
   });
 
   test("with a password and code", async ({ page, api }) => {
@@ -312,7 +310,7 @@ test.describe("verifying", () => {
   });
 
   test("has to be done again if the server says so", async ({ page, api }) => {
-    api.authorise.afterLogin = verifyStep();
+    api.authorise.afterLogin = api.authorise.verify();
     await page.goto(PAGE);
     await enterCode(page);
     await expect(alert(page)).toContainText("Forgejo still needs you to sign in. Try again.");
@@ -355,7 +353,7 @@ test.describe("switching account", () => {
   ] as const) {
     test(`at ${name}`, async ({ page, api }) => {
       if (name === "denied") {
-        api.authorise.next = deniedStep();
+        api.authorise.next = api.authorise.denied();
       }
       let hasLoggedOut = false;
       api.logout = async (route) => {
@@ -416,6 +414,7 @@ test.describe("consent that can't be used", () => {
     await page.goto(PAGE);
     await expect(page.getByText("alice@example.com")).toBeVisible();
     api.session = json(BOB);
+    api.authorise.account = BOB;
     await page.evaluate(returnToPage);
     await expect(alert(page)).toHaveText(CHANGED);
     await expect(page.getByRole("main")).toContainText("You're signed in as bob@example.com");
@@ -652,8 +651,8 @@ for (const colorScheme of ["light", "dark"] as const) {
     /** Every step, and the text that shows that it is ready. */
     const steps: [string, string, (authorise: MockApi["authorise"]) => void][] = [
       ["login", "Sign in to", (mock) => (mock.next = loginStep("a".repeat(80), LONG))],
-      ["verify", "Confirm it's you", (mock) => (mock.next = verifyStep(LONG))],
-      ["denied", "You can't sign in to", (mock) => (mock.next = deniedStep(LONG))],
+      ["verify", "Confirm it's you", (mock) => (mock.next = mock.verify(LONG))],
+      ["denied", "You can't sign in to", (mock) => (mock.next = mock.denied(LONG))],
       ["ended", "This sign-in can't continue", (mock) => (mock.next = ended)],
       [
         "consent",
@@ -666,7 +665,8 @@ for (const colorScheme of ["light", "dark"] as const) {
     ];
     for (const [name, title, prepare] of steps) {
       test(name, async ({ page, api }) => {
-        api.session = json({ ...ALICE, spn: `${"alice".repeat(20)}@example.com` });
+        api.authorise.account = { ...ALICE, spn: `${"alice".repeat(20)}@example.com` };
+        api.session = json(api.authorise.account);
         prepare(api.authorise);
         await page.goto(PAGE);
         await expect(heading(page)).toContainText(title);

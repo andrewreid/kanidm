@@ -4,7 +4,7 @@
 
 use super::{
     AuthorisationRequest, AuthorisationRequestContext, AuthoriseReject, AuthoriseResponse,
-    ConsentToken, Oauth2Error, Oauth2RSInner, ResponseMode, SupportedResponseMode,
+    ConsentToken, Oauth2Error, Oauth2RS, Oauth2RSInner, ResponseMode, SupportedResponseMode,
 };
 use crate::{
     idm::{
@@ -52,6 +52,30 @@ pub struct AuthoriseTransaction {
     request: AuthorisationRequest,
 }
 
+/// The account that a step was decided for. The session of the browser can change at any time, so
+/// the client can't find out by asking for it separately.
+#[derive(Serialize, ToSchema)]
+pub struct AuthoriseAccount {
+    uuid: Uuid,
+    spn: String,
+}
+
+impl TryFrom<Option<&Identity>> for AuthoriseAccount {
+    type Error = OperationError;
+
+    fn try_from(ident: Option<&Identity>) -> Result<Self, Self::Error> {
+        ident
+            .and_then(|ident| ident.get_user_entry())
+            .and_then(|entry| {
+                Some(AuthoriseAccount {
+                    uuid: entry.get_uuid(),
+                    spn: entry.get_ava_single_proto_string(Attribute::Spn)?,
+                })
+            })
+            .ok_or(OperationError::InvalidState)
+    }
+}
+
 /// What the user has to do next to complete an authorisation request.
 #[derive(Serialize, ToSchema)]
 #[serde(tag = "step", rename_all = "snake_case")]
@@ -63,10 +87,14 @@ pub enum AuthoriseStep {
         login_hint: Option<String>,
     },
     /// Confirm the credentials of the current session.
-    Verify { client_name: String },
+    Verify {
+        client_name: String,
+        account: AuthoriseAccount,
+    },
     /// Decide whether the application may have access.
     Consent {
         client_name: String,
+        account: AuthoriseAccount,
         scopes: BTreeSet<String>,
         pii_scopes: BTreeSet<String>,
         consent_token: String,
@@ -77,7 +105,10 @@ pub enum AuthoriseStep {
         location: Url,
     },
     /// The user may not use this application.
-    Denied { client_name: String },
+    Denied {
+        client_name: String,
+        account: AuthoriseAccount,
+    },
 }
 
 fn is_refused_scheme(url: &Url) -> bool {
@@ -248,14 +279,24 @@ impl AuthoriseTransaction {
 }
 
 impl Oauth2RSInner {
-    /// Check that a consent token is valid at this time, and belongs to this transaction. Every
-    /// failure is the same error, after which the user can be asked for their consent again.
-    fn check_transaction_consent_token(
+    /// Check that a decision is valid at this time, and belongs to this transaction. The client can
+    /// have been changed or replaced since the user was asked.
+    ///
+    /// If only the consent token is not valid, the error is always the same, after which the user can
+    /// be asked for their consent again.
+    fn check_transaction_decision(
         &self,
         consent_token: &str,
         transaction: &AuthoriseTransaction,
         ct: Duration,
-    ) -> Result<ConsentToken, OperationError> {
+    ) -> Result<(ConsentToken, &Oauth2RS), OperationError> {
+        transaction.check_request()?;
+        let o2rs = self
+            .rs_set_get(transaction.client_id())
+            .ok_or(OperationError::UI0003InvalidOauth2Resume)?;
+        o2rs.check_authorisation_request(&transaction.request)
+            .map_err(|_| OperationError::UI0003InvalidOauth2Resume)?;
+
         let consent_req: Option<ConsentToken> = JweCompact::from_str(consent_token)
             .ok()
             .and_then(|jwe| self.consent_key.decipher(&jwe).ok())
@@ -264,12 +305,15 @@ impl Oauth2RSInner {
         match consent_req {
             Some(consent_req)
                 if consent_req.transaction == Some(transaction.id)
+                    && consent_req.client_uuid == o2rs.uuid
                     && consent_req.expiry > ct.as_secs() =>
             {
-                Ok(consent_req)
+                Ok((consent_req, o2rs))
             }
             Some(_) => {
-                security_info!("Consent token has expired, or is of another transaction");
+                security_info!(
+                    "Consent token has expired, or is of another transaction or application"
+                );
                 Err(OperationError::InvalidSessionState)
             }
             None => {
@@ -338,6 +382,7 @@ impl IdmServerProxyReadTransaction<'_> {
                 consent_token,
             }) => Ok(AuthoriseStep::Consent {
                 client_name,
+                account: maybe_ident.try_into()?,
                 scopes,
                 pii_scopes,
                 consent_token,
@@ -362,10 +407,13 @@ impl IdmServerProxyReadTransaction<'_> {
                 .oauth2rs
                 .inner
                 .rs_set_get(&transaction.request.client_id)
-                .map(|o2rs| AuthoriseStep::Denied {
-                    client_name: o2rs.displayname.clone(),
-                })
-                .ok_or(OperationError::InvalidState),
+                .ok_or(OperationError::InvalidState)
+                .and_then(|o2rs| {
+                    Ok(AuthoriseStep::Denied {
+                        client_name: o2rs.displayname.clone(),
+                        account: maybe_ident.try_into()?,
+                    })
+                }),
             Err(Oauth2Error::ServerError(err)) => Err(err),
             Err(err) => {
                 warn!(
@@ -388,7 +436,10 @@ impl IdmServerProxyReadTransaction<'_> {
 
         if ident.get_uuid() == UUID_ANONYMOUS {
             // Logging in again would not help.
-            Ok(AuthoriseStep::Denied { client_name })
+            Ok(AuthoriseStep::Denied {
+                client_name,
+                account: maybe_ident.try_into()?,
+            })
         } else if has_certificate {
             // The certificate has precedence over any other login, so there is nothing that the
             // user could do.
@@ -398,7 +449,10 @@ impl IdmServerProxyReadTransaction<'_> {
             .get_session()
             .is_some_and(|session| matches!(session.scope, SessionScope::PrivilegeCapable))
         {
-            Ok(AuthoriseStep::Verify { client_name })
+            Ok(AuthoriseStep::Verify {
+                client_name,
+                account: maybe_ident.try_into()?,
+            })
         } else {
             // Reauthentication refuses every other session. These are from an external provider,
             // always have privileges, are API tokens, or are not recorded yet.
@@ -424,18 +478,21 @@ impl IdmServerProxyReadTransaction<'_> {
         ct: Duration,
     ) -> Result<AuthoriseStep, OperationError> {
         let ident = self.validate_client_auth_info_to_ident(client_auth_info, ct)?;
+        self.check_oauth2_transaction_reject_ident(&ident, transaction, consent_token, ct)
+    }
 
-        transaction.check_request()?;
+    fn check_oauth2_transaction_reject_ident(
+        &self,
+        ident: &Identity,
+        transaction: &AuthoriseTransaction,
+        consent_token: &str,
+        ct: Duration,
+    ) -> Result<AuthoriseStep, OperationError> {
         self.oauth2rs
             .inner
-            .check_transaction_consent_token(consent_token, transaction, ct)?;
+            .check_transaction_decision(consent_token, transaction, ct)?;
 
-        self.check_oauth2_authorise_reject_inner(&ident, consent_token, Some(transaction.id), ct)
-            .map_err(|err| match err {
-                // The application was removed after the user was asked for their consent.
-                OperationError::InvalidRequestState => OperationError::UI0003InvalidOauth2Resume,
-                err => err,
-            })
+        self.check_oauth2_authorise_reject_inner(ident, consent_token, Some(transaction.id), ct)
             .and_then(|rejection| redirect(rejection.build_redirect_uri()))
     }
 }
@@ -471,10 +528,10 @@ impl IdmServerProxyWriteTransaction<'_> {
         ct: Duration,
     ) -> Result<AuthoriseStep, OperationError> {
         // These come before the consent is recorded.
-        transaction.check_request()?;
-        let oauth2rs = &self.oauth2rs.inner;
-        let consent_req =
-            oauth2rs.check_transaction_consent_token(consent_token, transaction, ct)?;
+        let (consent_req, o2rs) =
+            self.oauth2rs
+                .inner
+                .check_transaction_decision(consent_token, transaction, ct)?;
 
         // Verifying a session does not change its ID, so the consent token alone does not show that
         // this is still the verified one.
@@ -485,9 +542,6 @@ impl IdmServerProxyWriteTransaction<'_> {
 
         // The consent token is valid for several minutes, in which the access of the user could
         // have been changed or removed.
-        let o2rs = oauth2rs
-            .rs_set_get(transaction.client_id())
-            .ok_or(OperationError::UI0003InvalidOauth2Resume)?;
         let has_same_access = super::process_requested_scopes_for_identity(
             o2rs,
             ident,
@@ -665,6 +719,27 @@ mod tests {
         idms_prox_write
             .check_oauth2_transaction_permit_ident(&ident, false, transaction, consent_token, ct)
             .and_then(|step| idms_prox_write.commit().map(|()| step))
+    }
+
+    async fn reject(
+        idms: &IdmServer,
+        (uat, verified_at): (&UserAuthToken, u64),
+        transaction: &AuthoriseTransaction,
+        consent_token: &str,
+        ct: Duration,
+    ) -> Result<AuthoriseStep, OperationError> {
+        let mut idms_prox_read = idms.proxy_read().await.unwrap();
+        let ident = ident_at(&mut idms_prox_read, uat, verified_at);
+        idms_prox_read.check_oauth2_transaction_reject_ident(&ident, transaction, consent_token, ct)
+    }
+
+    async fn modify(idms: &IdmServer, target: Uuid, changes: Vec<Modify>) {
+        let mut idms_prox_write = idms.proxy_write(seconds(NOW + 10)).await.unwrap();
+        idms_prox_write
+            .qs_write
+            .internal_modify_uuid(target, &ModifyList::new_list(changes))
+            .unwrap();
+        idms_prox_write.commit().unwrap();
     }
 
     async fn has_consented(idms: &IdmServer, uat: &UserAuthToken, rs_uuid: Uuid) -> bool {
@@ -860,8 +935,9 @@ mod tests {
         for verified_at in [NOW - 100, NOW, NOW] {
             let step = next(idms, Some((&uat, verified_at)), &new_login).await;
             assert!(
-                matches!(&step, Ok(AuthoriseStep::Verify { client_name })
-                    if client_name == "test_resource_server"),
+                matches!(&step, Ok(AuthoriseStep::Verify { client_name, account })
+                    if client_name == "test_resource_server"
+                        && account.uuid == UUID_TESTPERSON_1),
                 "{}",
                 describe(&step)
             );
@@ -915,8 +991,10 @@ mod tests {
             setup_oauth2_resource_server_basic(idms, seconds(NOW), true, false).await;
         let silent = transaction(&[Prompt::None], None);
         let silent_new_login = transaction(&[Prompt::None], Some(0));
-        let error =
-            |result: &Result<AuthoriseStep, OperationError>| returned(result, "error").unwrap();
+        let error = |result: &Result<AuthoriseStep, OperationError>| {
+            assert_eq!(returned(result, "state").as_deref(), Some("123"));
+            returned(result, "error").unwrap()
+        };
 
         let result = next(idms, None, &silent).await;
         assert_eq!(error(&result), "login_required");
@@ -937,7 +1015,7 @@ mod tests {
             panic!("expected a redirect");
         };
         assert!(location.query().is_none());
-        assert!(location.fragment().unwrap().contains("access_denied"));
+        assert_eq!(location.fragment(), Some("error=access_denied&state=123"));
 
         let first = transaction(&[], None);
         let token = consent_token(idms, (&uat, NOW), &first).await;
@@ -955,7 +1033,7 @@ mod tests {
             setup_oauth2_resource_server_basic(idms, seconds(NOW), true, false).await;
         let is_denied = |step: &Result<AuthoriseStep, OperationError>| {
             assert!(
-                matches!(step, Ok(AuthoriseStep::Denied { client_name })
+                matches!(step, Ok(AuthoriseStep::Denied { client_name, .. })
                     if client_name == "test_resource_server"),
                 "{}",
                 describe(step)
@@ -1120,6 +1198,188 @@ mod tests {
             assert!(returned(&result, "code").is_some());
             assert!(describe(&result).contains(redirect_uri));
         }
+    }
+
+    /// A registered address can have a query, which the application needs in every response.
+    #[idm_test]
+    async fn redirect_query(idms: &IdmServer, _idms_delayed: &mut IdmServerDelayed) {
+        let ct = seconds(NOW + 10);
+        let (_, uat, _, _) =
+            setup_oauth2_resource_server_basic(idms, seconds(NOW), true, false).await;
+        let session = (&uat, NOW);
+
+        for response_mode in [ResponseMode::Query, ResponseMode::Fragment] {
+            let mut transaction = transaction(&[], None);
+            transaction.request.redirect_uri =
+                Url::parse("https://portal.example.com/?custom=foo").unwrap();
+            transaction.request.response_mode = Some(response_mode.clone());
+            let token = consent_token(idms, session, &transaction).await;
+
+            let result = reject(idms, session, &transaction, &token, ct).await;
+            let Ok(AuthoriseStep::Redirect { location }) = result else {
+                panic!("expected a redirect, got {}", describe(&result));
+            };
+            assert_eq!(
+                location.as_str(),
+                match response_mode {
+                    ResponseMode::Fragment =>
+                        "https://portal.example.com/?custom=foo#error=access_denied&state=123",
+                    _ => "https://portal.example.com/?custom=foo&error=access_denied&state=123",
+                }
+            );
+        }
+
+        // The user is only asked once, so the code comes last.
+        let mut transaction = transaction(&[], None);
+        transaction.request.redirect_uri =
+            Url::parse("https://portal.example.com/?custom=foo").unwrap();
+        transaction.request.response_mode = Some(ResponseMode::Fragment);
+        let token = consent_token(idms, session, &transaction).await;
+        let result = permit(idms, session, &transaction, &token, ct).await;
+        assert_eq!(returned(&result, "custom").as_deref(), Some("foo"));
+        assert!(returned(&result, "code").is_none());
+        assert!(describe(&result).contains("/?custom=foo#code="));
+    }
+
+    /// An administrator can change the application while the user is asked for their consent.
+    #[idm_test]
+    async fn changed_application(idms: &IdmServer, _idms_delayed: &mut IdmServerDelayed) {
+        let ct = seconds(NOW + 10);
+        let (_, uat, _, rs_uuid) =
+            setup_oauth2_resource_server_basic(idms, seconds(NOW), false, false).await;
+        let session = (&uat, NOW);
+
+        // Each of these requests is valid until the change.
+        let usual = transaction(&[], None);
+        let usual_token = consent_token(idms, session, &usual).await;
+        let mut without_pkce = transaction(&[], None);
+        without_pkce.request.pkce_request = None;
+        let without_pkce_token = consent_token(idms, session, &without_pkce).await;
+
+        // Now PKCE is required.
+        modify(
+            idms,
+            rs_uuid,
+            vec![Modify::Purged(
+                Attribute::OAuth2AllowInsecureClientDisablePkce,
+            )],
+        )
+        .await;
+        for result in [
+            next(idms, Some(session), &without_pkce).await,
+            permit(idms, session, &without_pkce, &without_pkce_token, ct).await,
+            reject(idms, session, &without_pkce, &without_pkce_token, ct).await,
+        ] {
+            assert!(
+                matches!(result, Err(OperationError::UI0003InvalidOauth2Resume)),
+                "{}",
+                describe(&result)
+            );
+        }
+        let result = reject(idms, session, &usual, &usual_token, ct).await;
+        assert!(returned(&result, "error").is_some());
+
+        // The address is not registered any more.
+        modify(
+            idms,
+            rs_uuid,
+            vec![Modify::Removed(
+                Attribute::OAuth2RsOrigin,
+                PartialValue::new_url_s("https://demo.example.com/oauth2/result").unwrap(),
+            )],
+        )
+        .await;
+        for result in [
+            next(idms, Some(session), &usual).await,
+            permit(idms, session, &usual, &usual_token, ct).await,
+            reject(idms, session, &usual, &usual_token, ct).await,
+        ] {
+            assert!(
+                matches!(result, Err(OperationError::UI0003InvalidOauth2Resume)),
+                "{}",
+                describe(&result)
+            );
+        }
+        assert!(!has_consented(idms, &uat, rs_uuid).await);
+    }
+
+    /// The user consented to another application, which had the same name.
+    #[idm_test]
+    async fn replaced_application(idms: &IdmServer, _idms_delayed: &mut IdmServerDelayed) {
+        let ct = seconds(NOW + 10);
+        let (_, uat, _, first_uuid) =
+            setup_oauth2_resource_server_basic(idms, seconds(NOW), true, false).await;
+        let session = (&uat, NOW);
+        let transaction = transaction(&[], None);
+        let token = consent_token(idms, session, &transaction).await;
+
+        let second_uuid = Uuid::new_v4();
+        {
+            let mut idms_prox_write = idms.proxy_write(ct).await.unwrap();
+            let qs_write = &mut idms_prox_write.qs_write;
+            qs_write
+                .internal_modify_uuid(
+                    first_uuid,
+                    &ModifyList::new_purge_and_set(Attribute::Name, Value::new_iname("renamed")),
+                )
+                .unwrap();
+            let scope_map =
+                |scopes| Value::new_oauthscopemap(UUID_IDM_ALL_ACCOUNTS, scopes).unwrap();
+            qs_write
+                .internal_create(vec![entry_init!(
+                    (Attribute::Class, EntryClass::Object.to_value()),
+                    (Attribute::Class, EntryClass::Account.to_value()),
+                    (
+                        Attribute::Class,
+                        EntryClass::OAuth2ResourceServer.to_value()
+                    ),
+                    (
+                        Attribute::Class,
+                        EntryClass::OAuth2ResourceServerBasic.to_value()
+                    ),
+                    (Attribute::Uuid, Value::Uuid(second_uuid)),
+                    (Attribute::Name, Value::new_iname("test_resource_server")),
+                    (Attribute::DisplayName, Value::new_utf8s("replacement")),
+                    (
+                        Attribute::OAuth2RsOriginLanding,
+                        Value::new_url_s("https://demo.example.com").unwrap()
+                    ),
+                    (
+                        Attribute::OAuth2RsOrigin,
+                        Value::new_urln_s("https://demo.example.com/oauth2/result").unwrap()
+                    ),
+                    // The scopes are the same.
+                    (
+                        Attribute::OAuth2RsScopeMap,
+                        scope_map(btreeset![OAUTH2_SCOPE_OPENID.to_string()])
+                    ),
+                    (
+                        Attribute::OAuth2RsSupScopeMap,
+                        scope_map(btreeset!["supplement".to_string()])
+                    )
+                )])
+                .unwrap();
+            idms_prox_write.commit().unwrap();
+        }
+
+        for result in [
+            permit(idms, session, &transaction, &token, ct).await,
+            reject(idms, session, &transaction, &token, ct).await,
+        ] {
+            assert!(
+                matches!(result, Err(OperationError::InvalidSessionState)),
+                "{}",
+                describe(&result)
+            );
+        }
+        assert!(!has_consented(idms, &uat, first_uuid).await);
+        assert!(!has_consented(idms, &uat, second_uuid).await);
+
+        // The user can still consent to the new one.
+        let token = consent_token(idms, session, &transaction).await;
+        let result = permit(idms, session, &transaction, &token, ct).await;
+        assert!(returned(&result, "code").is_some());
+        assert!(has_consented(idms, &uat, second_uuid).await);
     }
 
     /// These requests are not valid for any user, so nobody should have to log in first.

@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { decide, describeScopes, nextStep } from "./authorise";
 import { InvalidResponseError } from "./request";
 
+const ACCOUNT = { uuid: "11111111-2222-4333-8444-555555555555", spn: "alice@example.com" };
 const TX = "11111111-0000-4000-8000-00000000000a";
 
 function respond(body: unknown) {
@@ -89,15 +90,18 @@ describe("requests", () => {
   it.each(["login", "verify", "consent", "denied"])(
     "does not accept %s as the answer to a decision",
     async (step) => {
-      respond({ step, client_name: "App", scopes: [], consent_token: "secret-token" });
+      respond({ step, client_name: "App", account: ACCOUNT, scopes: [], consent_token: "token" });
       await expect(decide(TX, "permit", "token")).rejects.toBeInstanceOf(InvalidResponseError);
     },
   );
 
   it("keeps what it received out of errors", async () => {
+    const consent = { step: "consent", client_name: "App", account: ACCOUNT, scopes: [] };
     for (const body of [
-      { step: "consent", client_name: 1, scopes: [], consent_token: "secret-token" },
-      { step: "consent", client_name: "App", scopes: [], consent_token: ["secret-token"] },
+      { ...consent, client_name: 1, consent_token: "secret-token" },
+      { ...consent, account: undefined, consent_token: "secret-token" },
+      { ...consent, consent_token: ["secret-token"] },
+      { ...consent, consent_token: "" },
       { step: "redirect", location: "data:text/html,secret-token" },
       { step: "secret-token" },
     ]) {

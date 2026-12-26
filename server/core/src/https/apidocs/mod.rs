@@ -338,6 +338,7 @@ impl Modify for SecurityAddon {
             // terrible workaround for other things
             response_schema::Jwk,
             response_schema::ScimComplexAttr,
+            kanidmd_lib::idm::oauth2::AuthoriseAccount,
             kanidmd_lib::idm::oauth2::AuthoriseStep,
             super::api_authorise::ConsentDecision,
             super::v1_session::SessionInfo,

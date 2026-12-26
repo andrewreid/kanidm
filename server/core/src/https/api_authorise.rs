@@ -236,6 +236,15 @@ pub(crate) async fn authorise_next_post(
         .await
         .map_err(error_response)?;
 
+    // A decision that was made in the meantime gives the application a code, and ends the
+    // transaction. It is recorded as ended first, so this can't miss it.
+    if matches!(step, AuthoriseStep::Redirect { .. })
+        && state.ended_transactions.contains(transaction.id())
+    {
+        info!("Unable to continue an authorisation request, it has just ended");
+        return Err(error_response(OperationError::UI0003InvalidOauth2Resume));
+    }
+
     // Somebody who is denied can also log in, as another user.
     if matches!(
         step,

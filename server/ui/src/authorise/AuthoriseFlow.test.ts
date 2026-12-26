@@ -19,7 +19,7 @@ function account(uuid: string, spn: string) {
     privilege: { state: "reauth_required" },
   } satisfies Session;
 }
-const idOf = ({ uuid, spn }: typeof ALICE) => ({ uuid, spn });
+const idOf = ({ uuid, spn }: { uuid: string; spn: string }) => ({ uuid, spn });
 
 type Answer = () => Response | Promise<Response>;
 
@@ -35,11 +35,17 @@ const respond = (body: unknown, status = 200): Answer =>
   };
 const login = (login_hint: string | null = null) =>
   respond({ step: "login", client_name: "App", login_hint });
-const verify = respond({ step: "verify", client_name: "App" });
-const consent = (consent_token = "token", scopes = ["openid", "email"]) =>
-  respond({ step: "consent", client_name: "App", scopes, pii_scopes: [], consent_token });
+/** A step for the account of the session at the time of the request. */
+const respondAs = (step: object, owner?: typeof ALICE): Answer =>
+  function answer() {
+    const current = session.state === "authenticated" ? session : ALICE;
+    return respond({ client_name: "App", account: idOf(owner ?? current), ...step })();
+  };
+const verify = respondAs({ step: "verify" });
+const consent = (consent_token = "token", scopes = ["openid", "email"], owner?: typeof ALICE) =>
+  respondAs({ step: "consent", scopes, pii_scopes: [], consent_token }, owner);
 const redirect = respond({ step: "redirect", location: LOCATION });
-const denied = respond({ step: "denied", client_name: "App" });
+const denied = respondAs({ step: "denied" });
 const ended = respond("ui0003invalidoauth2resume", 400);
 const refused = respond("invalidsessionstate", 400);
 const lost: Answer = () => Promise.reject(new TypeError("Failed to fetch"));
@@ -155,21 +161,50 @@ describe("the first step", () => {
     expect(flow.getState()).toMatchObject({ step: { name: "consent" }, note: null });
   });
 
-  it("reads the account after the step, as the consent must not be for a later one", async () => {
-    await begin(() => {
-      expect(getSession).not.toHaveBeenCalled();
-      return consent()();
+  it("is asked for again if another account signs in at the same time", async () => {
+    const flow = new AuthoriseFlow({ tx: TX, getSession, open });
+    answers = [
+      async () => {
+        const answer = await consent("alice-token")();
+        session = BOB;
+        return answer;
+      },
+      consent("bob-token", ["openid", "groups"]),
+    ];
+    await flow.refresh();
+    expect(sent()).toEqual(["_next", "_next"]);
+    expect(flow.getState().step).toEqual({
+      name: "consent",
+      account: idOf(BOB),
+      seen: ["name", "groups"],
+      other: [],
     });
-    expect(getSession).toHaveBeenCalledOnce();
+    answers = [redirect];
+    await flow.decide("permit");
+    expect(requests).toEqual([{ action: "_permit", body: { consent_token: "bob-token" } }]);
   });
 
-  it.each([consent(), verify, denied])("fails if the session has ended since", async (answer) => {
-    session = { state: "expired" };
-    const flow = await begin(answer);
-    expect(flow.getState().step).toMatchObject({ name: "failed" });
+  it("is never shown for another account than that of the session", async () => {
+    answers = [consent("token", [], BOB), consent("token", [], BOB)];
+    const flow = new AuthoriseFlow({ tx: TX, getSession, open });
+    await flow.refresh();
+    expect(sent()).toEqual(["_next", "_next"]);
+    expect(flow.getState().step).toEqual({
+      name: "failed",
+      error: expect.any(InvalidResponseError),
+    });
     // The token is not kept.
     await flow.decide("permit");
     expect(sent()).toEqual([]);
+  });
+
+  it.each([consent(), verify, denied])("can be to sign in once the session ends", async (step) => {
+    session = { state: "expired" };
+    answers = [step, login()];
+    const flow = new AuthoriseFlow({ tx: TX, getSession, open });
+    await flow.refresh();
+    expect(sent()).toEqual(["_next", "_next"]);
+    expect(flow.getState().step).toMatchObject({ name: "login", account: null });
   });
 });
 

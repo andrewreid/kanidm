@@ -4,16 +4,12 @@ import {
   hasTransactionEnded,
   isConsentRefused,
   nextStep,
+  type Account,
   type AppLocation,
   type SeenItem,
 } from "@/api/authorise";
 import { InvalidResponseError } from "@/api/request";
 import type { Session } from "@/api/session";
-
-export interface Account {
-  uuid: string;
-  spn: string;
-}
 
 export type LoginStep =
   | {
@@ -244,27 +240,29 @@ export class AuthoriseFlow {
     return run;
   }
 
-  async #ask(signal: AbortSignal): Promise<NextStep> {
+  async #ask(signal: AbortSignal, isRepeated = false): Promise<NextStep> {
     const { data, operationId } = await nextStep(this.#options.tx, signal);
     if (data.step === "redirect") {
       const { app } = this.#state;
       return { step: { name: "redirect", location: data.location }, app, consentToken: null };
     }
 
-    // The step does not name its account. It must be read after the step: if another account signs
-    // in between, the consent belongs to the earlier session, and the server refuses it.
     const session = await this.#options.getSession();
     signal.throwIfAborted();
-    const account =
+    const current =
       session.state === "authenticated" ? { uuid: session.uuid, spn: session.spn } : null;
     const next = { app: data.client_name, consentToken: null };
     if (data.step === "login") {
       const hint = data.login_hint ?? "";
-      return { ...next, step: { name: "login", hint, isSwitch: false, account } };
+      return { ...next, step: { name: "login", hint, isSwitch: false, account: current } };
     }
-    if (!account) {
-      // The session has ended since.
-      throw new InvalidResponseError(operationId, "This step needs a session");
+    const { account } = data;
+    if (account.uuid !== current?.uuid) {
+      // The session has changed since, so this is the step of somebody else.
+      if (isRepeated) {
+        throw new InvalidResponseError(operationId, "The step and session have other accounts");
+      }
+      return this.#ask(signal, true);
     }
     switch (data.step) {
       case "verify":

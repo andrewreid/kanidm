@@ -118,6 +118,13 @@ impl<'a> Window<'a> {
             .join("; ")
     }
 
+    /// The account of the session, as a step names it.
+    async fn account(&self) -> Value {
+        let session = self.browser.session(Some(&self.cookies())).await;
+        assert_eq!(session["state"], "authenticated");
+        json!({ "uuid": session["uuid"], "spn": session["spn"] })
+    }
+
     fn cookie(&self, name: &str) -> String {
         format!("{name}={}", self.cookies[name])
     }
@@ -233,7 +240,7 @@ impl<'a> Window<'a> {
         let url = self
             .complete(&AuthRequest::new().set("prompt", "none"))
             .await;
-        assert_eq!(query(&url, "error"), "interaction_required");
+        assert_rejected(&url, "interaction_required");
     }
 
     /// Verify the current session with a password.
@@ -259,7 +266,9 @@ async fn assert_error(response: Response, status: StatusCode, error: &str) {
 
 fn returned(location: &str) -> Url {
     let url = Url::parse(location).expect("Invalid location");
-    assert!(url.as_str().starts_with(TEST_INTEGRATION_RS_REDIRECT_URL));
+    let mut address = url.clone();
+    address.set_query(None);
+    assert_eq!(address.as_str(), TEST_INTEGRATION_RS_REDIRECT_URL);
     url
 }
 
@@ -273,6 +282,12 @@ fn redirect_step(step: &Value) -> Url {
 fn assert_permitted(url: &Url) {
     assert!(!query(url, "code").is_empty());
     assert_eq!(query(url, "state"), STATE);
+}
+
+fn assert_rejected(url: &Url, error: &str) {
+    assert_eq!(query(url, "error"), error);
+    assert_eq!(query(url, "state"), STATE);
+    assert!(!url.query_pairs().any(|(name, _)| name == "code"));
 }
 
 #[derive(Clone)]
@@ -367,6 +382,7 @@ async fn test_authorise_permit(rsclient: &KanidmClient) {
         json!({
             "step": "consent",
             "client_name": TEST_INTEGRATION_RS_DISPLAY,
+            "account": window.account().await,
             "scopes": ["openid"],
             "pii_scopes": [],
             "consent_token": consent_token,
@@ -433,8 +449,7 @@ async fn test_authorise_reject(rsclient: &KanidmClient) {
     let consent_token = window.consent_token(tx).await;
     let earlier = window.cookies.clone();
     let url = window.end(tx, "_reject", &consent_token).await;
-    assert_eq!(query(&url, "error"), "access_denied");
-    assert!(!url.query_pairs().any(|(name, _)| name == "code"));
+    assert_rejected(&url, "access_denied");
 
     // The user can't change this decision.
     window.assert_refused(tx, &consent_token).await;
@@ -449,7 +464,11 @@ async fn test_authorise_new_login(rsclient: &KanidmClient) {
     let browser = Browser::new(rsclient);
     setup(rsclient).await;
     let mut window = Window::with_person(&browser).await;
-    let verify = json!({ "step": "verify", "client_name": TEST_INTEGRATION_RS_DISPLAY });
+    let verify = json!({
+        "step": "verify",
+        "client_name": TEST_INTEGRATION_RS_DISPLAY,
+        "account": window.account().await,
+    });
 
     let first = AuthRequest::new().set("prompt", "login");
     let second = AuthRequest::new().set("max_age", "0");
@@ -477,7 +496,7 @@ async fn test_authorise_new_login(rsclient: &KanidmClient) {
         // That did not end the transaction.
         window.keep(&verified);
         let url = window.end(tx, "_reject", &consent_token).await;
-        assert_eq!(query(&url, "error"), "access_denied");
+        assert_rejected(&url, "access_denied");
     }
 
     // An earlier login is recent enough.
@@ -521,7 +540,7 @@ async fn test_authorise_silent(rsclient: &KanidmClient) {
 
     let mut window = Window::new(&browser);
     let url = window.complete(&silent).await;
-    assert_eq!(query(&url, "error"), "login_required");
+    assert_rejected(&url, "login_required");
 
     // This account does not have access.
     let bearer = browser
@@ -529,20 +548,20 @@ async fn test_authorise_silent(rsclient: &KanidmClient) {
         .await;
     window.keep(&bearer);
     let url = window.complete(&silent).await;
-    assert_eq!(query(&url, "error"), "access_denied");
+    assert_rejected(&url, "access_denied");
 
     let mut window = Window::with_person(&browser).await;
     let url = window.complete(&silent).await;
-    assert_eq!(query(&url, "error"), "interaction_required");
+    assert_rejected(&url, "interaction_required");
     let url = window.complete(&new_login).await;
-    assert_eq!(query(&url, "error"), "login_required");
+    assert_rejected(&url, "login_required");
 
     let tx = window.begin(&AuthRequest::new()).await;
     let consent_token = window.consent_token(tx).await;
     window.end(tx, "_permit", &consent_token).await;
     assert_permitted(&window.complete(&silent).await);
     let url = window.complete(&new_login).await;
-    assert_eq!(query(&url, "error"), "login_required");
+    assert_rejected(&url, "login_required");
 }
 
 #[kanidmd_testkit::test(role = ServerRole::WriteReplica)]
@@ -776,7 +795,13 @@ async fn test_authorise_denied(rsclient: &KanidmClient) {
     let browser = Browser::new(rsclient);
     setup(rsclient).await;
     create_application(rsclient, OTHER_RS_ID, OTHER_RS_DISPLAY).await;
-    let denied = json!({ "step": "denied", "client_name": TEST_INTEGRATION_RS_DISPLAY });
+    let denied = async |window: &Window| {
+        json!({
+            "step": "denied",
+            "client_name": TEST_INTEGRATION_RS_DISPLAY,
+            "account": window.account().await,
+        })
+    };
 
     // An account without access, and anonymous.
     let admin = browser
@@ -791,8 +816,8 @@ async fn test_authorise_denied(rsclient: &KanidmClient) {
         let mut window = Window::new(&browser);
         window.keep(bearer);
         let tx = window.begin(&AuthRequest::new()).await;
-        assert_eq!(window.next(tx).await, denied);
-        assert_eq!(window.next(tx).await, denied);
+        assert_eq!(window.next(tx).await, denied(&window).await);
+        assert_eq!(window.next(tx).await, denied(&window).await);
         let response = window.decide(tx, "_permit", "").await;
         assert_error(response, StatusCode::BAD_REQUEST, ASK_AGAIN).await;
     }
@@ -802,7 +827,7 @@ async fn test_authorise_denied(rsclient: &KanidmClient) {
     window.keep(&anonymous);
     let new_login = AuthRequest::new().set("prompt", "login");
     let tx = window.begin(&new_login).await;
-    assert_eq!(window.next(tx).await, denied);
+    assert_eq!(window.next(tx).await, denied(&window).await);
 
     // The user can continue as somebody else.
     window
@@ -817,7 +842,7 @@ async fn test_authorise_denied(rsclient: &KanidmClient) {
         .idm_oauth2_rs_delete_scope_map(TEST_INTEGRATION_RS_ID, "test_group")
         .await
         .expect("Failed to remove scopes");
-    assert_eq!(window.next(tx).await, denied);
+    assert_eq!(window.next(tx).await, denied(&window).await);
     let response = window.decide(tx, "_permit", &consent_token).await;
     assert_error(response, StatusCode::BAD_REQUEST, ASK_AGAIN).await;
     // This doesn't need access.
@@ -1203,7 +1228,7 @@ pub(crate) async fn test_authorise_client_certificate(
     }
     let silent = AuthRequest::new().set("prompt", "none").set("max_age", "0");
     let url = window.complete(&silent).await;
-    assert_eq!(query(&url, "error"), "login_required");
+    assert_rejected(&url, "login_required");
 
     let response = window.open(&AuthRequest::new()).await;
     let cookies = set_cookies(&response);

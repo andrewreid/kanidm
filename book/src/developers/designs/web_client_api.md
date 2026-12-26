@@ -476,6 +476,10 @@ affect a transaction that is in progress in another tab.
 With `prompt=none`, the errors are `login_required` if there is no session or it is not recent enough,
 `interaction_required` if the user has not consented, and `access_denied` if the user may not use the OAuth2 client.
 
+An error returns the `state` of the request, as a code does. Both keep the query of the registered address. Earlier
+versions left out the `state` of an error, and the query of an error or a fragment, also in the current UI and the JSON
+API.
+
 ### Transaction cookie
 
 The transaction is only in the cookie `__Host-authorise`. The server stores nothing until the transaction ends. The
@@ -509,6 +513,9 @@ transactions in memory until their cookies have expired. A restart discards them
 Each returns `200` and a step. The client must refuse a step that it does not know. `_permit` and `_reject` always
 return a `redirect` step.
 
+`account` is the one that the server decided the step for. The session can change at any time, for example in another
+tab, so the client must display this account, and ask again if the session belongs to another one.
+
 `login`: the user has to log in, even if there is a session. `login_hint` is the username to begin with, or `null`. If
 there is no session, it is a suggestion of the OAuth2 client, which can be anything. The client logs in with
 `return_to=/ui/authorise?tx=<id>`, and then asks for the next step.
@@ -521,17 +528,23 @@ there is no session, it is a suggestion of the OAuth2 client, which can be anyth
 asks for the next step.
 
 ```json
-{ "step": "verify", "client_name": "Grafana" }
+{
+  "step": "verify",
+  "client_name": "Grafana",
+  "account": { "uuid": "...", "spn": "alice@idm.example.com" }
+}
 ```
 
 `consent`: the user decides whether the OAuth2 client may have access. `scopes` has every scope that would be granted,
 including those that the server adds. `pii_scopes` names the personal data that these give access to. The consent token
-is valid for 5 minutes, and only for this transaction, user and session. Each `consent` step has a new token.
+is valid for 5 minutes, and only for this transaction, user, session and OAuth2 client. Each `consent` step has a new
+token.
 
 ```json
 {
   "step": "consent",
   "client_name": "Grafana",
+  "account": { "uuid": "...", "spn": "alice@idm.example.com" },
   "scopes": ["email", "openid"],
   "pii_scopes": ["email", "email_verified"],
   "consent_token": "..."
@@ -547,7 +560,11 @@ is valid for 5 minutes, and only for this transaction, user and session. Each `c
 `denied`: the user may not use this OAuth2 client. This also applies to `anonymous`.
 
 ```json
-{ "step": "denied", "client_name": "Grafana" }
+{
+  "step": "denied",
+  "client_name": "Grafana",
+  "account": { "uuid": "...", "spn": "alice@idm.example.com" }
+}
 ```
 
 At any step, the user can continue with another account. The client begins a new cookie-mode login without logging out,
@@ -574,7 +591,8 @@ The body is an `OperationError`. No error changes the cookies or the consent of 
 
 A transaction can't continue if the browser has none, it is altered or has expired, another tab replaced it, the address
 contains another ID, or it has ended. This also applies if the request is no longer valid, for example because the
-OAuth2 client was removed. The log contains which of these it was.
+OAuth2 client was removed, or its address is no longer registered. `_permit` and `_reject` check this again. The log
+contains which of these it was.
 
 `invalidsessionstate` means that the consent token has expired or is altered, or belongs to another user, session or
 transaction. `_permit` also returns it if the access of the user has changed since they were asked, or if the request

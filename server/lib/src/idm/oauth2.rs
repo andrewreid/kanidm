@@ -61,7 +61,9 @@ use url::{Host, Origin, Url};
 use utoipa::ToSchema;
 
 mod transaction;
-pub use transaction::{AuthoriseStep, AuthoriseTransaction, AUTHORISE_TRANSACTION_TIMEOUT};
+pub use transaction::{
+    AuthoriseAccount, AuthoriseStep, AuthoriseTransaction, AUTHORISE_TRANSACTION_TIMEOUT,
+};
 
 const TOKEN_EXCHANGE_SUBJECT_TOKEN_TYPE_ACCESS: &str = OAUTH2_TOKEN_TYPE_ACCESS_TOKEN;
 
@@ -220,6 +222,8 @@ enum SupportedResponseMode {
 #[derive(Serialize, Deserialize, Debug, PartialEq)]
 struct ConsentToken {
     pub client_id: String,
+    /// Another client could take the client_id.
+    pub client_uuid: Uuid,
     // Must match the session id of the Uat,
     pub session_id: Uuid,
     pub expiry: u64,
@@ -599,6 +603,104 @@ pub struct Oauth2RS {
 }
 
 impl Oauth2RS {
+    /// This allows loopback uri's that are *not* part of the origin/redirect_uri configurations.
+    fn is_loopback_uri_allowed(&self, redirect_uri: &Url) -> bool {
+        check_is_loopback(redirect_uri) && self.type_.allow_localhost_redirect()
+    }
+
+    /// Check the parts of a request that depend on the configuration of this client. That can change
+    /// while the user is asked for their consent. Returns the PKCE code challenge.
+    fn check_authorisation_request(
+        &self,
+        auth_req: &AuthorisationRequest,
+    ) -> Result<Option<Vec<u8>>, Oauth2Error> {
+        // redirect_uri must be part of the client_id origins, unless the client is public and then it MAY
+        // be a loopback address exempting it from this check and enforcement and we can carry on safely.
+
+        // == start validate oauth2 redirect conditions.
+
+        let auth_req_uri_is_loopback = check_is_loopback(&auth_req.redirect_uri);
+        let type_allows_localhost_redirect = self.type_.allow_localhost_redirect();
+        let loopback_uri_matched = self.is_loopback_uri_allowed(&auth_req.redirect_uri);
+
+        // Strict uri validation is in use, must be an exact match.
+        let strict_redirect_uri_matched = self.redirect_uris.contains(&auth_req.redirect_uri);
+
+        // Allow opaque origins such as app uris.
+        let opaque_origin_matched = self.opaque_origins.contains(&auth_req.redirect_uri);
+
+        // Was the redirect origin secure?
+        let redirect_origin_is_secure = opaque_origin_matched
+            || auth_req_uri_is_loopback
+            || auth_req.redirect_uri.scheme() == "https";
+
+        // We must assert that *AT LEAST* one of the above match conditions holds true to proceed.
+        let valid_match_condition_asserted =
+            loopback_uri_matched || strict_redirect_uri_matched || opaque_origin_matched;
+
+        if valid_match_condition_asserted {
+            debug!(
+                ?loopback_uri_matched,
+                ?strict_redirect_uri_matched,
+                ?opaque_origin_matched,
+                "valid redirect uri match condition met."
+            );
+        } else {
+            // Display why it failed.
+
+            // This is to catch the specific case that a public client gets a localhost redirect, but
+            // the admin hasn't enabled the flag for it. This way we direct them to the correct cause
+            // of the issue, rather than telling them to configure localhost as a redirect location.
+            let could_allow_localhost_redirect =
+                self.type_.allow_localhost_redirect_could_be_possible();
+
+            if auth_req_uri_is_loopback
+                && could_allow_localhost_redirect
+                && !type_allows_localhost_redirect
+            {
+                warn!(redirect_uri = %auth_req.redirect_uri, "OAuth2 redirect_uri returns to localhost, but localhost redirection is not allowed. See 'kanidm system oauth2 enable-localhost-redirects'");
+            } else {
+                // Not localhost - must be missing the redirect uri then, which is why strict/origin/opaque all failed to assert
+                warn!(
+                    "Invalid OAuth2 redirect_uri (must be an exact match to a redirect-url) - got {} from client but configured uris do not match (check oauth2_rs_origin entries)",
+                    auth_req.redirect_uri.as_str()
+                );
+            }
+
+            // All roads lead to error.
+            return Err(Oauth2Error::InvalidOrigin);
+        }
+
+        // Assert that if secure origins were required, that we are enforcing that.
+        if self.origin_secure_required && !redirect_origin_is_secure {
+            warn!(
+                "Invalid OAuth2 redirect_uri scheme (must be a secure origin) - got {} instead. Secure origins are required when *at least* one redirect_uri is https, then all uri's must also be secure origins.",
+                auth_req.redirect_uri
+            );
+            return Err(Oauth2Error::InvalidOrigin);
+        }
+
+        // == end validation of oauth2 redirect conditions.
+
+        if let Some(pkce_request) = &auth_req.pkce_request {
+            if !self.require_pkce() {
+                security_info!(?self.name, "Insecure OAuth2 client configuration - PKCE is not enforced, but client is requesting it!");
+            }
+            // CodeChallengeMethod must be S256
+            if pkce_request.code_challenge_method != CodeChallengeMethod::S256 {
+                admin_warn!("Invalid OAuth2 code_challenge_method (must be 'S256')");
+                return Err(Oauth2Error::InvalidRequest);
+            }
+            Ok(Some(pkce_request.code_challenge.clone()))
+        } else if self.require_pkce() {
+            security_error!(?self.name, "No PKCE code challenge was provided with client in enforced PKCE mode");
+            Err(Oauth2Error::InvalidRequest)
+        } else {
+            security_info!(?self.name, "Insecure client configuration - PKCE is not enforced");
+            Ok(None)
+        }
+    }
+
     pub fn name(&self) -> &String {
         &self.name
     }
@@ -2493,93 +2595,7 @@ impl IdmServerProxyReadTransaction<'_> {
                 Oauth2Error::InvalidClientId
             })?;
 
-        // redirect_uri must be part of the client_id origins, unless the client is public and then it MAY
-        // be a loopback address exempting it from this check and enforcement and we can carry on safely.
-
-        // == start validate oauth2 redirect conditions.
-
-        let auth_req_uri_is_loopback = check_is_loopback(&auth_req.redirect_uri);
-        let type_allows_localhost_redirect = o2rs.type_.allow_localhost_redirect();
-
-        // This allows loopback uri's that are *not* part of the origin/redirect_uri configurations.
-        let loopback_uri_matched = auth_req_uri_is_loopback && type_allows_localhost_redirect;
-
-        // Strict uri validation is in use, must be an exact match.
-        let strict_redirect_uri_matched = o2rs.redirect_uris.contains(&auth_req.redirect_uri);
-
-        // Allow opaque origins such as app uris.
-        let opaque_origin_matched = o2rs.opaque_origins.contains(&auth_req.redirect_uri);
-
-        // Was the redirect origin secure?
-        let redirect_origin_is_secure = opaque_origin_matched
-            || auth_req_uri_is_loopback
-            || auth_req.redirect_uri.scheme() == "https";
-
-        // We must assert that *AT LEAST* one of the above match conditions holds true to proceed.
-        let valid_match_condition_asserted =
-            loopback_uri_matched || strict_redirect_uri_matched || opaque_origin_matched;
-
-        if valid_match_condition_asserted {
-            debug!(
-                ?loopback_uri_matched,
-                ?strict_redirect_uri_matched,
-                ?opaque_origin_matched,
-                "valid redirect uri match condition met."
-            );
-        } else {
-            // Display why it failed.
-
-            // This is to catch the specific case that a public client gets a localhost redirect, but
-            // the admin hasn't enabled the flag for it. This way we direct them to the correct cause
-            // of the issue, rather than telling them to configure localhost as a redirect location.
-            let could_allow_localhost_redirect =
-                o2rs.type_.allow_localhost_redirect_could_be_possible();
-
-            if auth_req_uri_is_loopback
-                && could_allow_localhost_redirect
-                && !type_allows_localhost_redirect
-            {
-                warn!(redirect_uri = %auth_req.redirect_uri, "OAuth2 redirect_uri returns to localhost, but localhost redirection is not allowed. See 'kanidm system oauth2 enable-localhost-redirects'");
-            } else {
-                // Not localhost - must be missing the redirect uri then, which is why strict/origin/opaque all failed to assert
-                warn!(
-                    "Invalid OAuth2 redirect_uri (must be an exact match to a redirect-url) - got {} from client but configured uris do not match (check oauth2_rs_origin entries)",
-                    auth_req.redirect_uri.as_str()
-                );
-            }
-
-            // All roads lead to error.
-            return Err(Oauth2Error::InvalidOrigin);
-        }
-
-        // Assert that if secure origins were required, that we are enforcing that.
-        if o2rs.origin_secure_required && !redirect_origin_is_secure {
-            warn!(
-                "Invalid OAuth2 redirect_uri scheme (must be a secure origin) - got {} instead. Secure origins are required when *at least* one redirect_uri is https, then all uri's must also be secure origins.",
-                auth_req.redirect_uri
-            );
-            return Err(Oauth2Error::InvalidOrigin);
-        }
-
-        // == end validation of oauth2 redirect conditions.
-
-        let code_challenge = if let Some(pkce_request) = &auth_req.pkce_request {
-            if !o2rs.require_pkce() {
-                security_info!(?o2rs.name, "Insecure OAuth2 client configuration - PKCE is not enforced, but client is requesting it!");
-            }
-            // CodeChallengeMethod must be S256
-            if pkce_request.code_challenge_method != CodeChallengeMethod::S256 {
-                admin_warn!("Invalid OAuth2 code_challenge_method (must be 'S256')");
-                return Err(Oauth2Error::InvalidRequest);
-            }
-            Some(pkce_request.code_challenge.clone())
-        } else if o2rs.require_pkce() {
-            security_error!(?o2rs.name, "No PKCE code challenge was provided with client in enforced PKCE mode");
-            return Err(Oauth2Error::InvalidRequest);
-        } else {
-            security_info!(?o2rs.name, "Insecure client configuration - PKCE is not enforced");
-            None
-        };
+        let code_challenge = o2rs.check_authorisation_request(auth_req)?;
 
         // =============================================================================
         // By this point, we have validated the majority of the security related
@@ -2707,7 +2723,7 @@ impl IdmServerProxyReadTransaction<'_> {
                 // client is NOT basic AND is localhost
                 // - This prevents a malicious localhost client hijacking an existing localhost
                 // - consent that was granted.
-                (!o2rs.is_basic() && loopback_uri_matched)
+                (!o2rs.is_basic() && o2rs.is_loopback_uri_allowed(&auth_req.redirect_uri))
                 // Future - if we add DCR then we will always force TRUE here.
             )
             // AND
@@ -2826,6 +2842,7 @@ impl IdmServerProxyReadTransaction<'_> {
 
             let consent_req = ConsentToken {
                 client_id: auth_req.client_id.clone(),
+                client_uuid: o2rs.uuid,
                 ident_id: ident.get_event_origin_id(),
                 expiry,
                 session_id,
