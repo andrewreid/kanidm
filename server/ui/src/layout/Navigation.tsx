@@ -7,6 +7,7 @@ import {
   LayoutGridIcon,
   MonitorIcon,
   UserIcon,
+  WaypointsIcon,
   UsersIcon,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -34,6 +35,12 @@ export function Navigation({ session, onNavigate }: Props) {
       label: t("credentials.title"),
       icon: KeyIcon,
       visible: session.ui_hints.includes("credentialupdate"),
+    },
+    {
+      to: "/scim-outbound",
+      label: t("scim.title"),
+      icon: WaypointsIcon,
+      visible: session.ui_hints.includes("experimentalfeatures"),
     },
   ] as const;
   const administration = [

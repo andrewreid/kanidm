@@ -1,0 +1,336 @@
+//! What the writer knows about a whole destination. Only the designated writer changes this, so it
+//! is separate from the configuration, which administrators change on any replica.
+use super::*;
+pub use kanidm_proto::scim_outbound::FailureReason;
+
+/// How many failures in a row quarantine a destination. A rejected credential does so at once.
+const QUARANTINE_AFTER: u32 = 3;
+const FIRST_CHECK: u64 = 60;
+const MAX_CHECK: u64 = 3600;
+/// How often to save that nothing changed, in seconds. Every save is replicated.
+const SEEN_INTERVAL: u64 = 300;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Health {
+    /// The writer generation that may create Users. Any other one must first find out what its
+    /// predecessors sent.
+    pub ready: Option<Uuid>,
+    /// `ready` stopped, and never sends again. A replica that has this also has everything that
+    /// was recorded before it, because replication keeps the order of one server's changes.
+    pub drained: bool,
+    /// The database was restored. It may lack requests that were sent after its backup.
+    pub restored: bool,
+    /// When the writer last finished a pass, whatever its result. Times are Unix seconds.
+    pub seen_at: Option<u64>,
+    /// When a pass last compared every assignment with the provider.
+    pub completed_at: Option<u64>,
+    /// Assignments that need something other than another request.
+    pub held: usize,
+    /// Users at the provider with an assignment's identifier, but without a link to it.
+    pub unresolved: usize,
+    pub failure: Option<Failure>,
+}
+
+/// The whole destination fails. This lasts until a pass succeeds, so it keeps the first time.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Failure {
+    pub reason: FailureReason,
+    pub first_at: u64,
+    pub last_at: u64,
+    pub count: u32,
+    checks: u32,
+    pub quarantine: Option<Quarantine>,
+}
+
+/// Nothing is sent except for a single read, when it is due or after the configuration changed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Quarantine {
+    pub since: u64,
+    pub next_check_at: u64,
+    revision: Uuid,
+}
+
+/// Whether a writer knows everything that earlier writers could have sent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Handover {
+    Ready,
+    /// The records prove it, but `ready` doesn't say so yet.
+    Proven,
+    /// An earlier writer may have sent something that this database doesn't show.
+    Required,
+    /// This generation was drained, so it needs a new designation.
+    Drained,
+}
+
+impl Quarantine {
+    pub fn is_due(&self, config: &Config, now: u64) -> bool {
+        now >= self.next_check_at || self.revision != config.revision
+    }
+}
+
+impl Health {
+    pub fn read<'a>(tx: &mut impl QueryServerTransaction<'a>, destination: Uuid) -> Result<Self> {
+        check_schema(tx)?;
+        let entry = tx.internal_search_uuid(destination)?;
+        if entry.get_ava_set(Attribute::from(HEALTH)).is_none() {
+            return Ok(Self::default());
+        }
+        decode(&entry, DESTINATION, HEALTH)
+    }
+
+    pub fn save(&self, tx: &mut QueryServerWriteTransaction, destination: Uuid) -> Result<()> {
+        tx.internal_modify_uuid(
+            destination,
+            &ModifyList::new_set(HEALTH.into(), ValueSetPrivateBinary::new(encode(self)?)),
+        )
+    }
+
+    pub fn quarantine(&self) -> Option<&Quarantine> {
+        self.failure.as_ref()?.quarantine.as_ref()
+    }
+
+    /// Whether the designated writer may create Users. `history` is whether the destination has
+    /// any assignments.
+    ///
+    /// This can't see a designation that never replicated to this server.
+    pub fn handover(&self, config: &Config, history: bool) -> Handover {
+        let Some(current) = config.designation else {
+            return Handover::Required;
+        };
+        if self.restored {
+            return Handover::Required;
+        }
+        if self.ready == Some(current.generation) {
+            return if self.drained {
+                Handover::Drained
+            } else {
+                Handover::Ready
+            };
+        }
+        for earlier in config.predecessors.iter().rev() {
+            // This server has its own records, even if the requests are still in flight.
+            let local = earlier.replica == current.replica;
+            if self.ready == Some(earlier.generation) {
+                return if local || self.drained {
+                    Handover::Proven
+                } else {
+                    Handover::Required
+                };
+            }
+            if !local {
+                return Handover::Required;
+            }
+        }
+        if self.ready.is_none() && !history {
+            Handover::Proven
+        } else {
+            Handover::Required
+        }
+    }
+
+    /// Let a generation create Users.
+    pub fn begin(&mut self, generation: Uuid) {
+        self.ready = Some(generation);
+        self.drained = false;
+        self.restored = false;
+    }
+
+    /// Record that the whole destination failed. Returns whether this started a quarantine.
+    pub fn fail(&mut self, reason: FailureReason, config: &Config, now: u64) -> bool {
+        self.seen_at = Some(now);
+        let failure = self.failure.get_or_insert(Failure {
+            reason,
+            first_at: now,
+            last_at: now,
+            count: 0,
+            checks: 0,
+            quarantine: None,
+        });
+        failure.reason = reason;
+        failure.last_at = now;
+        failure.count = failure.count.saturating_add(1);
+        if reason != FailureReason::CredentialRejected && failure.count < QUARANTINE_AFTER {
+            return false;
+        }
+        let delay = FIRST_CHECK
+            .saturating_mul(1 << failure.checks.min(16))
+            .min(MAX_CHECK);
+        failure.checks = failure.checks.saturating_add(1);
+        let since = failure.quarantine.as_ref().map(|found| found.since);
+        failure.quarantine = Some(Quarantine {
+            since: since.unwrap_or(now),
+            next_check_at: now.saturating_add(delay),
+            revision: config.revision,
+        });
+        since.is_none()
+    }
+
+    /// The provider answered a check. The failure itself remains until a pass succeeds, and the
+    /// next one quarantines the destination again.
+    pub fn answered(&mut self) {
+        if let Some(failure) = &mut self.failure {
+            failure.quarantine = None;
+        }
+    }
+
+    /// A pass reached its end. Returns the failure that this resolved.
+    pub fn finish(&mut self, complete: bool, now: u64) -> Option<Failure> {
+        self.seen_at = Some(now);
+        if complete {
+            self.completed_at = Some(now);
+        }
+        self.failure.take()
+    }
+
+    /// Whether this is worth saving. Otherwise only the times changed, a short while after they
+    /// were last saved.
+    pub fn differs(&self, saved: &Self) -> bool {
+        let same = Health {
+            seen_at: saved.seen_at,
+            completed_at: saved.completed_at,
+            ..self.clone()
+        } == *saved;
+        !same
+            || saved.seen_at.is_none_or(|seen| {
+                self.seen_at
+                    .is_some_and(|now| now >= seen.saturating_add(SEEN_INTERVAL))
+            })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const A: Uuid = uuid!("20b251c4-f496-4b05-9429-71296e73ce0a");
+    const B: Uuid = uuid!("20b251c4-f496-4b05-9429-71296e73ce0b");
+
+    fn on(replica: Uuid) -> Designation {
+        Designation {
+            replica,
+            generation: Uuid::new_v4(),
+        }
+    }
+
+    /// The last designation is the current one.
+    fn config(designations: &[Designation]) -> Config {
+        let (current, earlier) = designations.split_last().unwrap();
+        Config {
+            id: Uuid::new_v4(),
+            revision: Uuid::new_v4(),
+            endpoint: Url::parse("https://provider.example.org").unwrap(),
+            policy: AddressPolicy::Generic,
+            rules: BTreeMap::new(),
+            approvals: BTreeMap::new(),
+            paused: false,
+            designation: Some(*current),
+            predecessors: earlier.to_vec(),
+            enabled: true,
+            credential_revision: None,
+            loss_threshold: 0,
+        }
+    }
+
+    fn ready(designation: Designation, drained: bool) -> Health {
+        Health {
+            ready: Some(designation.generation),
+            drained,
+            ..Health::default()
+        }
+    }
+
+    #[test]
+    fn only_complete_records_permit_a_handover() {
+        use Handover::*;
+        let (first, again, other, last) = (on(A), on(A), on(B), on(A));
+        let new = Health::default();
+        for (designations, health, history, expected) in [
+            // Nobody was a writer before.
+            (vec![first], new.clone(), false, Proven),
+            (vec![first], new.clone(), true, Required),
+            (vec![first], ready(first, false), true, Ready),
+            (vec![first], ready(first, true), true, Drained),
+            // The same server has its own records.
+            (vec![first, again], new.clone(), false, Proven),
+            (vec![first, again], ready(first, false), true, Proven),
+            // Another server doesn't, unless the first one was drained.
+            (vec![first, other], new.clone(), false, Required),
+            (vec![first, other], ready(first, false), true, Required),
+            (vec![first, other], ready(first, true), true, Proven),
+            (
+                vec![first, again, other],
+                ready(first, true),
+                true,
+                Required,
+            ),
+            // The other server may have been active after the first one was drained.
+            (vec![first, other, last], ready(first, true), true, Required),
+            (vec![first, other, last], ready(other, true), true, Proven),
+            (
+                vec![first, other, last],
+                ready(other, false),
+                true,
+                Required,
+            ),
+            // Nothing explains this state.
+            (vec![first], ready(other, true), true, Required),
+        ] {
+            let found = health.handover(&config(&designations), history);
+            assert_eq!(found, expected, "{designations:?} {health:?}");
+            // A restored database proves nothing.
+            let restored = Health {
+                restored: true,
+                ..health
+            };
+            assert_eq!(restored.handover(&config(&designations), history), Required);
+        }
+    }
+
+    #[test]
+    fn quarantine_is_checked_less_often_until_it_ends() {
+        let config = config(&[on(A)]);
+        let mut health = Health::default();
+        assert!(!health.fail(FailureReason::Unreachable, &config, 100));
+        assert!(!health.fail(FailureReason::Unavailable, &config, 110));
+        assert!(health.quarantine().is_none());
+        assert!(health.fail(FailureReason::Unreachable, &config, 120));
+        for delay in [60, 120, 240, 480, 960, 1920, 3600, 3600] {
+            let quarantine = health.quarantine().unwrap();
+            assert_eq!(quarantine.since, 120);
+            let last_at = health.failure.as_ref().unwrap().last_at;
+            assert_eq!(quarantine.next_check_at, last_at + delay);
+            assert!(!quarantine.is_due(&config, last_at + delay - 1));
+            assert!(quarantine.is_due(&config, last_at + delay));
+            assert!(!health.fail(FailureReason::Unreachable, &config, last_at + delay));
+        }
+        let changed = Config {
+            revision: Uuid::new_v4(),
+            ..config.clone()
+        };
+        assert!(health.quarantine().unwrap().is_due(&changed, 0));
+
+        health.answered();
+        assert!(health.quarantine().is_none());
+        assert_eq!(health.failure.as_ref().unwrap().first_at, 100);
+        assert_eq!(health.finish(false, 50_000).unwrap().first_at, 100);
+        assert_eq!((health.completed_at, health.failure), (None, None));
+
+        let mut health = Health::default();
+        assert!(health.fail(FailureReason::CredentialRejected, &config, 100));
+    }
+
+    #[test]
+    fn unchanged_health_is_rarely_saved() {
+        let mut saved = Health::default();
+        saved.finish(true, 1000);
+        let mut health = saved.clone();
+        health.finish(true, 1299);
+        assert!(!health.differs(&saved));
+        health.finish(true, 1300);
+        assert!(health.differs(&saved));
+        let mut health = saved.clone();
+        health.held = 1;
+        assert!(health.differs(&saved));
+        assert!(saved.differs(&Health::default()));
+    }
+}

@@ -6,6 +6,18 @@ be that physical damage or a mistake. Kanidm supports backup and restore of the 
 It is important that you only attempt to restore data with the same version of the server that the backup originated
 from.
 
+## Offline database access
+
+Stop all processes using the database before offline work. Run initial setup and maintenance as the service user. The
+daemon and offline commands hold an exclusive operating system lock on a persistent file beside the database (for
+example, `kanidm.klock` for `kanidm.db`). Its presence after shutdown is normal. Never delete it to bypass contention.
+Older binaries may have released the lock early, so check that the service has stopped independently.
+
+When changing service accounts, transfer ownership of the stopped database, its lock, any outbound SCIM activation file
+and any SQLite `-wal`, `-shm` or `-journal` files together. Never delete these files to clear an error. For a host copy,
+[isolate the copy before boot](developers/designs/scim_outbound.md#full-host-copy-rehearsal) to prevent a second writer
+from contacting an outbound provider.
+
 ## Method 1 - Automatic Backup
 
 Automatic backups can be generated online by a `kanidmd server` instance by including the `[online_backup]` section in

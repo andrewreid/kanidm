@@ -3,7 +3,7 @@ use crate::{
     plugins::Plugins,
     prelude::*,
     schema::manifest::{DomainSchemaManifest, DOMAIN_SCHEMA_MANIFEST_LEVEL},
-    server::{ChangeFlag, ServerPhase},
+    server::{scim_outbound::is_progress, ChangeFlag, ServerPhase},
 };
 use std::{collections::BTreeSet, sync::Arc};
 
@@ -13,6 +13,7 @@ impl QueryServerWriteTransaction<'_> {
     fn consumer_incremental_apply_entries(
         &mut self,
         ctx_entries: Vec<ReplIncrementalEntryV1>,
+        supplied: &BTreeSet<Cid>,
     ) -> Result<bool, OperationError> {
         // trace!(?ctx_entries);
 
@@ -187,7 +188,7 @@ impl QueryServerWriteTransaction<'_> {
         // incremental_apply here handles both the creations and the update processes to ensure that
         // everything is updated in a single consistent operation.
         self.be_txn
-            .incremental_apply(&all_updates_valid, conflict_create)
+            .incremental_apply(&all_updates_valid, conflict_create, supplied)
             .map_err(|e| {
                 admin_error!("betxn create failure {:?}", e);
                 e
@@ -240,7 +241,12 @@ impl QueryServerWriteTransaction<'_> {
             e
         })?;
 
-        self.changed_uuid.extend(cand.iter().map(|e| e.get_uuid()));
+        self.changed_uuid.extend(
+            cand.iter()
+                .zip(&pre_cand)
+                .filter(|(cand, pre_cand)| !is_progress(pre_cand, cand))
+                .map(|(cand, _)| cand.get_uuid()),
+        );
 
         if !self.changed_flags.contains(ChangeFlag::ACP)
             && cand
@@ -319,6 +325,19 @@ impl QueryServerWriteTransaction<'_> {
         Ok(true)
     }
 
+    fn consumer_replication_levels(&self) -> (DomainVersion, DomainVersion) {
+        // Exercise the draft schema on an explicitly opted-in pair only. Never allow
+        // a 1.13 peer into a 1.14 test topology or change the release limits.
+        #[cfg(test)]
+        if self.test_replication_1_14 && self.get_domain_version() == DOMAIN_LEVEL_1_14 {
+            return (DOMAIN_LEVEL_1_14, DOMAIN_LEVEL_1_14);
+        }
+        (
+            DOMAIN_MINIMUM_REPLICATION_LEVEL,
+            DOMAIN_MAXIMUM_REPLICATION_LEVEL,
+        )
+    }
+
     pub fn consumer_apply_changes(
         &mut self,
         ctx: ReplIncrementalContext,
@@ -356,8 +375,7 @@ impl QueryServerWriteTransaction<'_> {
             }
             ReplIncrementalContext::UnwillingToSupply => {
                 warn!("Unable to proceed with consumer incremental - the supplier has indicated that our RUV is ahead, and replication would introduce data corruption.");
-                error!("This supplier's content must be refreshed to proceed. If you have configured automatic refresh, this will occur shortly.");
-                Ok(ConsumerState::Ok)
+                Ok(ConsumerState::UnwillingToSupply)
             }
             ReplIncrementalContext::V1(data) => self.consumer_apply_changes_data(data, None),
             ReplIncrementalContext::WithSchema { manifest, data } => {
@@ -382,11 +400,12 @@ impl QueryServerWriteTransaction<'_> {
             entries: ctx_entries,
         } = data;
         let ctx_ranges = ranges;
-        if ctx_domain_version < DOMAIN_MINIMUM_REPLICATION_LEVEL {
-            error!("Unable to proceed with consumer incremental - incoming domain level is lower than our minimum supported level. {} < {}", ctx_domain_version, DOMAIN_MINIMUM_REPLICATION_LEVEL);
+        let (minimum, maximum) = self.consumer_replication_levels();
+        if ctx_domain_version < minimum {
+            error!("Unable to proceed with consumer incremental - incoming domain level is lower than our minimum supported level. {} < {}", ctx_domain_version, minimum);
             return Err(OperationError::ReplDomainLevelUnsatisfiable);
-        } else if ctx_domain_version > DOMAIN_MAXIMUM_REPLICATION_LEVEL {
-            error!("Unable to proceed with consumer incremental - incoming domain level is greater than our maximum supported level. {} > {}", ctx_domain_version, DOMAIN_MAXIMUM_REPLICATION_LEVEL);
+        } else if ctx_domain_version > maximum {
+            error!("Unable to proceed with consumer incremental - incoming domain level is greater than our maximum supported level. {} > {}", ctx_domain_version, maximum);
             return Err(OperationError::ReplDomainLevelUnsatisfiable);
         };
 
@@ -465,13 +484,27 @@ impl QueryServerWriteTransaction<'_> {
 
         debug!(?ctx_ranges);
 
+        // A range starting at zero can span changes the supplier has trimmed.
+        // Only the advertised anchors and upper bound identify supplied CIDs.
+        // The lower bound is the consumer's existing cursor.
+        let supplied = ctx_ranges
+            .iter()
+            .flat_map(|(server, range)| {
+                range
+                    .anchors
+                    .iter()
+                    .chain([&range.ts_max])
+                    .map(move |ts| Cid::new(*server, *ts))
+            })
+            .collect();
+
         if ctx_domain_version < DOMAIN_LEVEL_1_11 {
             // Schema is an in memory property attached to domain level from 1_11, and so the meta entries
             // will trigger the schema to reload if required.
             debug!("Applying {} schema entries", ctx_schema_entries.len());
             // Apply the schema entries first.
             let schema_changed = self
-                .consumer_incremental_apply_entries(ctx_schema_entries)
+                .consumer_incremental_apply_entries(ctx_schema_entries, &supplied)
                 .inspect_err(|err| {
                     error!(?err, "Failed to apply incremental schema entries");
                 })?;
@@ -493,7 +526,7 @@ impl QueryServerWriteTransaction<'_> {
         debug!("Applying {} meta entries", ctx_meta_entries.len());
         // Apply meta entries now.
         let meta_changed = self
-            .consumer_incremental_apply_entries(ctx_meta_entries)
+            .consumer_incremental_apply_entries(ctx_meta_entries, &supplied)
             .inspect_err(|err| {
                 error!(?err, "Failed to apply incremental meta entries");
             })?;
@@ -513,7 +546,7 @@ impl QueryServerWriteTransaction<'_> {
 
         debug!("Applying {} context entries", ctx_entries.len());
         // Update all other entries now.
-        self.consumer_incremental_apply_entries(ctx_entries)
+        self.consumer_incremental_apply_entries(ctx_entries, &supplied)
             .inspect_err(|err| {
                 error!(?err, "Failed to apply incremental meta entries");
             })?;
@@ -730,11 +763,12 @@ impl QueryServerWriteTransaction<'_> {
         // if domain_version >= min_support ...
         let current_devel_flag = option_env!("KANIDM_PRE_RELEASE").is_some();
 
-        if ctx_domain_version < DOMAIN_MINIMUM_REPLICATION_LEVEL {
-            error!("Unable to proceed with consumer refresh - incoming domain level is lower than our minimum supported level. {} < {}", ctx_domain_version, DOMAIN_MINIMUM_REPLICATION_LEVEL);
+        let (minimum, maximum) = self.consumer_replication_levels();
+        if ctx_domain_version < minimum {
+            error!("Unable to proceed with consumer refresh - incoming domain level is lower than our minimum supported level. {} < {}", ctx_domain_version, minimum);
             return Err(OperationError::ReplDomainLevelUnsatisfiable);
-        } else if ctx_domain_version > DOMAIN_MAXIMUM_REPLICATION_LEVEL {
-            error!("Unable to proceed with consumer refresh - incoming domain level is greater than our maximum supported level. {} > {}", ctx_domain_version, DOMAIN_MAXIMUM_REPLICATION_LEVEL);
+        } else if ctx_domain_version > maximum {
+            error!("Unable to proceed with consumer refresh - incoming domain level is greater than our maximum supported level. {} > {}", ctx_domain_version, maximum);
             return Err(OperationError::ReplDomainLevelUnsatisfiable);
         } else if ctx_domain_devel && !current_devel_flag {
             error!("Unable to proceed with consumer refresh - incoming domain is from a development version while this server is a stable release.");
@@ -783,6 +817,9 @@ impl QueryServerWriteTransaction<'_> {
                 "refresh contains extension fields outside its advertised schema",
             ));
         }
+
+        // This server gets a new identity, so it must not remain an active outbound SCIM writer.
+        self.scim_outbound_invalidate()?;
 
         // == ⚠️  Below this point we begin to make changes! ==
         self.set_phase_bootstrap();

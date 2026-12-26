@@ -31,7 +31,7 @@ use kanidm_proto::{
     internal::{ConsistencyError, OperationError},
 };
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     io::prelude::*,
     ops::DerefMut,
     path::{Path, PathBuf},
@@ -1281,7 +1281,7 @@ impl<'a> BackendWriteTransaction<'a> {
 
         // Update the RUV with all the changestates of the affected entries.
         for e in c_entries.iter() {
-            self.get_ruv().update_entry_changestate(e)?;
+            self.get_ruv().update_entry_changestate(e, None)?;
         }
 
         // Now update the indexes as required.
@@ -1415,6 +1415,7 @@ impl<'a> BackendWriteTransaction<'a> {
         &mut self,
         update_entries: &[(EntrySealedCommitted, Arc<EntrySealedCommitted>)],
         create_entries: Vec<EntrySealedNew>,
+        supplied: &BTreeSet<Cid>,
     ) -> Result<(), OperationError> {
         // For the values in create_cands, create these with similar code to the refresh
         // path.
@@ -1435,7 +1436,7 @@ impl<'a> BackendWriteTransaction<'a> {
 
             // Update the RUV with all the changestates of the affected entries.
             for e in c_entries.iter() {
-                self.get_ruv().update_entry_changestate(e)?;
+                self.get_ruv().update_entry_changestate(e, None)?;
             }
 
             // Now update the indexes as required.
@@ -1449,8 +1450,9 @@ impl<'a> BackendWriteTransaction<'a> {
             self.get_idlayer()
                 .write_identries(update_entries.iter().map(|(up, _)| up))?;
 
-            for (e, _) in update_entries.iter() {
-                self.get_ruv().update_entry_changestate(e)?;
+            for (post, pre) in update_entries.iter() {
+                self.get_ruv()
+                    .update_entry_changestate(post, Some((pre, supplied)))?;
             }
 
             for (post, pre) in update_entries.iter() {
@@ -2081,6 +2083,16 @@ impl<'a> BackendWriteTransaction<'a> {
                 vr.into_iter().filter_map(|v| v.err()).collect(),
             ))
         }
+    }
+
+    /// Whether any entry has this class, even if it is recycled. This reads every entry, because a
+    /// restored database has no indexes until it is reindexed.
+    pub(crate) fn contains_class(&mut self, class: &str) -> Result<bool, OperationError> {
+        let class = PartialValue::new_iutf8(class);
+        let entries = self.get_idlayer().get_identry(&IdList::AllIds)?;
+        Ok(entries
+            .iter()
+            .any(|entry| entry.attribute_equality(Attribute::Class, &class)))
     }
 
     /// If any RUV elements are present in the DB, load them now. This provides us with

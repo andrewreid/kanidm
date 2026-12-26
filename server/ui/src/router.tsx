@@ -1,5 +1,6 @@
 import {
   Outlet,
+  lazyRouteComponent,
   createRootRoute,
   createRoute,
   createRouter,
@@ -116,6 +117,18 @@ const clientRoute = createRoute({
   staticData: { parent: { to: "/oauth2-clients", title: (t) => t("clients.title") } },
 });
 
+const provisioningRoute = createRoute({
+  getParentRoute: () => sessionRoute,
+  path: "/scim-outbound",
+  component: lazyRouteComponent(() => import("@/pages/ProvisioningPage"), "ProvisioningPage"),
+});
+
+const destinationRoute = createRoute({
+  getParentRoute: () => sessionRoute,
+  path: "/scim-outbound/$destination",
+  component: lazyRouteComponent(() => import("@/pages/ProvisioningPage"), "DestinationPage"),
+});
+
 const accountsRoute = createRoute({
   getParentRoute: () => sessionRoute,
   path: "/service-accounts",
@@ -220,6 +233,8 @@ export function createAppRouter() {
         groupRoute,
         clientsRoute,
         clientRoute,
+        provisioningRoute,
+        destinationRoute,
         accountsRoute,
         accountRoute,
         notFoundRoute,

@@ -105,6 +105,9 @@ impl QueryServerWriteTransaction<'_> {
 
         pre_candidates.append(&mut pre_cascade_delete_candidates);
         candidates.append(&mut cascade_delete_candidates);
+        // A raw parent deletion must not bypass the typed administration path for
+        // any protected outbound SCIM record reached through a cascade.
+        self.guard_outbound_records(&de.ident, candidates.iter())?;
 
         trace!(?candidates, "delete: candidates");
 
@@ -369,6 +372,92 @@ impl QueryServerWriteTransaction<'_> {
 #[cfg(test)]
 mod tests {
     use crate::prelude::*;
+
+    #[qs_test]
+    async fn raw_parent_delete_cannot_cascade_into_outbound_records(server: &QueryServer) {
+        use crate::{
+            idm::scim_outbound::storage::tests::install,
+            migration_data::scim_outbound::HEALTH,
+            server::access::scim_outbound::{grant, person, ADMIN, ADMINS, READ, WRITE},
+        };
+
+        let mut tx = server.write(duration_from_epoch_now()).await.unwrap();
+        install(&mut tx);
+        tx.internal_create(vec![
+            person(ADMIN, "operator"),
+            entry_init!(
+                (Attribute::Class, EntryClass::Object.to_value()),
+                (Attribute::Class, EntryClass::Group.to_value()),
+                (Attribute::Uuid, Value::Uuid(ADMINS)),
+                (Attribute::Name, Value::new_iname("operators")),
+                (Attribute::Member, Value::ReferN(ADMIN))
+            ),
+        ])
+        .unwrap();
+        grant(&mut tx, READ, WRITE);
+        let ident =
+            Identity::from_impersonate_entry_readwrite(tx.internal_search_uuid(ADMIN).unwrap());
+        let mut protected_entries = Vec::new();
+        for protected in [true, false] {
+            let parent = Uuid::new_v4();
+            let child = Uuid::new_v4();
+            let mut dependent = entry_init!(
+                (Attribute::Class, EntryClass::Object.to_value()),
+                (Attribute::Class, EntryClass::ExtensibleObject.to_value()),
+                (Attribute::Uuid, Value::Uuid(child)),
+                (Attribute::Refers, Value::Refer(parent))
+            );
+            // No SCIM class defines a Refers relationship. ExtensibleObject makes
+            // this a schema-valid dependency with protected outbound state.
+            if protected {
+                dependent.add_ava(Attribute::from(HEALTH), Value::PrivateBinary(vec![0]));
+            }
+            tx.internal_create(vec![
+                entry_init!(
+                    (Attribute::Class, EntryClass::Object.to_value()),
+                    (Attribute::Class, EntryClass::Group.to_value()),
+                    (Attribute::Uuid, Value::Uuid(parent)),
+                    (
+                        Attribute::Name,
+                        Value::new_iname(&format!("parent_{protected}"))
+                    )
+                ),
+                dependent,
+            ])
+            .unwrap();
+            let before_parent = tx.internal_search_uuid(parent).unwrap();
+            let before_child = tx.internal_search_uuid(child).unwrap();
+            let result = tx.delete(&DeleteEvent::new_impersonate_identity(
+                ident.clone(),
+                filter!(f_eq(Attribute::Uuid, PartialValue::Uuid(parent))),
+            ));
+            if protected {
+                assert_eq!(result, Err(OperationError::AccessDenied));
+                assert_eq!(tx.internal_search_uuid(parent).unwrap(), before_parent);
+                assert_eq!(tx.internal_search_uuid(child).unwrap(), before_child);
+                protected_entries = vec![before_parent, before_child];
+            } else {
+                result.unwrap();
+                assert!(matches!(
+                    tx.internal_search_uuid(parent),
+                    Err(OperationError::NoMatchingEntries)
+                ));
+                assert!(matches!(
+                    tx.internal_search_uuid(child),
+                    Err(OperationError::NoMatchingEntries)
+                ));
+            }
+        }
+        tx.commit().unwrap();
+        // A denied cascade remains unchanged even if unrelated work commits.
+        let mut read = server.read().await.unwrap();
+        for before in protected_entries {
+            assert_eq!(
+                read.internal_search_uuid(before.get_uuid()).unwrap(),
+                before
+            );
+        }
+    }
 
     #[qs_test]
     async fn test_delete(server: &QueryServer) {

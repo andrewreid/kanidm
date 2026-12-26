@@ -419,16 +419,19 @@ export class MockApi {
   readonly authorise = new MockAuthorise();
   readonly login = new MockLogin((purpose, username) => {
     if (purpose === "signIn") {
+      this.isUnlocked = false;
       this.session = json(ACCOUNTS[username]);
       this.authorise.account = ACCOUNTS[username] ?? ALICE;
     } else if (purpose === "unlock") {
       this.unlock();
     } else {
+      this.isUnlocked = false;
       this.session = json(ALICE);
     }
     this.authorise.next = this.authorise.afterLogin;
   });
   logout: Handler = async (route) => {
+    this.isUnlocked = false;
     this.session = json({ state: "anonymous" });
     await json(null)(route);
   };

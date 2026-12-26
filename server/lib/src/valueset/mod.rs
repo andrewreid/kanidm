@@ -1052,7 +1052,7 @@ pub fn from_db_valueset_v2(dbvs: DbValueSetV2) -> Result<ValueSet, OperationErro
         DbValueSetV2::Uint64(set) => ValueSetUint64::from_dbvs2(set),
         DbValueSetV2::SyntaxType(set) => ValueSetSyntax::from_dbvs2(set),
         DbValueSetV2::IndexType(set) => ValueSetIndex::from_dbvs2(set),
-        DbValueSetV2::SecretValue(set) => ValueSetSecret::from_dbvs2(set),
+        DbValueSetV2::SecretValue(set) => ValueSetSecret::from_dbvs2(set.0),
         DbValueSetV2::Spn(set) => ValueSetSpn::from_dbvs2(set),
         DbValueSetV2::Cid(set) => ValueSetCid::from_dbvs2(set),
         DbValueSetV2::JsonFilter(set) => ValueSetJsonFilter::from_dbvs2(&set),

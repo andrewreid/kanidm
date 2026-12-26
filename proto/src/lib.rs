@@ -23,6 +23,8 @@ pub mod constants;
 pub mod internal;
 pub mod messages;
 pub mod oauth2;
+/// Draft outbound provisioning controls.
+pub mod scim_outbound;
 pub mod scim_v1;
 pub mod v1;
 

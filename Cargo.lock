@@ -1449,6 +1449,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sketching",
+ "tempfile",
  "tokio",
  "tokio-util",
  "tracing",
@@ -4183,6 +4184,9 @@ dependencies = [
  "futures",
  "hashbrown 0.17.2",
  "hex",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
  "idlset",
  "image",
  "itertools 0.15.0",
@@ -4197,6 +4201,7 @@ dependencies = [
  "num_enum",
  "rand 0.10.5",
  "regex",
+ "reqwest",
  "rusqlite",
  "rustls",
  "serde",
@@ -4211,6 +4216,7 @@ dependencies = [
  "tempfile",
  "time",
  "tokio",
+ "tokio-rustls",
  "tracing",
  "unicode-segmentation",
  "url",
@@ -4264,6 +4270,7 @@ dependencies = [
  "kanidmd_lib",
  "ldap3_client",
  "reqwest",
+ "rustls",
  "serde",
  "serde_json",
  "sketching",
@@ -4271,6 +4278,7 @@ dependencies = [
  "testkit-macros",
  "time",
  "tokio",
+ "tokio-rustls",
  "tracing",
  "url",
  "uuid",
@@ -6812,6 +6820,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "sha1_smol"
+version = "1.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bbfa15b3dddfee50a0fff136974b3e1bde555604ba463834a7eb7deb6417705d"
+
+[[package]]
 name = "sha2"
 version = "0.10.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7951,6 +7965,7 @@ dependencies = [
  "getrandom 0.4.4",
  "js-sys",
  "serde_core",
+ "sha1_smol",
  "wasm-bindgen",
 ]
 

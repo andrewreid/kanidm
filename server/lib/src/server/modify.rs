@@ -108,6 +108,8 @@ impl QueryServerWriteTransaction<'_> {
 
         trace!("modify: candidates -> {:?}", candidates);
 
+        self.guard_outbound_records(&me.ident, pre_candidates.iter().map(AsRef::as_ref))?;
+        self.guard_outbound_records(&me.ident, candidates.iter())?;
         // Did any of the candidates now become masked?
         if std::iter::zip(
             pre_candidates

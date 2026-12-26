@@ -1097,6 +1097,174 @@ async fn test_repl_domain_schema_manifest_backup_recovery(
     ));
 }
 
+async fn assert_incompatible_supplier(supplier: &QueryServer, consumer: &QueryServer) {
+    // Invalidation is external to the database transaction and cannot be rolled back.
+    let consumer = consumer
+        .clone()
+        .with_scim_outbound_invalidation(std::sync::Arc::new(|| {
+            panic!("an incompatible supplier must not deactivate the writer")
+        }));
+    let mut supplier = supplier.read().await.unwrap();
+    let mut tx = consumer.write(duration_from_epoch_now()).await.unwrap();
+    tx.test_replication_1_14 = true;
+    let cursor = tx.consumer_get_state().unwrap();
+    let replica = tx.scim_outbound_replica();
+    let incremental = supplier
+        .supplier_provide_changes(tx.consumer_get_state().unwrap())
+        .unwrap();
+    assert!(matches!(
+        tx.consumer_apply_changes(incremental),
+        Err(OperationError::ReplDomainLevelUnsatisfiable)
+    ));
+    assert_eq!(tx.scim_outbound_replica(), replica);
+    assert_eq!(tx.consumer_get_state().unwrap(), cursor);
+    drop(tx);
+
+    // Explicit manifest rollback is no exception to the domain-level check.
+    for backup in [false, true] {
+        let mut tx = consumer.write(duration_from_epoch_now()).await.unwrap();
+        tx.test_replication_1_14 = true;
+        let refresh = supplier.supplier_provide_refresh().unwrap();
+        let result = if backup {
+            tx.consumer_apply_backup_refresh(refresh)
+        } else {
+            tx.consumer_apply_refresh(refresh)
+        };
+        assert!(matches!(
+            result,
+            Err(OperationError::ReplDomainLevelUnsatisfiable)
+        ));
+        assert_eq!(tx.scim_outbound_replica(), replica);
+        assert_eq!(tx.consumer_get_state().unwrap(), cursor);
+    }
+}
+
+#[qs_pair_test(domain_level = DOMAIN_LEVEL_1_13)]
+async fn test_repl_scim_outbound_rejects_mixed_levels(
+    server_a: &QueryServer,
+    server_b: &QueryServer,
+) {
+    use crate::idm::scim_outbound::storage::{check_schema, AddressPolicy, Config};
+    let ct = duration_from_epoch_now();
+    let mut consumer = server_b.write(ct).await.unwrap();
+    repl_initialise(&mut server_a.read().await.unwrap(), &mut consumer).unwrap();
+    consumer.commit().unwrap();
+
+    let mut supplier = server_a.write(ct).await.unwrap();
+    supplier
+        .internal_apply_domain_migration(DOMAIN_LEVEL_1_14)
+        .unwrap();
+    let destination = Uuid::new_v4();
+    Config::create(
+        &mut supplier,
+        destination,
+        Url::parse("https://provider.example.org/scim/v2").unwrap(),
+        AddressPolicy::Generic,
+    )
+    .unwrap();
+    let before = Config::read(&mut supplier, destination).unwrap();
+    supplier.commit().unwrap();
+
+    assert_incompatible_supplier(server_a, server_b).await;
+    let mut consumer = server_b.write(ct).await.unwrap();
+    assert_eq!(consumer.get_domain_version(), DOMAIN_LEVEL_1_13);
+    assert!(check_schema(&consumer).is_err());
+    assert!(!consumer.internal_exists_uuid(destination).unwrap());
+    drop(consumer);
+
+    // Reverse direction. An older peer with actual writes must not replace
+    // the upgraded schema or advance the destination's replication cursor.
+    let mut old = server_b.write(ct).await.unwrap();
+    let pending = create_manifest_test_person(&mut old);
+    old.commit().unwrap();
+    assert_incompatible_supplier(server_b, server_a).await;
+    let mut upgraded = server_a.write(ct).await.unwrap();
+    assert_eq!(upgraded.get_domain_version(), DOMAIN_LEVEL_1_14);
+    assert_eq!(Config::read(&mut upgraded, destination).unwrap(), before);
+    assert!(!upgraded.internal_exists_uuid(pending).unwrap());
+    drop(upgraded);
+
+    // Both sides accumulated writes. Once the second replica upgrades, they
+    // must be able to catch up without wiping either side by full refresh.
+    let mut peer = server_b.write(duration_from_epoch_now()).await.unwrap();
+    peer.internal_apply_domain_migration(DOMAIN_LEVEL_1_14)
+        .unwrap();
+    peer.commit().unwrap();
+    for (from, to) in [(server_a, server_b), (server_b, server_a)] {
+        let mut tx = to.write(duration_from_epoch_now()).await.unwrap();
+        tx.test_replication_1_14 = true;
+        repl_incremental(&mut from.read().await.unwrap(), &mut tx);
+        tx.commit().unwrap();
+    }
+    for server in [server_a, server_b] {
+        let mut tx = server.write(duration_from_epoch_now()).await.unwrap();
+        check_schema(&tx).unwrap();
+        assert!(tx.internal_exists_uuid(pending).unwrap());
+        assert_eq!(Config::read(&mut tx, destination).unwrap(), before);
+    }
+}
+
+/// Lifecycle changes wake the writer even when the destination configuration is unchanged.
+#[qs_pair_test(domain_level = DOMAIN_LEVEL_1_14)]
+async fn test_repl_scim_destination_recycle_and_revive_are_not_progress(
+    server_a: &QueryServer,
+    server_b: &QueryServer,
+) {
+    use crate::idm::scim_outbound::storage::{AddressPolicy, Config};
+    use crate::migration_data::scim_outbound::CONFIG;
+
+    let destination = Uuid::new_v4();
+    let mut supplier = server_a.write(duration_from_epoch_now()).await.unwrap();
+    Config::create(
+        &mut supplier,
+        destination,
+        Url::parse("https://provider.example.org/scim/v2").unwrap(),
+        AddressPolicy::Generic,
+    )
+    .unwrap();
+    let original = supplier
+        .internal_search_uuid(destination)
+        .unwrap()
+        .get_ava_set(Attribute::from(CONFIG))
+        .cloned();
+    supplier.commit().unwrap();
+
+    let mut consumer = server_b.write(duration_from_epoch_now()).await.unwrap();
+    consumer.test_replication_1_14 = true;
+    repl_initialise(&mut server_a.read().await.unwrap(), &mut consumer).unwrap();
+    consumer.commit().unwrap();
+
+    for recycled in [true, false] {
+        let mut supplier = server_a.write(duration_from_epoch_now()).await.unwrap();
+        if recycled {
+            supplier.internal_delete_uuid(destination).unwrap();
+        } else {
+            supplier.internal_revive_uuid(destination).unwrap();
+        }
+        let entry = supplier.internal_search_all_uuid(destination).unwrap();
+        assert_eq!(
+            entry.get_ava_set(Attribute::from(CONFIG)).cloned(),
+            original
+        );
+        supplier.commit().unwrap();
+
+        let mut consumer = server_b.write(duration_from_epoch_now()).await.unwrap();
+        consumer.test_replication_1_14 = true;
+        repl_incremental(&mut server_a.read().await.unwrap(), &mut consumer);
+        assert!(consumer.changed_uuid.contains(&destination));
+        let entry = consumer.internal_search_all_uuid(destination).unwrap();
+        assert_eq!(
+            entry.get_ava_set(Attribute::from(CONFIG)).cloned(),
+            original
+        );
+        assert_eq!(
+            entry.attribute_equality(Attribute::Class, &EntryClass::Recycled.into()),
+            recycled
+        );
+        consumer.commit().unwrap();
+    }
+}
+
 #[qs_test(domain_level = DOMAIN_LEVEL_1_12)]
 async fn test_repl_domain_schema_manifest_requires_upgraded_replicas(server_a: &QueryServer) {
     let server_a = schema_manifest_server(server_a, true);
@@ -2882,14 +3050,156 @@ async fn test_repl_increment_consumer_lagging_attributes(
 
     assert!(matches!(changes, ReplIncrementalContext::UnwillingToSupply));
 
+    let before = server_b_txn.consumer_get_state().unwrap();
     let result = server_b_txn
         .consumer_apply_changes(changes)
         .expect("Unable to apply changes to consumer.");
 
-    assert!(matches!(result, ConsumerState::Ok));
+    assert!(matches!(result, ConsumerState::UnwillingToSupply));
+    assert_eq!(server_b_txn.consumer_get_state().unwrap(), before);
 
     drop(server_a_txn);
     drop(server_b_txn);
+}
+
+async fn create_group_batch(server: &QueryServer, now: Duration) -> (Uuid, Uuid, Cid) {
+    let mut tx = server.write(now).await.unwrap();
+    let group = |id, name| {
+        entry_init!(
+            (Attribute::Class, EntryClass::Object.to_value()),
+            (Attribute::Class, EntryClass::Group.to_value()),
+            (Attribute::Uuid, Value::Uuid(id)),
+            (Attribute::Name, Value::new_iname(name))
+        )
+    };
+    let first = Uuid::new_v4();
+    let second = Uuid::new_v4();
+    let creation = *tx.get_cid();
+    tx.internal_create(vec![group(first, "first"), group(second, "second")])
+        .unwrap();
+    tx.commit().unwrap();
+    (first, second, creation)
+}
+
+/// A single entry still carries attribute CIDs from its creation. Applying an
+/// unrelated edit must not republish a trimmed CID for only part of that batch.
+#[qs_pair_test]
+async fn test_repl_increment_preserves_trimmed_batch(a: &QueryServer, b: &QueryServer) {
+    let now = duration_from_epoch_now();
+    let (first, second, creation) = create_group_batch(a, now).await;
+
+    let later = now + Duration::from_secs(CHANGELOG_MAX_AGE + 1);
+    let mut tx = a.write(later).await.unwrap();
+    tx.purge_tombstones().unwrap();
+    tx.commit().unwrap();
+    let mut source = a.read().await.unwrap();
+    assert!(!source
+        .get_be_txn()
+        .get_ruv()
+        .ruv_snapshot()
+        .contains_key(&creation));
+    let refresh = source.supplier_provide_refresh().unwrap();
+    drop(source);
+
+    let mut tx = b.write(later).await.unwrap();
+    tx.consumer_apply_refresh(refresh).unwrap();
+    tx.commit().unwrap();
+    let mut tx = b.write(later).await.unwrap();
+    tx.internal_modify_uuid(
+        first,
+        &ModifyList::new_purge_and_set(Attribute::Description, Value::new_utf8s("edited")),
+    )
+    .unwrap();
+    let edit = *tx.get_cid();
+    tx.commit().unwrap();
+
+    let mut tx = a.write(later).await.unwrap();
+    let mut source = b.read().await.unwrap();
+    repl_incremental(&mut source, &mut tx);
+    tx.commit().unwrap();
+    let mut replica = a.read().await.unwrap();
+    for id in [first, second] {
+        assert_eq!(
+            replica.internal_search_uuid(id).unwrap(),
+            source.internal_search_uuid(id).unwrap()
+        );
+    }
+    let ruv = replica.get_be_txn().get_ruv().ruv_snapshot();
+    assert_eq!(ruv.get(&edit).unwrap().len(), 1);
+    assert!(!ruv.contains_key(&creation));
+}
+
+/// B no longer has a range for A. A will supply from zero, but only the
+/// anchors it retains can identify complete batches.
+async fn replay_after_trim(a: &QueryServer, b: &QueryServer, trim_supplier: bool) {
+    let now = duration_from_epoch_now();
+    let (first, second, creation) = create_group_batch(a, now).await;
+    let mut tx = b.write(now).await.unwrap();
+    repl_initialise(&mut a.read().await.unwrap(), &mut tx).unwrap();
+    tx.commit().unwrap();
+
+    // Keep one recent point of overlap from B while A's old range expires on B.
+    let overlap = now + Duration::from_secs(2);
+    let mut tx = b.write(overlap).await.unwrap();
+    tx.internal_modify_uuid(
+        first,
+        &ModifyList::new_purge_and_set(Attribute::Description, Value::new_utf8s("first edit")),
+    )
+    .unwrap();
+    tx.commit().unwrap();
+    let mut tx = a.write(overlap).await.unwrap();
+    repl_incremental(&mut b.read().await.unwrap(), &mut tx);
+    tx.commit().unwrap();
+    let later = now + Duration::from_secs(CHANGELOG_MAX_AGE + 1);
+    let mut tx = b.write(later).await.unwrap();
+    tx.purge_tombstones().unwrap();
+    tx.commit().unwrap();
+
+    if trim_supplier {
+        let mut tx = a.write(later).await.unwrap();
+        tx.purge_tombstones().unwrap();
+        tx.commit().unwrap();
+    }
+    let mut tx = a.write(later).await.unwrap();
+    tx.internal_modify_uuid(
+        second,
+        &ModifyList::new_purge_and_set(Attribute::Description, Value::new_utf8s("second edit")),
+    )
+    .unwrap();
+    tx.commit().unwrap();
+    let mut tx = b.write(later).await.unwrap();
+    assert!(!tx
+        .get_be_txn()
+        .get_ruv()
+        .ruv_snapshot()
+        .contains_key(&creation));
+    repl_incremental(&mut a.read().await.unwrap(), &mut tx);
+    tx.commit().unwrap();
+    let mut replica = b.read().await.unwrap();
+    let first_id = replica.internal_search_uuid(first).unwrap().get_id();
+    let second_entry = replica.internal_search_uuid(second).unwrap();
+    assert!(second_entry.attribute_equality(
+        Attribute::Description,
+        &PartialValue::new_utf8s("second edit")
+    ));
+    let ruv = replica.get_be_txn().get_ruv().ruv_snapshot();
+    if trim_supplier {
+        assert!(!ruv.contains_key(&creation));
+    } else {
+        let batch = ruv.get(&creation).unwrap();
+        assert!(batch.contains(first_id));
+        assert!(batch.contains(second_entry.get_id()));
+    }
+}
+
+#[qs_pair_test]
+async fn test_repl_increment_reindexes_replayed_batch(a: &QueryServer, b: &QueryServer) {
+    replay_after_trim(a, b, false).await;
+}
+
+#[qs_pair_test]
+async fn test_repl_increment_omits_trimmed_batch_on_replay(a: &QueryServer, b: &QueryServer) {
+    replay_after_trim(a, b, true).await;
 }
 
 // Test two synchronised nodes where no changes occurred in a TS/RUV window.
@@ -2987,11 +3297,13 @@ async fn test_repl_increment_consumer_ruv_trim_past_valid(
 
     assert!(matches!(changes, ReplIncrementalContext::UnwillingToSupply));
 
+    let before = server_a_txn.consumer_get_state().unwrap();
     let result = server_a_txn
         .consumer_apply_changes(changes)
         .expect("Unable to apply changes to consumer.");
 
-    assert!(matches!(result, ConsumerState::Ok));
+    assert!(matches!(result, ConsumerState::UnwillingToSupply));
+    assert_eq!(server_a_txn.consumer_get_state().unwrap(), before);
 
     drop(server_a_txn);
     drop(server_b_txn);
@@ -3014,11 +3326,13 @@ async fn test_repl_increment_consumer_ruv_trim_past_valid(
 
     assert!(matches!(changes, ReplIncrementalContext::UnwillingToSupply));
 
+    let before = server_b_txn.consumer_get_state().unwrap();
     let result = server_b_txn
         .consumer_apply_changes(changes)
         .expect("Unable to apply changes to consumer.");
 
-    assert!(matches!(result, ConsumerState::Ok));
+    assert!(matches!(result, ConsumerState::UnwillingToSupply));
+    assert_eq!(server_b_txn.consumer_get_state().unwrap(), before);
 
     drop(server_a_txn);
     drop(server_b_txn);
