@@ -40,8 +40,8 @@ pub struct DestinationMonitor {
     pub unresolved: usize,
 }
 
-/// A check clears quarantine while preserving the failure it verified. Matching that failure
-/// also prevents an older configuration load from looking like a successful check.
+/// A check clears quarantine while preserving its failure streak. Matching the streak and
+/// an equal or later failure count rejects older loads while allowing repeated operator checks.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct CheckState {
     failure: Option<(u64, u64, u32)>,
@@ -100,9 +100,13 @@ impl Plan {
     fn wake(&mut self, revision: Uuid, checked: CheckState, now: Duration) {
         // A new configuration, such as another credential, could solve the problem.
         let changed = self.revision != revision;
-        let verified = self.checked.quarantined
-            && !checked.quarantined
-            && self.checked.failure == checked.failure;
+        let same_or_later = match (self.checked.failure, checked.failure) {
+            (Some((first, _, seen)), Some((current_first, _, count))) => {
+                first == current_first && count >= seen
+            }
+            _ => false,
+        };
+        let verified = self.checked.quarantined && !checked.quarantined && same_or_later;
         if changed || verified {
             self.revision = revision;
             self.failures = 0;
@@ -486,8 +490,26 @@ mod tests {
         plan.wake(
             revision,
             CheckState {
+                failure: Some((1, 1, 2)),
                 quarantined: false,
-                ..report.checked
+            },
+            NOW,
+        );
+        assert_eq!(plan.at, NOW + FIRST_RETRY);
+        plan.wake(
+            revision,
+            CheckState {
+                failure: Some((2, 5, 4)),
+                quarantined: false,
+            },
+            NOW,
+        );
+        assert_eq!(plan.at, NOW + FIRST_RETRY);
+        plan.wake(
+            revision,
+            CheckState {
+                failure: Some((1, 5, 4)),
+                quarantined: false,
             },
             NOW,
         );

@@ -482,6 +482,15 @@ async fn verified_quarantine_clear_wakes_the_waiting_worker(server: &QueryServer
     tokio::time::sleep(Duration::from_secs(3)).await;
     assert_eq!(writer.monitor().destinations[&DEST].next_pass_at, next);
     assert_eq!(lab.forwarded("PATCH"), 0);
+    let failed_before = lab.health().await.failure.unwrap();
+    assert_eq!(
+        writer.check_destination(DEST).await,
+        Err(Stopped::CredentialRejected)
+    );
+    let failed_after = lab.health().await.failure.unwrap();
+    assert_eq!(failed_after.first_at, failed_before.first_at);
+    assert!(failed_after.count > failed_before.count);
+    assert_eq!(writer.monitor().destinations[&DEST].next_pass_at, next);
     lab.fixture.replace_token(&token);
     writer.check_destination(DEST).await.unwrap();
     tokio::time::timeout(Duration::from_secs(15), async {
