@@ -219,6 +219,8 @@ impl Modify for SecurityAddon {
         super::v1::logout,
         super::v1::logout_post,
         super::v1::reauth,
+        super::v1::reauth_verify,
+        super::api_login::oauth2_callback_get,
         super::v1_session::site_get,
         super::v1_session::session_get,
         super::v1_scim::sync_account_get,

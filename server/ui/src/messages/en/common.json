@@ -1,6 +1,8 @@
 {
   "actions": {
+    "cancel": "Cancel",
     "retry": "Try again",
+    "signIn": "Sign in",
     "signOut": "Sign out"
   },
   "app": {
@@ -18,6 +20,7 @@
     "title": "Credentials"
   },
   "editing": {
+    "locked": "Editing has locked again",
     "readOnly": "Read-only session",
     "timeLeft": "Time left",
     "unlocked": "Editing unlocked"
@@ -31,6 +34,10 @@
     "title": "Something went wrong",
     "unexpected": "This page stopped working because of an unexpected error."
   },
+  "externalFailed": {
+    "description": "Your login provider didn't confirm the sign-in.",
+    "title": "Signing in didn't finish"
+  },
   "home": {
     "account": "Account",
     "changes": "Making changes",
@@ -41,6 +48,66 @@
     "sessionEnds": "Session ends",
     "title": "Welcome, {{name}}"
   },
+  "login": {
+    "asUser": "as {{user}}",
+    "backupCode": "Backup code",
+    "changeAccount": "Use another account",
+    "changeBrowser": "Use another browser.",
+    "changeMethod": "Use another method",
+    "changeMethodOrBrowser": "Use another method, or another browser.",
+    "changeUser": "Not you?",
+    "code": "Authenticator code",
+    "codePlaceholder": "6 digits",
+    "continue": "Continue",
+    "denied": "The server didn't accept this. Try again. If it keeps happening, contact your administrator.",
+    "enterBackupCode": "Enter one of your backup codes.",
+    "enterCode": "Enter the code from your authenticator app.",
+    "enterPassword": "Enter your password.",
+    "enterUsername": "Enter your username.",
+    "expired": "It may have expired, or not started yet. Contact your administrator.",
+    "expiredTitle": "This account isn't active",
+    "followBrowser": "Follow the steps your browser shows.",
+    "interrupted": "Signing in took too long. Start again.",
+    "leaving": "Taking you to your login provider…",
+    "locked": "Too many failed attempts. Wait a moment, then try again.",
+    "noCredentials": "This account has no way to sign in yet. Contact your administrator.",
+    "noEffect": "The server accepted your details, but there is no session. Check that your browser allows cookies, then try again.",
+    "noMethod": "This account can't sign in here. Contact your administrator.",
+    "passkeyFailed": "Your browser couldn't use your passkey.",
+    "passkeyRejected": "Your passkey wasn't accepted.",
+    "passkeyUnsupported": "This browser can't use passkeys.",
+    "passkeyUnused": "Your passkey wasn't used.",
+    "password": "Password",
+    "policy": "The sign-in rules for your account have changed. Ask your administrator for a link to reset your credentials.",
+    "policyOtherMethod": "The sign-in rules for your account have changed. Use another method, or ask your administrator for a link to reset your credentials.",
+    "policyTitle": "This method is no longer allowed",
+    "restart": "Back to sign in",
+    "retry": "Try again.",
+    "retryOrChangeMethod": "Try again, or use another method.",
+    "securityKeyAccepted": "Security key accepted. Now enter your password.",
+    "securityKeyFailed": "Your browser couldn't use your security key.",
+    "securityKeyRejected": "Your security key wasn't accepted.",
+    "securityKeyUnsupported": "This browser can't use security keys.",
+    "securityKeyUnused": "Your security key wasn't used.",
+    "signingIn": "Signing in…",
+    "title": "Sign in to {{site}}",
+    "unknownUsername": "Username not found. Check it, then try again.",
+    "unsafePassword": "It's on a list of common or leaked passwords. Ask your administrator for a link to set a new one.",
+    "unsafePasswordTitle": "Your password must be replaced",
+    "usePasskey": "Use a passkey",
+    "usePassword": "Use password",
+    "usePasswordAndBackupCode": "Use password and backup code",
+    "usePasswordAndCode": "Use password and code",
+    "usePasswordAndSecurityKey": "Use password and security key",
+    "useProvider": "Use your login provider",
+    "username": "Username",
+    "waitForPasskey": "Waiting for your passkey",
+    "waitForSecurityKey": "Waiting for your security key",
+    "wrongAfterSecurityKey": "The password is wrong. Start again with your security key.",
+    "wrongBackupCode": "The backup code or password is wrong. Each backup code works only once.",
+    "wrongCode": "The code or password is wrong. Check both, then try again.",
+    "wrongPassword": "The password is wrong. Try again."
+  },
   "notFound": {
     "description": "The address may be wrong, or the page may have been removed.",
     "home": "Go to the home page",
@@ -49,8 +116,8 @@
   "signedOut": {
     "expired": "Sign in again to carry on where you left off.",
     "expiredTitle": "Your session has ended",
-    "placeholder": "Signing in is not available in this client yet.",
     "signedOut": "Applications you opened may still have their own sessions.",
+    "signInAgain": "Sign in again",
     "title": "You're signed out"
   },
   "signOut": {
@@ -63,6 +130,23 @@
     "label": "Theme",
     "light": "Light",
     "system": "System"
+  },
+  "unlock": {
+    "cancel": "Not now",
+    "code": "Confirm it's you with your code and password. Editing locks again after a while.",
+    "credential": "What you signed in with can't be used to unlock editing. Sign out, then sign in again.",
+    "interrupted": "Unlocking took too long. Start again.",
+    "noEffect": "The server accepted your details, but didn't unlock editing. Try again.",
+    "passkey": "Confirm it's you with your passkey. Editing locks again after a while.",
+    "password": "Confirm it's you with your password. Editing locks again after a while.",
+    "securityKey": "Confirm it's you with your security key and password. Editing locks again after a while.",
+    "stillLocked": "Editing is still locked.",
+    "submit": "Unlock",
+    "title": "Unlock editing",
+    "usePasskey": "Use passkey",
+    "useSecurityKey": "Use security key",
+    "waitForPasskey": "Waiting for your passkey…",
+    "waitForSecurityKey": "Waiting for your security key…"
   },
   "unreachable": {
     "description": "Check your connection, then try again.",

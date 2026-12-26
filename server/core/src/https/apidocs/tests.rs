@@ -28,6 +28,25 @@ fn session_endpoints() {
     assert!(image.get("application/octet-stream").is_none());
 }
 
+/// The web client depends on these parts of the login API.
+#[test]
+fn login_endpoints() {
+    use utoipa::OpenApi;
+
+    let doc = serde_json::to_value(super::ApiDoc::openapi()).unwrap();
+    let return_to = &doc["paths"]["/v1/auth"]["post"]["parameters"][0];
+    assert_eq!(return_to["name"], "return_to");
+    assert_eq!(return_to["in"], "query");
+    assert_eq!(return_to["required"], false);
+    // A reauthentication never continues with an external provider.
+    for path in ["/v1/reauth", "/v1/reauth/_verify"] {
+        let operation = &doc["paths"][path]["post"];
+        assert!(operation.is_object());
+        assert!(operation.get("parameters").is_none());
+    }
+    assert!(doc["paths"]["/oauth2/callback"]["get"].is_object());
+}
+
 #[test]
 /// This parses the source code trying to make sure we have API docs for every endpoint we publish.
 ///

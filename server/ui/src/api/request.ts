@@ -11,11 +11,14 @@ export class ApiError extends Error {
   readonly status: number;
   /** Identifies the request in the server's logs. */
   readonly operationId: string | null;
+  /** The name of the server's `OperationError`, if it sent one. */
+  readonly code: string | null;
 
-  constructor(status: number, operationId: string | null) {
+  constructor(status: number, operationId: string | null, code: string | null = null) {
     super(`The server returned status ${status}`);
     this.status = status;
     this.operationId = operationId;
+    this.code = code;
   }
 }
 
@@ -32,6 +35,31 @@ export class InvalidResponseError extends Error {
 
 const TIMEOUT_MS = 15_000;
 
+/** An `OperationError` is its name, or an object with its name as the only key. */
+const OperationError = v.union([
+  v.string(),
+  v.pipe(
+    v.record(v.string(), v.unknown()),
+    v.transform((value) => Object.keys(value)),
+    v.strictTuple([v.string()]),
+    v.transform(([name]) => name),
+  ),
+]);
+
+function errorCode(body: string): string | null {
+  try {
+    return v.parse(OperationError, JSON.parse(body));
+  } catch {
+    return null;
+  }
+}
+
+interface RequestOptions {
+  /** Sent as JSON. It can hold a password, so it must not become part of an error. */
+  body?: unknown;
+  signal?: AbortSignal;
+}
+
 /**
  * Send a request to the HTTP API. The browser adds the session cookie, which scripts can't read.
  *
@@ -41,7 +69,7 @@ export async function request<Schema extends v.GenericSchema>(
   method: "GET" | "POST",
   path: `/v1/${string}`,
   schema: Schema,
-  signal?: AbortSignal,
+  { body, signal }: RequestOptions = {},
 ): Promise<v.InferOutput<Schema>> {
   const timeout = AbortSignal.timeout(TIMEOUT_MS);
   const unreachable = (cause: unknown): never => {
@@ -51,7 +79,11 @@ export async function request<Schema extends v.GenericSchema>(
 
   const response = await fetch(path, {
     method,
-    headers: { Accept: "application/json" },
+    headers: {
+      Accept: "application/json",
+      ...(body !== undefined && { "Content-Type": "application/json" }),
+    },
+    ...(body !== undefined && { body: JSON.stringify(body) }),
     cache: "no-store",
     credentials: "same-origin",
     redirect: "error",
@@ -65,7 +97,9 @@ export async function request<Schema extends v.GenericSchema>(
     throw new ServerUnreachableError(`A proxy returned status ${response.status}`);
   }
   if (!response.ok) {
-    throw new ApiError(response.status, operationId);
+    const code = errorCode(await response.text().catch(() => ""));
+    signal?.throwIfAborted();
+    throw new ApiError(response.status, operationId, code);
   }
 
   const text = await response.text().catch(unreachable);

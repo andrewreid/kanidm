@@ -14,5 +14,5 @@ export type Site = v.InferOutput<typeof Site>;
 export const SITE_IMAGE = "/v1/site/image";
 
 export function getSite(signal: AbortSignal): Promise<Site> {
-  return request("GET", "/v1/site", Site, signal);
+  return request("GET", "/v1/site", Site, { signal });
 }

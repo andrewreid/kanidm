@@ -55,6 +55,12 @@ export function checkSessionOnReturn(client: QueryClient): () => void {
   });
 }
 
+/** Get the session after a login. A check that is in progress could have the answer from before it. */
+export async function refreshSession(client: QueryClient): Promise<Session> {
+  await client.cancelQueries({ queryKey: SESSION_KEY });
+  return client.fetchQuery(sessionQuery);
+}
+
 export function signOutMutation(client: QueryClient) {
   return mutationOptions({
     mutationFn: logout,

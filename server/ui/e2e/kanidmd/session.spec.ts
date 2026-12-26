@@ -1,36 +1,7 @@
 import type { Page } from "@playwright/test";
-import { readFileSync } from "node:fs";
-import { CLIENT_ORIGIN, LOGIN_FILE, type Login } from "../../dev/settings.ts";
-import { expect, returnToPage, test } from "../test.ts";
-
-const heading = (page: Page) => page.getByRole("heading", { level: 1 });
-
-/** Log in through the API as a browser would, until there is a login page. */
-async function signIn(page: Page) {
-  await page.goto("/ui/");
-  await expect(heading(page)).toHaveText("You're signed out");
-
-  const login: Login = JSON.parse(readFileSync(LOGIN_FILE, "utf8"));
-  const result = await page.evaluate(async ({ username, password }: Login) => {
-    const step = async (body: unknown): Promise<unknown> => {
-      const response = await fetch("/v1/auth", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ step: body }),
-      });
-      return response.json();
-    };
-    await step({ init2: { username, issue: "cookie", privileged: false } });
-    await step({ begin: "password" });
-    return step({ cred: { password } });
-  }, login);
-  // The token is never in the response.
-  expect(result).toMatchObject({ state: { success: "" } });
-
-  await page.reload();
-  await expect(heading(page)).toHaveText(/^Welcome, /);
-  await expect(page.getByRole("definition").first()).toHaveText("idm_admin@localhost");
-}
+import { CLIENT_ORIGIN } from "../../dev/settings.ts";
+import { logins, expect, returnToPage, test } from "./accounts.ts";
+import { heading, signIn } from "./pages.ts";
 
 async function bearerToken(page: Page) {
   const cookies = await page.context().cookies();
@@ -47,7 +18,8 @@ async function sessionState(page: Page, token: string) {
 }
 
 test("sign in and out", async ({ page }) => {
-  await signIn(page);
+  await signIn(page, logins().administrator);
+  await expect(page.getByRole("definition").first()).toHaveText("idm_admin@localhost");
   const token = (await bearerToken(page)) ?? "";
   expect(await sessionState(page, token)).toBe("authenticated");
 
@@ -65,11 +37,11 @@ test("sign in and out", async ({ page }) => {
   expect(await bearerToken(page)).toBeUndefined();
   expect(await sessionState(page, token)).toBe("expired");
   await page.reload();
-  await expect(heading(page)).toHaveText("You're signed out");
+  await expect(heading(page)).toHaveText("Sign in to Kanidm localhost");
 });
 
 test("session that is ended elsewhere", async ({ page, playwright }) => {
-  await signIn(page);
+  await signIn(page, logins().administrator);
   const token = await bearerToken(page);
   const elsewhere = await playwright.request.newContext({
     baseURL: CLIENT_ORIGIN,
@@ -84,7 +56,7 @@ test("session that is ended elsewhere", async ({ page, playwright }) => {
 });
 
 test("the origin check applies through the development proxy", async ({ page, browser }) => {
-  await signIn(page);
+  await signIn(page, logins().administrator);
 
   // Another port of the same host is another origin, but the browser sends the cookies to it.
   const context = await browser.newContext({

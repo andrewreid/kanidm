@@ -1,9 +1,7 @@
-import { AxeBuilder } from "@axe-core/playwright";
 import type { Page } from "@playwright/test";
 import { CONTENT_SECURITY_POLICY } from "../../dev/settings.ts";
+import { NARROW, checkAccessibility as check } from "./accessibility.ts";
 import { ALICE, SITE, expect, json, test, unreachable } from "./api.ts";
-
-const NARROW = { width: 320, height: 640 };
 
 const heading = (page: Page) => page.getByRole("heading", { level: 1 });
 const navigation = (page: Page) => page.getByRole("navigation", { name: "Main menu" });
@@ -160,7 +158,7 @@ test("logo", async ({ page, api }) => {
   const logo = page.getByRole("main").getByRole("img");
   const width = () => logo.evaluate((image: HTMLImageElement) => image.naturalWidth);
   api.session = json({ state: "anonymous" });
-  await page.goto("/ui/");
+  await page.goto("/ui/login");
   await expect(logo).toHaveAccessibleName("Example");
   await expect(logo).toHaveAttribute("src", /logo.*\.svg$/);
   await expect.poll(width).toBeGreaterThan(0);
@@ -189,17 +187,6 @@ test("fonts come from the client", async ({ page, api }) => {
 for (const colorScheme of ["light", "dark"] as const) {
   test.describe(`accessibility in the ${colorScheme} theme`, () => {
     test.use({ colorScheme });
-
-    async function check(page: Page) {
-      const results = await new AxeBuilder({ page })
-        .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"])
-        .analyze();
-      expect(results.violations).toEqual([]);
-
-      // Everything fits on a narrow screen.
-      await page.setViewportSize(NARROW);
-      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(NARROW.width);
-    }
 
     test("home", async ({ page, api }) => {
       const long = "a-very-long-name-without-any-spaces".repeat(4);
