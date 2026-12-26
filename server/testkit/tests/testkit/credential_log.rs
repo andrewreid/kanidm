@@ -1,4 +1,4 @@
-//! The OAuth2 endpoints receive credentials, which must not be in the server log.
+//! Many endpoints receive credentials, which must not be in the server log.
 
 use crate::testkit::{authorise::setup, oauth2_test::get_reqwest_client};
 use base64::{
@@ -7,19 +7,24 @@ use base64::{
 };
 use kanidm_client::{KanidmClient, StatusCode};
 use kanidm_proto::{
-    constants::uri::{
-        OAUTH2_AUTHORISE, OAUTH2_AUTHORISE_PERMIT, OAUTH2_TOKEN_ENDPOINT,
-        OAUTH2_TOKEN_INTROSPECT_ENDPOINT, OAUTH2_TOKEN_REVOKE_ENDPOINT,
+    constants::{
+        uri::{
+            OAUTH2_AUTHORISE, OAUTH2_AUTHORISE_PERMIT, OAUTH2_TOKEN_ENDPOINT,
+            OAUTH2_TOKEN_INTROSPECT_ENDPOINT, OAUTH2_TOKEN_REVOKE_ENDPOINT,
+        },
+        KSESSIONID,
     },
     oauth2::{AccessTokenResponse, AuthorisationResponse},
 };
 use kanidmd_core::config::Configuration;
 use kanidmd_lib::idm::oauth2::PkceS256Secret;
 use kanidmd_testkit::{
-    setup_async_test, AsyncTestEnvironment, NOT_ADMIN_TEST_PASSWORD, NOT_ADMIN_TEST_USERNAME,
-    PORT_ALLOC, TEST_INTEGRATION_RS_ID, TEST_INTEGRATION_RS_REDIRECT_URL,
+    setup_async_test, AsyncTestEnvironment, ADMIN_TEST_PASSWORD, ADMIN_TEST_USER,
+    NOT_ADMIN_TEST_PASSWORD, NOT_ADMIN_TEST_USERNAME, PORT_ALLOC, TEST_INTEGRATION_RS_ID,
+    TEST_INTEGRATION_RS_REDIRECT_URL,
 };
 use reqwest::Response;
+use serde_json::json;
 use sketching::{
     tracing_forest::{printer::Printer, tag::NoTag, ForestLayer},
     tracing_subscriber::{prelude::*, EnvFilter, Registry},
@@ -33,7 +38,7 @@ use std::{
 use url::Url;
 
 /// Set in the process that has only this test.
-const OWN_PROCESS: &str = "TESTKIT_OAUTH2_LOG_OWN_PROCESS";
+const OWN_PROCESS: &str = "TESTKIT_CREDENTIAL_LOG_OWN_PROCESS";
 
 #[derive(Clone, Default)]
 struct Log(Arc<Mutex<Vec<u8>>>);
@@ -75,12 +80,12 @@ async fn tokens(response: Response) -> AccessTokenResponse {
 /// The filters of a subscriber have state that all subscribers of a process share, so that a second
 /// one disturbs the tests that run at the same time. This test runs again in a process of its own.
 #[test]
-fn test_oauth2_credentials_are_not_logged() {
+fn test_credentials_are_not_logged() {
     if env::var_os(OWN_PROCESS).is_none() {
         let output = Command::new(env::current_exe().expect("Unknown test executable"))
             .args([
                 "--exact",
-                "testkit::oauth2_log::test_oauth2_credentials_are_not_logged",
+                "testkit::credential_log::test_credentials_are_not_logged",
             ])
             .env(OWN_PROCESS, "1")
             .output()
@@ -119,15 +124,22 @@ fn test_oauth2_credentials_are_not_logged() {
             } = setup_async_test(Configuration::new_for_test()).await;
             setup(&rsclient).await;
             log.clear();
-            let credentials = use_credentials(&rsclient).await;
+            let mut credentials = use_oauth2_credentials(&rsclient).await;
+            credentials.extend(use_account_credentials(&rsclient).await);
             // This ends all requests, so that the log is complete.
             core_handle.shutdown().await;
             assert_not_logged(&log.text(), &credentials);
         });
 }
 
-/// Send credentials to every endpoint that receives them. Returns their names and values.
-async fn use_credentials(rsclient: &KanidmClient) -> Vec<(&'static str, String)> {
+/// The debug format of a signed token has its payload, but not its signature.
+fn payload(token: &str) -> String {
+    let payload = token.split('.').nth(1).expect("Not a signed token");
+    payload.to_string()
+}
+
+/// Send credentials to the OAuth2 endpoints. Returns their names and values.
+async fn use_oauth2_credentials(rsclient: &KanidmClient) -> Vec<(&'static str, String)> {
     let admin_token = rsclient.get_token().await.expect("No session token");
 
     let client = get_reqwest_client();
@@ -297,11 +309,6 @@ async fn use_credentials(rsclient: &KanidmClient) -> Vec<(&'static str, String)>
     }
 
     let basic_authz = STANDARD.encode(format!("{TEST_INTEGRATION_RS_ID}:{client_secret}"));
-    // The debug format of a signed token has its payload, but not its signature.
-    let payload = |token: &str| {
-        let payload = token.split('.').nth(1).expect("Not a signed token");
-        payload.to_string()
-    };
     let refreshed_refresh_token = refreshed.refresh_token.expect("No refresh token");
     let id_token = issued.id_token.expect("No ID token");
 
@@ -331,6 +338,122 @@ async fn use_credentials(rsclient: &KanidmClient) -> Vec<(&'static str, String)>
     ]
 }
 
+/// As [use_oauth2_credentials], with the endpoints for logins, accounts and their credentials.
+async fn use_account_credentials(rsclient: &KanidmClient) -> Vec<(&'static str, String)> {
+    const PERSON: &str = NOT_ADMIN_TEST_USERNAME;
+    const PASSWORD: &str = "synthetic new password";
+    const TOTP: u32 = 4_018_273_645;
+
+    let client = get_reqwest_client();
+    let auth_url = rsclient.make_url("/v1/auth");
+    let response = client
+        .post(auth_url.clone())
+        .json(&json!({ "step": { "init": PERSON } }))
+        .send()
+        .await
+        .expect("Failed to send request");
+    let login_token = response.headers()[KSESSIONID]
+        .to_str()
+        .expect("Invalid login token")
+        .to_string();
+    let response = client
+        .post(auth_url)
+        .header(KSESSIONID, &login_token)
+        .json(&json!({ "step": { "begin": "password" } }))
+        .send()
+        .await
+        .expect("Failed to send request");
+    assert_eq!(response.status(), StatusCode::OK);
+
+    rsclient
+        .auth_simple_password(ADMIN_TEST_USER, ADMIN_TEST_PASSWORD)
+        .await
+        .expect("Failed to log in");
+    let session_token = rsclient.get_token().await.expect("No session token");
+
+    rsclient
+        .idm_person_account_list()
+        .await
+        .expect("Failed to list persons");
+    rsclient
+        .idm_person_account_unix_extend(PERSON, None, None)
+        .await
+        .expect("Failed to extend person");
+    rsclient
+        .idm_service_account_create("test_service", "Test Service", ADMIN_TEST_USER)
+        .await
+        .expect("Failed to create service account");
+    rsclient
+        .idm_service_account_unix_extend("test_service", None, None)
+        .await
+        .expect("Failed to extend service account");
+    // The person has no address, but the server has the request.
+    client
+        .post(rsclient.make_url(&format!(
+            "/v1/person/{PERSON}/_credential/_update_intent_send"
+        )))
+        .bearer_auth(&session_token)
+        .json(&json!({}))
+        .send()
+        .await
+        .expect("Failed to send request");
+    rsclient
+        .idm_person_account_credential_update_intent(PERSON, None)
+        .await
+        .expect("Failed to create intent token");
+    let intent_token = rsclient
+        .idm_person_account_credential_update_intent(PERSON, Some(1234))
+        .await
+        .expect("Failed to create intent token")
+        .token;
+
+    let (update_token, _) = rsclient
+        .idm_account_credential_update_exchange(intent_token.clone())
+        .await
+        .expect("Failed to begin update");
+    let update_url = rsclient.make_url("/v1/credential/_update");
+    for request in [
+        json!([{ "password": PASSWORD }, update_token]),
+        json!(["totpgenerate", update_token]),
+        json!([{ "totpverify": [TOTP, "phone"] }, update_token]),
+    ] {
+        let response = client
+            .post(update_url.clone())
+            .json(&request)
+            .send()
+            .await
+            .expect("Failed to send request");
+        assert_eq!(response.status(), StatusCode::OK);
+    }
+    // Malformed, and the error quotes the value.
+    for request in [
+        json!(["synthetic-misplaced-password", update_token]),
+        json!(["totpgenerate", "synthetic-misplaced-token"]),
+    ] {
+        let response = client
+            .post(update_url.clone())
+            .json(&request)
+            .send()
+            .await
+            .expect("Failed to send request");
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    }
+
+    vec![
+        ("login token", login_token),
+        ("account session token", payload(&session_token)),
+        ("intent token", intent_token),
+        ("credential update token", update_token.token),
+        ("new password", PASSWORD.to_string()),
+        ("TOTP", TOTP.to_string()),
+        (
+            "misplaced password",
+            "synthetic-misplaced-password".to_string(),
+        ),
+        ("misplaced token", "synthetic-misplaced-token".to_string()),
+    ]
+}
+
 fn assert_not_logged(log: &str, credentials: &[(&str, String)]) {
     // The log has the requests, with the client that sent them.
     for handler in [
@@ -343,6 +466,21 @@ fn assert_not_logged(log: &str, credentials: &[(&str, String)]) {
             log.lines()
                 .any(|line| line.contains(&format!("{handler} ["))
                     && line.contains(TEST_INTEGRATION_RS_ID)),
+            "{handler} is not in the log"
+        );
+    }
+
+    for handler in [
+        "json_rest_event_get",
+        "person_id_credential_update_intent_get",
+        "person_id_credential_update_intent_ttl_get",
+        "person_id_credential_update_intent_send_post",
+        "credential_update_update",
+        "account_post_id_unix",
+        "service_account_id_unix_post",
+    ] {
+        assert!(
+            log.contains(&format!("{handler} [")),
             "{handler} is not in the log"
         );
     }
