@@ -35,15 +35,18 @@ export function useErrorText(): (error: unknown) => {
 export function WithOperationId({
   children,
   operationId,
+  report,
 }: {
   children: string;
   operationId: string | null;
+  /** Says what to do with the operation ID. */
+  report?: string;
 }) {
   const { t } = useTranslation();
   return (
     <>
       <p>
-        {children} {operationId && t("errors.report")}
+        {children} {operationId && (report ?? t("errors.report"))}
       </p>
       {operationId && <p className="font-mono text-sm wrap-anywhere">{operationId}</p>}
     </>

@@ -41,6 +41,14 @@ export interface Provider {
   introspection: string;
 }
 
+/** An application that people can sign in to with their account here. */
+export interface Application {
+  name: string;
+  displayName: string;
+  /** The only address that it can ask to be returned to. */
+  address: string;
+}
+
 /** The code that an authenticator app shows now, from RFC 6238. */
 export function totpCode({ secret, algo, step, digits }: Totp): string {
   const counter = Buffer.alloc(8);
@@ -174,6 +182,24 @@ export class Accounts {
     }).map((present) => ({ present }));
     const filter = { eq: ["name", username] };
     await this.#send("POST", "/v1/raw/modify", { filter, modlist: { mods } });
+  }
+
+  /** Add an application, and let one person use it. */
+  async addApplication(
+    { name, displayName, address }: Application,
+    { username }: Login,
+    scopes: string[],
+  ): Promise<void> {
+    const attrs = {
+      name: [name],
+      displayname: [displayName],
+      oauth2_rs_origin_landing: [address],
+      oauth2_strict_redirect_uri: ["true"],
+    };
+    await this.#send("POST", "/v1/oauth2/_basic", { attrs });
+    const group = `${name}_users`;
+    await this.#send("POST", "/v1/group", { attrs: { name: [group], member: [username] } });
+    await this.#send("POST", `/v1/oauth2/${name}/_scopemap/${group}`, scopes);
   }
 
   /** Let the sessions of a person make changes only for some seconds after they are unlocked. */

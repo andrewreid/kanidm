@@ -60,6 +60,12 @@ interface RequestOptions {
   signal?: AbortSignal;
 }
 
+interface Answer<Data> {
+  data: Data;
+  /** Identifies the request in the server's logs. */
+  operationId: string | null;
+}
+
 /**
  * Send a request to the HTTP API. The browser adds the session cookie, which scripts can't read.
  *
@@ -69,8 +75,18 @@ export async function request<Schema extends v.GenericSchema>(
   method: "GET" | "POST",
   path: `/v1/${string}`,
   schema: Schema,
-  { body, signal }: RequestOptions = {},
+  options: RequestOptions = {},
 ): Promise<v.InferOutput<Schema>> {
+  return (await requestWithOperationId(method, path, schema, options)).data;
+}
+
+/** The same as `request`, for an answer that the user may have to report. */
+export async function requestWithOperationId<Schema extends v.GenericSchema>(
+  method: "GET" | "POST",
+  path: `/v1/${string}`,
+  schema: Schema,
+  { body, signal }: RequestOptions = {},
+): Promise<Answer<v.InferOutput<Schema>>> {
   const timeout = AbortSignal.timeout(TIMEOUT_MS);
   const unreachable = (cause: unknown): never => {
     signal?.throwIfAborted();
@@ -104,7 +120,7 @@ export async function request<Schema extends v.GenericSchema>(
 
   const text = await response.text().catch(unreachable);
   try {
-    return v.parse(schema, JSON.parse(text));
+    return { data: v.parse(schema, JSON.parse(text)), operationId };
   } catch (cause) {
     throw new InvalidResponseError(operationId, cause);
   }

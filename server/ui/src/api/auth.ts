@@ -155,6 +155,11 @@ export function startUnlock(signal: AbortSignal): Promise<AuthResponse> {
   return request("POST", "/v1/reauth", AuthResponse, { body: "cookie", signal });
 }
 
+/** Confirm the user's credentials. This does not unlock editing, and locks it if it was unlocked. */
+export function startVerify(signal: AbortSignal): Promise<AuthResponse> {
+  return request("POST", "/v1/reauth/_verify", AuthResponse, { body: "cookie", signal });
+}
+
 export function chooseMethod(sessionid: string, method: Method, signal: AbortSignal) {
   return step({ begin: method }, { sessionid }, signal);
 }
