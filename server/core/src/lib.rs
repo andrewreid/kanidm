@@ -468,6 +468,54 @@ mod scim_outbound_activation_tests {
         (store, destination)
     }
 
+    async fn unavailable_backup_preserves_host(backup: &Path) {
+        assert!(std::fs::File::open(backup).is_err());
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = Configuration::new_for_test();
+        let database = dir.path().join("kanidm.db");
+        config.db_path = Some(database.clone());
+        drop(start(&config).await);
+        let (store, destination) = activate(&database);
+        let activation = dir.path().join("kanidm.db.scim-outbound.json");
+        let original_database = std::fs::read(&database).unwrap();
+        let original_activation = std::fs::read(&activation).unwrap();
+
+        restore_server_core(&config, backup).await;
+
+        assert_eq!(std::fs::read(&database).unwrap(), original_database);
+        assert_eq!(std::fs::read(&activation).unwrap(), original_activation);
+        assert!(store.get(destination).unwrap().is_some());
+
+        // Preflight must also avoid creating a new database or host sidecar.
+        let new_database = dir.path().join("new.db");
+        config.db_path = Some(new_database.clone());
+        restore_server_core(&config, backup).await;
+        assert!(!new_database.exists());
+        assert!(!dir.path().join("new.db.scim-outbound.json").exists());
+    }
+
+    #[tokio::test]
+    async fn missing_backup_preserves_database_and_activation() {
+        let dir = tempfile::tempdir().unwrap();
+        unavailable_backup_preserves_host(&dir.path().join("missing.json.gz")).await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn unreadable_backup_preserves_database_and_activation() {
+        use std::os::unix::fs::PermissionsExt;
+
+        // Root can read mode-000 files; the missing-input test still runs as root.
+        if kanidm_utils_users::get_effective_uid() == 0 {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let backup = dir.path().join("unreadable.json.gz");
+        std::fs::write(&backup, b"unreadable backup").unwrap();
+        std::fs::set_permissions(&backup, std::fs::Permissions::from_mode(0o000)).unwrap();
+        unavailable_backup_preserves_host(&backup).await;
+    }
+
     #[tokio::test]
     async fn restore_deactivates_new_and_previous_hosts() {
         let dir = tempfile::tempdir().unwrap();
@@ -850,10 +898,19 @@ fn retire_restored_designations(
 }
 
 pub async fn restore_server_core(config: &Configuration, dst_path: &Path) {
+    // An unavailable backup must not alter the database or this host's activation.
+    let input = match std::fs::File::open(dst_path) {
+        Ok(output) => output,
+        Err(err) => {
+            error!(?err, "File::open error reading {}", dst_path.display());
+            return;
+        }
+    };
+
     // If it's an in memory database, we don't need to touch anything
     if let Some(db_path) = config.db_path.as_ref() {
-        // The backup can predate what this host already sent. Do this first, so that an
-        // interrupted restore can't leave an active writer.
+        // The backup can predate what this host already sent. Invalidate before any
+        // database mutation, so an interrupted restore can't leave an active writer.
         if let Err(err) = ActivationStore::for_database(db_path).invalidate_for_restore() {
             error!(
                 ?err,
@@ -893,14 +950,6 @@ pub async fn restore_server_core(config: &Configuration, dst_path: &Path) {
     };
 
     let compression = BackupCompression::identify_file(dst_path);
-
-    let input = match std::fs::File::open(dst_path) {
-        Ok(output) => output,
-        Err(err) => {
-            error!(?err, "File::open error reading {}", dst_path.display());
-            return;
-        }
-    };
 
     let r = be_wr_txn
         .restore(input, compression)

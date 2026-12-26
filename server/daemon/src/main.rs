@@ -606,8 +606,9 @@ async fn start_daemon(opt: KanidmdParser, config: Configuration) -> ExitCode {
         | KanidmdOpt::RecoverAccount { .. }
         | KanidmdOpt::DisableAccount { .. } => None,
         _ => {
-            // A maintenance user can reuse an existing lock. Only the owner of an
-            // existing database should create a persistent lock or a host-copy marker.
+            // Normal startup may use legitimate group or root access to the database.
+            // A maintenance user can reuse an existing lock, but only the database
+            // owner may create one or mark a host copy as restored.
             let can_create = match metadata(database) {
                 Ok(db) => {
                     if offline_local_metadata && !db.is_file() {
@@ -616,7 +617,8 @@ async fn start_daemon(opt: KanidmdParser, config: Configuration) -> ExitCode {
                     }
                     #[cfg(unix)]
                     {
-                        db.uid() == get_effective_uid()
+                        matches!(opt.commands, KanidmdOpt::Server)
+                            || db.uid() == get_effective_uid()
                     }
                     #[cfg(not(unix))]
                     {

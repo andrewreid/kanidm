@@ -128,3 +128,64 @@ fn mark_scim_restored_requires_a_stopped_host() {
         json!({"version": 1, "active": {}, "restored": true, "retired": []})
     );
 }
+
+/// Persistent locks must keep the same inode across normal service restarts.
+#[cfg(unix)]
+#[test]
+fn server_restarts_reuse_the_persistent_lock() {
+    use std::os::unix::fs::MetadataExt;
+
+    let dir = setup();
+    let path = dir.path();
+    assert!(run(path, &["cert-generate"]));
+    assert!(run(path, &["configtest"]));
+    let lock = path.join("kanidm.klock");
+    let inode = fs::metadata(&lock).unwrap().ino();
+    for _ in 0..2 {
+        let server = start_server(path);
+        assert_eq!(fs::metadata(&lock).unwrap().ino(), inode);
+        assert!(!run(path, &MARK));
+        drop(server);
+        assert_eq!(fs::metadata(&lock).unwrap().ino(), inode);
+    }
+}
+
+/// Rehearse a root container using an existing volume owned by a service UID.
+/// Run explicitly as root: cargo test --locked -p daemon --test scim_restore
+/// server_can_create_a_lock_for_a_foreign_owned_database -- --ignored --exact
+#[cfg(unix)]
+#[test]
+#[ignore = "requires root to change the disposable database owner to another UID"]
+fn server_can_create_a_lock_for_a_foreign_owned_database() {
+    use std::os::unix::fs::{chown, MetadataExt};
+
+    assert_eq!(kanidm_utils_users::get_effective_uid(), 0);
+    let dir = setup();
+    let path = dir.path();
+    assert!(run(path, &["cert-generate"]));
+    assert!(run(path, &["configtest"]));
+    let database = path.join("kanidm.db");
+    chown(&database, Some(65534), None).unwrap();
+    assert_ne!(fs::metadata(&database).unwrap().uid(), 0);
+    let lock = path.join("kanidm.klock");
+    // Simulate the previous version, which removed the lock after a clean stop.
+    fs::remove_file(&lock).unwrap();
+    let original = fs::read(&database).unwrap();
+    assert!(!run(path, &MARK));
+    assert!(!lock.exists());
+    assert!(!path.join(RECORD).exists());
+    assert_eq!(fs::read(&database).unwrap(), original);
+
+    let server = start_server(path);
+    let inode = fs::metadata(&lock).unwrap().ino();
+    assert!(run(path, &["domain", "show"]));
+    assert!(!run(path, &MARK));
+    drop(server);
+    assert_eq!(fs::metadata(&lock).unwrap().ino(), inode);
+    // An existing lock must not relax the offline ownership check either.
+    assert!(!run(path, &MARK));
+    assert!(!path.join(RECORD).exists());
+    let server = start_server(path);
+    assert_eq!(fs::metadata(&lock).unwrap().ino(), inode);
+    drop(server);
+}
