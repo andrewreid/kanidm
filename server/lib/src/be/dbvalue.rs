@@ -25,18 +25,6 @@ fn unix_epoch() -> OffsetDateTime {
     OffsetDateTime::UNIX_EPOCH
 }
 
-/// Secrets are recoverable in backups and replication, but diagnostics for
-/// database or replication records must never include the stored values.
-#[derive(Serialize, Deserialize, PartialEq, Eq)]
-#[serde(transparent)]
-pub struct DbSecrets(pub(crate) Vec<String>);
-
-impl fmt::Debug for DbSecrets {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("hidden")
-    }
-}
-
 #[derive(Serialize, Deserialize, Debug, Ord, PartialOrd, PartialEq, Eq, Clone)]
 pub struct DbCidV1 {
     #[serde(rename = "t")]
