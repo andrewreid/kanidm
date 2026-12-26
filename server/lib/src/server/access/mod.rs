@@ -1109,10 +1109,8 @@ impl AccessControlsWriteTransaction<'_> {
         );
     }
 
-    pub fn commit(self) -> Result<(), OperationError> {
+    pub fn commit(self) {
         self.inner.commit();
-
-        Ok(())
     }
 }
 

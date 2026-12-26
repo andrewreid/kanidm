@@ -281,10 +281,8 @@ impl KeyProvidersWriteTransaction<'_> {
         Ok(())
     }
 
-    pub(crate) fn commit(self) -> Result<(), OperationError> {
+    pub(crate) fn commit(self) {
         self.inner.commit();
-
-        Ok(())
     }
 }
 
