@@ -81,7 +81,8 @@ export function signOutMutation(client: QueryClient) {
   });
 }
 
-function accountOf(session: Session): string | null {
+/** The UUID of the account, or null without a session. */
+export function accountOf(session: Session): string | null {
   return session.state === "authenticated" ? session.uuid : null;
 }
 
