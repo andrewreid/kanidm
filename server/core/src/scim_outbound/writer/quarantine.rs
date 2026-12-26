@@ -87,7 +87,12 @@ impl Writer {
 
         // Nothing has this identifier, so the answer is small.
         let id = session.destination.to_string();
-        let lookup = session.client.lookup(Query::ExternalId(&id)).await;
+        let lookup = session
+            .client
+            .lookup_checked(Query::ExternalId(&id), || async {
+                self.check(session).await.map(drop)
+            })
+            .await?;
         let Some(reason) = lookup.users.err().as_ref().and_then(failure) else {
             return Ok(());
         };

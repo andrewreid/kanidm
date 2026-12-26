@@ -138,7 +138,7 @@ pub enum Hold {
     /// The person qualifies again, but reactivating the User could lift an administrator's hold.
     PendingReinstatement,
     /// An earlier writer may already have sent a create. An operator has to complete the recovery
-    /// with [`Writer::finish_recovery`].
+    /// with the `FinishRecovery` operator command.
     RecoveryRequired,
     /// The assignment kept changing.
     Unsettled,
@@ -157,6 +157,7 @@ pub enum Status {
 pub struct Report {
     /// Only save health for the configuration observed by this pass.
     revision: Option<Uuid>,
+    checked: worker::CheckState,
     /// If this is set, some assignments may be missing.
     pub stopped: Option<Stopped>,
     /// Includes possible assignment IDs from inventory held for ownership review.
@@ -168,6 +169,10 @@ pub struct Report {
     pub complete: bool,
     /// How many Users carry an assignment's identifier without a link to it.
     pub unresolved: usize,
+    /// A read failed without establishing a destination-wide failure.
+    pub incomplete_read: bool,
+    /// Earliest permitted read retry, since the epoch.
+    pub read_retry_at: Option<Duration>,
 }
 
 /// What permits sending to a destination, from when the pass started.
@@ -180,6 +185,34 @@ struct Session {
     /// Only a refusal which predates the operator request may be retried.
     retry_after: Option<Uuid>,
     purpose: Purpose,
+    reads: Mutex<ReadFailures>,
+}
+
+#[derive(Default)]
+struct ReadFailures {
+    incomplete: bool,
+    retry_at: Option<Duration>,
+}
+
+impl Session {
+    fn read_failed(&self, error: &ReadError) -> Result<(), Stopped> {
+        let mut reads = self.reads.lock().unwrap_or_else(PoisonError::into_inner);
+        reads.incomplete = true;
+        if let ReadError::Status(error) = error {
+            if let Some(wait) = error.retry_after {
+                let until = duration_from_epoch_now().saturating_add(Duration::from_secs(wait));
+                reads.retry_at = Some(reads.retry_at.map_or(until, |saved| saved.max(until)));
+            }
+        }
+        drop(reads);
+        check_read(error)
+    }
+
+    fn report_reads(&self, report: &mut Report) {
+        let reads = self.reads.lock().unwrap_or_else(PoisonError::into_inner);
+        report.incomplete_read = reads.incomplete;
+        report.read_retry_at = reads.retry_at;
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -426,6 +459,7 @@ impl Writer {
             operator: None,
             retry_after: None,
             purpose,
+            reads: Mutex::default(),
         })
     }
 
@@ -484,6 +518,11 @@ impl Writer {
             report.stopped = Some(stopped);
         }
         self.record_health(destination, &report).await;
+        if let Ok(mut tx) = self.server.read().await {
+            if let Ok(health) = Health::read(&mut tx, destination) {
+                report.checked = worker::CheckState::from_health(&health);
+            }
+        }
         report
     }
 
@@ -518,8 +557,15 @@ impl Writer {
         self.end_quarantine(destination).await?;
         let session = self.open(destination, Purpose::Reconcile).await?;
         report.revision = Some(session.revision);
-        let snapshot = Snapshot::read(&mut self.check(&session).await?, destination)?;
+        let result = self.pass_session(&session, report).await;
+        session.report_reads(report);
+        result
+    }
+
+    async fn pass_session(&self, session: &Session, report: &mut Report) -> Result<(), Stopped> {
+        let destination = session.destination;
         let now = duration_from_epoch_now();
+        let snapshot = Snapshot::read_at(&mut self.check(session).await?, destination, now)?;
         report.next_change = snapshot.next_validity_change(now);
 
         // Suspensions come first. They don't need an inventory, so an incomplete one can't stop
@@ -538,7 +584,7 @@ impl Writer {
                 row.desired == Desired::Suspended && row.completed_revision == Some(row.revision)
             });
             if !done {
-                let status = self.settle(&session, id, None).await;
+                let status = self.settle(session, id, None).await;
                 report.assignments.insert(id, local(status)?);
             }
         }
@@ -549,8 +595,8 @@ impl Writer {
             .iter()
             .filter(|(_, row)| uncertain_create(row).is_some());
         for (id, row) in uncertain {
-            let status = match self.recover(&session, row).await {
-                Ok(None) => self.settle_removed(&session, *id).await,
+            let status = match self.recover(session, row).await {
+                Ok(None) => self.settle_removed(session, *id).await,
                 Ok(held) => Ok(held),
                 Err(stopped) => Err(stopped),
             };
@@ -561,69 +607,65 @@ impl Writer {
 
         // A destination with only policy holds needs no inventory request.
         // Recovery and independently confirmed suspensions take priority.
-        let snapshot = Snapshot::read(&mut self.check(&session).await?, destination)?;
-        let needs_inventory =
-            snapshot.evaluate(duration_from_epoch_now(), &BTreeMap::new(), None, |all| {
-                // Even with no current assignments an unreplicated link may exist.
-                let mut needed = all.is_empty();
-                for (id, found) in all {
-                    let issues: Vec<_> = found
-                        .issues
-                        .into_iter()
-                        .filter(|issue| {
-                            matches!(
-                                issue,
-                                Issue::UnknownScope
-                                    | Issue::UnapprovedPrimary
-                                    | Issue::UnapprovedDisplayName
-                                    | Issue::UnapprovedRouting
-                            )
-                        })
-                        .collect();
-                    if !issues.is_empty() {
-                        report
-                            .assignments
-                            .entry(id)
-                            .or_insert(Status::Held(Hold::Issues(issues)));
-                    } else if !report.assignments.contains_key(&id) {
-                        needed = true;
-                    }
+        let now = duration_from_epoch_now();
+        let snapshot = Snapshot::read_at(&mut self.check(session).await?, destination, now)?;
+        let needs_inventory = snapshot.evaluate(now, &BTreeMap::new(), None, |all| {
+            // Even with no current assignments an unreplicated link may exist.
+            let mut needed = all.is_empty();
+            for (id, found) in all {
+                let issues: Vec<_> = found
+                    .issues
+                    .into_iter()
+                    .filter(|issue| {
+                        matches!(
+                            issue,
+                            Issue::UnknownScope
+                                | Issue::UnapprovedPrimary
+                                | Issue::UnapprovedDisplayName
+                                | Issue::UnapprovedRouting
+                        )
+                    })
+                    .collect();
+                if !issues.is_empty() {
+                    report
+                        .assignments
+                        .entry(id)
+                        .or_insert(Status::Held(Hold::Issues(issues)));
+                } else if !report.assignments.contains_key(&id) {
+                    needed = true;
                 }
-                needed
-            });
+            }
+            needed
+        });
         if !needs_inventory {
             return Ok(());
         }
-        drop(self.check(&session).await?);
+        drop(self.check(session).await?);
         let inventory = session
             .client
-            .lookup_checked(Query::All, || async { self.check(&session).await.is_ok() })
-            .await;
+            .lookup_checked(Query::All, || async { self.check(session).await.map(drop) })
+            .await?;
         if let Err(error) = &inventory.users {
-            check_read(error)?;
+            session.read_failed(error)?;
             if quarantine::failure(error).is_some() {
                 // Nothing else can be decided without an inventory, so find out whether the
                 // provider answers anything at all.
-                self.contact(&session).await?;
+                self.contact(session).await?;
             }
         }
         let inventory = evidence::users(&session.policy, &inventory);
 
-        let snapshot = Snapshot::read(&mut self.check(&session).await?, destination)?;
+        let now = duration_from_epoch_now();
+        let snapshot = Snapshot::read_at(&mut self.check(session).await?, destination, now)?;
         report.complete = inventory.is_some();
         report.unresolved = inventory
             .as_deref()
             .map_or(0, |users| snapshot.unresolved(users).count());
-        let mut found = snapshot.evaluate(
-            duration_from_epoch_now(),
-            &BTreeMap::new(),
-            inventory.as_deref(),
-            |all| {
-                all.into_iter()
-                    .map(|(id, found)| (id, found.eligibility, found.action, found.issues))
-                    .collect::<Vec<_>>()
-            },
-        );
+        let mut found = snapshot.evaluate(now, &BTreeMap::new(), inventory.as_deref(), |all| {
+            all.into_iter()
+                .map(|(id, found)| (id, found.eligibility, found.action, found.issues))
+                .collect::<Vec<_>>()
+        });
         found.sort_by_key(|(_, _, action, _)| *action != Action::Suspend);
         for (id, eligibility, action, issues) in found {
             if report.assignments.contains_key(&id) {
@@ -642,7 +684,7 @@ impl Writer {
                 Action::NoChange if intent_matches => Status::Settled,
                 Action::Hold => Status::Held(Hold::Issues(issues)),
                 Action::PendingReinstatement => Status::Held(Hold::PendingReinstatement),
-                _ => local(self.settle(&session, id, inventory.as_deref()).await)?,
+                _ => local(self.settle(session, id, inventory.as_deref()).await)?,
             };
             report.assignments.insert(id, status);
         }
@@ -692,16 +734,13 @@ impl Writer {
 
     /// After a create was linked, suspend its User if the person no longer qualifies.
     async fn settle_removed(&self, session: &Session, id: Uuid) -> Result<Option<Status>, Stopped> {
-        let snapshot = Snapshot::read(&mut self.check(session).await?, session.destination)?;
-        let removed = snapshot.evaluate(
-            duration_from_epoch_now(),
-            &BTreeMap::new(),
-            None,
-            |mut all| {
-                all.remove(&id)
-                    .is_some_and(|found| found.eligibility == Eligibility::ConfirmedRemoval)
-            },
-        );
+        let now = duration_from_epoch_now();
+        let snapshot =
+            Snapshot::read_at(&mut self.check(session).await?, session.destination, now)?;
+        let removed = snapshot.evaluate(now, &BTreeMap::new(), None, |mut all| {
+            all.remove(&id)
+                .is_some_and(|found| found.eligibility == Eligibility::ConfirmedRemoval)
+        });
         if removed {
             self.settle(session, id, None).await.map(Some)
         } else {
@@ -719,6 +758,7 @@ impl Writer {
         let mut sent_suspension = false;
         for _ in 0..MAX_ROUNDS {
             let snapshot = self.capture_removals(session, Some(id)).await?;
+            let now = snapshot.read_at;
             let row = snapshot.assignments.get(&id);
             if let Some(row) = row.filter(|row| uncertain_create(row).is_some()) {
                 match self.recover(session, row).await? {
@@ -735,16 +775,16 @@ impl Writer {
             let read = if let Some(link) = row.and_then(Assignment::link) {
                 self.read_linked(session, id, link.provider_id).await?
             } else {
-                let (login, issues) = snapshot.evaluate(
-                    duration_from_epoch_now(),
-                    &BTreeMap::new(),
-                    inventory,
-                    |mut all| match all.remove(&id) {
-                        Some(found) if found.action == Action::Create => (found.login, Vec::new()),
-                        Some(found) => (None, found.issues),
-                        None => (None, Vec::new()),
-                    },
-                );
+                let (login, issues) =
+                    snapshot.evaluate(now, &BTreeMap::new(), inventory, |mut all| {
+                        match all.remove(&id) {
+                            Some(found) if found.action == Action::Create => {
+                                (found.login, Vec::new())
+                            }
+                            Some(found) => (None, found.issues),
+                            None => (None, Vec::new()),
+                        }
+                    });
                 let Some(login) = login else {
                     return Ok(if issues.is_empty() {
                         Status::Settled
@@ -796,7 +836,7 @@ impl Writer {
                 }
                 Ok(None) => Observed::Absent,
                 Err(error) => {
-                    check_read(&error)?;
+                    session.read_failed(&error)?;
                     Observed::Incomplete
                 }
             },
@@ -820,18 +860,13 @@ impl Writer {
             {
                 let mut tx = self.check(session).await?;
                 if !recovery && matches!(query, Query::UserName(_)) {
-                    let snapshot = Snapshot::read(&mut tx, session.destination)?;
-                    let current = snapshot.evaluate(
-                        duration_from_epoch_now(),
-                        &BTreeMap::new(),
-                        inventory,
-                        |all| {
-                            all.get(&assignment).is_some_and(|found| {
-                                found.action == Action::Create
-                                    && found.login.as_ref() == Some(&login)
-                            })
-                        },
-                    );
+                    let now = duration_from_epoch_now();
+                    let snapshot = Snapshot::read_at(&mut tx, session.destination, now)?;
+                    let current = snapshot.evaluate(now, &BTreeMap::new(), inventory, |all| {
+                        all.get(&assignment).is_some_and(|found| {
+                            found.action == Action::Create && found.login.as_ref() == Some(&login)
+                        })
+                    });
                     if !current {
                         return Err(Stopped::Changed);
                     }
@@ -839,10 +874,10 @@ impl Writer {
             }
             let lookup = session
                 .client
-                .lookup_checked(query, || async { self.check(session).await.is_ok() })
-                .await;
+                .lookup_checked(query, || async { self.check(session).await.map(drop) })
+                .await?;
             if let Err(error) = &lookup.users {
-                check_read(error)?;
+                session.read_failed(error)?;
             }
             lookups.push(lookup);
         }
@@ -882,7 +917,7 @@ impl Writer {
                     return Ok(None);
                 }
                 Ok(_) => {}
-                Err(error) => check_read(&error)?,
+                Err(error) => session.read_failed(&error)?,
             }
         }
 
@@ -891,7 +926,8 @@ impl Writer {
             .look_up(session, id, login.to_string(), None, true)
             .await?;
         let mut tx = self.write_session(session).await?;
-        let snapshot = Snapshot::read(&mut tx, session.destination)?;
+        let now = duration_from_epoch_now();
+        let snapshot = Snapshot::read_at(&mut tx, session.destination, now)?;
         let replica = tx.scim_outbound_replica();
         self.check_config(session, replica, &snapshot.config, &snapshot.health)?;
         let Some(current) = snapshot.assignments.get(&id).filter(|current| {
@@ -899,15 +935,10 @@ impl Writer {
         }) else {
             return Ok(Some(Status::Held(Hold::Unsettled)));
         };
-        let removed = snapshot.evaluate(
-            duration_from_epoch_now(),
-            &BTreeMap::new(),
-            None,
-            |mut all| {
-                all.remove(&id)
-                    .is_some_and(|found| found.eligibility == Eligibility::ConfirmedRemoval)
-            },
-        );
+        let removed = snapshot.evaluate(now, &BTreeMap::new(), None, |mut all| {
+            all.remove(&id)
+                .is_some_and(|found| found.eligibility == Eligibility::ConfirmedRemoval)
+        });
         // Record that a suspension is due, even if the User is never found.
         let current = if removed {
             current.require_suspension(&mut tx, now_seconds())?
@@ -935,7 +966,8 @@ impl Writer {
         sent_suspension: bool,
     ) -> Result<Step, Stopped> {
         let mut tx = self.write_session(session).await?;
-        let snapshot = Snapshot::read(&mut tx, session.destination)?;
+        let now = duration_from_epoch_now();
+        let snapshot = Snapshot::read_at(&mut tx, session.destination, now)?;
         let replica = tx.scim_outbound_replica();
         self.check_config(session, replica, &snapshot.config, &snapshot.health)?;
 
@@ -966,11 +998,8 @@ impl Writer {
         let operator_retry = row
             .and_then(|r| r.attempts.last())
             .is_some_and(|prior| session.retry_after == Some(prior.correlation_id));
-        let step = snapshot.evaluate(
-            duration_from_epoch_now(),
-            &observed,
-            inventory,
-            |mut all| match (all.remove(&id), read, row) {
+        let step = snapshot.evaluate(now, &observed, inventory, |mut all| {
+            match (all.remove(&id), read, row) {
                 (None, ..) => Ok(Step::Done(Status::Settled)),
                 (Some(found), Read::Lookups(evidence), row)
                     if row.is_none_or(|row| row.link().is_none()) =>
@@ -1000,8 +1029,8 @@ impl Writer {
                     )
                 }
                 _ => Ok(Step::Again),
-            },
-        )?;
+            }
+        })?;
         tx.commit()?;
         Ok(step)
     }
@@ -1015,13 +1044,12 @@ impl Writer {
         inventory: Option<&[User]>,
     ) -> Result<bool, Stopped> {
         let id = row.external_id();
-        let snapshot = Snapshot::read(&mut self.check(session).await?, session.destination)?;
+        let now = duration_from_epoch_now();
+        let snapshot =
+            Snapshot::read_at(&mut self.check(session).await?, session.destination, now)?;
         let last = row.attempts.last().ok_or(OperationError::InvalidState)?;
-        let eligible = snapshot.evaluate(
-            duration_from_epoch_now(),
-            &BTreeMap::from([(id, observed)]),
-            inventory,
-            |all| {
+        let eligible =
+            snapshot.evaluate(now, &BTreeMap::from([(id, observed)]), inventory, |all| {
                 let Some(found) = all.get(&id) else {
                     return false;
                 };
@@ -1050,8 +1078,7 @@ impl Writer {
                             && found.aliases.desired == last.alias_mappings
                     }
                 }
-            },
-        );
+            });
         let creates = row
             .attempts
             .last()

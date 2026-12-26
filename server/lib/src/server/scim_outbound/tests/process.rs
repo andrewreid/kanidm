@@ -11,6 +11,9 @@ use super::*;
 use crate::idm::scim_outbound::assignment_id;
 use crate::repl::proto::{ReplIncrementalContext, ReplRefreshContext, ReplRuvRange};
 use kanidm_proto::internal::FsType;
+use kanidm_proto::scim_outbound::{
+    Command as ManagedCommand, RecoveryReview as ManagedRecoveryReview, Reply, WriterBlock,
+};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -44,6 +47,8 @@ enum Step {
     },
     /// Accept whatever a review shows, and return it.
     FinishRecovery,
+    /// Change membership after the managed inventory review, before its final write.
+    FinishRecoveryAfterMembershipChange,
     Leave,
     AddRobin,
     Row,
@@ -716,6 +721,83 @@ async fn cleared_copy_of_a_host_is_inactive(server: &QueryServer) {
     assert_eq!((pair.proxy.forwarded_creates().len(), pair.count()), (1, 1));
 }
 
+/// A separate process must use the same final managed recheck as an operator request.
+#[qs_test]
+async fn managed_recovery_rechecks_membership_after_review_in_a_process(server: &QueryServer) {
+    let pair = Pair::start(server).await;
+    pair.b.run(Step::TakeOver(DEST)).await;
+    let before = writes(&pair.proxy);
+    pair.b.run(Step::FinishRecoveryAfterMembershipChange).await;
+    assert_eq!(writes(&pair.proxy), before);
+    let review: Vec<(Uuid, Option<bool>)> = pair.b.get(Step::FinishRecovery).await;
+    assert!(review.is_empty());
+    assert_eq!(writes(&pair.proxy), before);
+}
+
+async fn managed_request(
+    server: &QueryServer,
+    writer: &Writer,
+    command: ManagedCommand,
+) -> admin::Dispatch {
+    let mut tx = write(server).await;
+    let ident = Identity::from_impersonate_entry_readwrite(tx.internal_search_uuid(ADMIN).unwrap());
+    let admin::MutationResult::Dispatch(request) = admin::mutate(
+        &mut tx,
+        &ident,
+        Mutation {
+            destination: Some(DEST),
+            command,
+        },
+        |id| writer.local_activation(id),
+    )
+    .unwrap() else {
+        unreachable!()
+    };
+    request
+}
+
+async fn dispatch_managed(server: &QueryServer, writer: &Writer, command: ManagedCommand) -> Reply {
+    let request = managed_request(server, writer, command).await;
+    let server = server.clone();
+    writer
+        .dispatch(request, move || {
+            let server = server.clone();
+            async move {
+                let mut tx = server.read().await?;
+                Ok(Identity::from_impersonate_entry_readwrite(
+                    tx.internal_search_uuid(ADMIN)?,
+                ))
+            }
+        })
+        .await
+        .unwrap()
+}
+
+async fn managed_recovery_review(server: &QueryServer, writer: &Writer) -> ManagedRecoveryReview {
+    let config = Config::read(&mut server.read().await.unwrap(), DEST).unwrap();
+    let Reply::RecoveryReview(Some(review)) = dispatch_managed(
+        server,
+        writer,
+        ManagedCommand::ReviewRecovery {
+            revision: config.revision,
+            generation: config.designation.unwrap().generation,
+        },
+    )
+    .await
+    else {
+        unreachable!()
+    };
+    review
+}
+
+fn finish_managed(review: ManagedRecoveryReview) -> ManagedCommand {
+    ManagedCommand::FinishRecovery {
+        review,
+        previous_writer_isolated: true,
+        inflight_work_accounted_for: true,
+    }
+}
+
 /// This isn't a test by itself. The others start it in a new process.
 #[tokio::test]
 async fn host() {
@@ -870,23 +952,21 @@ async fn run_step(dir: PathBuf, ca: PathBuf, step: Step) {
             save(&result, &());
         }
         Step::ReviewEmptyInventory => {
-            let review = writer.review_recovery(DEST).await.unwrap().unwrap();
-            assert!(review.unresolved.is_empty());
+            let review = managed_recovery_review(&server, &writer).await;
+            assert_eq!(review.unresolved, 0);
+            save(&dir.join("recovery-review.json"), &review);
             save(&result, &(review.generation, review.revision));
         }
         Step::FinishEmptyReview {
             generation,
             revision,
         } => {
-            let review = exporter::RecoveryReview {
-                generation,
-                revision,
-                unresolved: Default::default(),
-            };
-            assert_eq!(
-                writer.finish_recovery(DEST, &review).await,
-                Err(Stopped::Changed)
-            );
+            let review: ManagedRecoveryReview = load(&dir.join("recovery-review.json"));
+            assert_eq!((review.generation, review.revision), (generation, revision));
+            assert!(matches!(
+                dispatch_managed(&server, &writer, finish_managed(review)).await,
+                Reply::WriterBlocked(WriterBlock::Changed)
+            ));
             // A new designation or config revision would also reject the review.
             // Check that only the inventory changed and return the observed opaque ID.
             let current = writer.review_recovery(DEST).await.unwrap().unwrap();
@@ -902,13 +982,62 @@ async fn run_step(dir: PathBuf, ca: PathBuf, step: Step) {
         }
         Step::FinishRecovery => {
             let review = writer.review_recovery(DEST).await.unwrap().unwrap();
-            writer.finish_recovery(DEST, &review).await.unwrap();
+            let managed = managed_recovery_review(&server, &writer).await;
+            assert!(matches!(
+                dispatch_managed(&server, &writer, finish_managed(managed)).await,
+                Reply::RecoveryFinished
+            ));
             let found: Vec<_> = review
                 .unresolved
                 .iter()
                 .map(|user| (user.external_id, user.qualifies))
                 .collect();
             save(&result, &found);
+        }
+        Step::FinishRecoveryAfterMembershipChange => {
+            let accepted = managed_recovery_review(&server, &writer).await;
+            let before = Health::read(&mut server.read().await.unwrap(), DEST).unwrap();
+            let request = managed_request(&server, &writer, finish_managed(accepted.clone())).await;
+            let identity_server = server.clone();
+            let mutation_server = server.clone();
+            let reply = writer
+                .dispatch_before_write(
+                    request,
+                    move || {
+                        let server = identity_server.clone();
+                        async move {
+                            let mut tx = server.read().await?;
+                            Ok(Identity::from_impersonate_entry_readwrite(
+                                tx.internal_search_uuid(ADMIN)?,
+                            ))
+                        }
+                    },
+                    move || {
+                        let server = mutation_server.clone();
+                        async move {
+                            let mut tx = server.write(duration_from_epoch_now()).await?;
+                            tx.internal_modify_uuid(
+                                STAFF_GROUP,
+                                &ModifyList::new_purge(Attribute::Member),
+                            )?;
+                            tx.commit()
+                        }
+                    },
+                )
+                .await
+                .unwrap();
+            assert!(matches!(reply, Reply::WriterBlocked(WriterBlock::Changed)));
+            let mut tx = server.read().await.unwrap();
+            assert_eq!(Health::read(&mut tx, DEST).unwrap(), before);
+            assert_eq!(
+                Config::read(&mut tx, DEST).unwrap().revision,
+                accepted.revision
+            );
+            assert_eq!(
+                Snapshot::read(&mut tx, DEST).unwrap().handover(),
+                Handover::Required
+            );
+            save(&result, &());
         }
         Step::Leave => {
             let mut tx = write(&server).await;

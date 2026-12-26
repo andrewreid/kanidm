@@ -394,3 +394,218 @@ async fn slow_destination_does_not_delay_another(server: &QueryServer) {
         .all(|status| *status == Status::Settled));
     assert_eq!(slow_proxy.forwarded_creates().len(), 1);
 }
+
+#[qs_test]
+async fn incomplete_linked_read_retains_due_suspension_for_retry(server: &QueryServer) {
+    let lab = Lab::start(server, Behaviour::default()).await;
+    lab.pass().await;
+    lab.leave_consulting().await;
+    lab.fixture
+        .set_behaviour(|behaviour| behaviour.fail_reads = true);
+    let report = lab.writer.reconcile(DEST).await;
+    assert_eq!(report.stopped, None);
+    assert!(report.incomplete_read);
+    assert!(is_pending(&lab.row(CONSULTING_ID).await));
+    assert_eq!(lab.forwarded("PATCH"), 0);
+    lab.fixture
+        .set_behaviour(|behaviour| behaviour.fail_reads = false);
+    assert_eq!(lab.pass().await.get(&CONSULTING_ID), Some(&Status::Settled));
+    assert_eq!(active(&lab.row(CONSULTING_ID).await), Some(false));
+    assert!(!is_pending(&lab.row(CONSULTING_ID).await));
+}
+
+#[qs_test]
+async fn incomplete_inventory_requests_retry_but_policy_holds_do_not(server: &QueryServer) {
+    let lab = Lab::start(server, Behaviour::default()).await;
+    lab.pass().await;
+    lab.fixture
+        .set_behaviour(|behaviour| behaviour.list_fault = Some(ListFault::ShortAfter(1)));
+    let report = lab.writer.reconcile(DEST).await;
+    assert_eq!(report.stopped, None);
+    assert!(report.incomplete_read);
+    assert!(!report.complete);
+    lab.fixture
+        .set_behaviour(|behaviour| behaviour.list_fault = None);
+    let report = lab.writer.reconcile(DEST).await;
+    assert!(!report.incomplete_read);
+    assert!(report.complete);
+    lab.modify(
+        ADMIN,
+        Modify::Set(
+            Attribute::AccountExpire,
+            ValueSetDateTime::new(OffsetDateTime::UNIX_EPOCH),
+        ),
+    )
+    .await;
+    let requests = lab.proxy.events().len();
+    let report = lab.writer.reconcile(DEST).await;
+    assert_eq!(report.stopped, None);
+    assert!(!report.incomplete_read);
+    assert!(!report.complete);
+    assert_eq!(lab.proxy.events().len(), requests);
+    assert!(
+        matches!(report.assignments.get(&STAFF_ID), Some(Status::Held(Hold::Issues(issues))) if issues.contains(&Issue::UnknownScope))
+    );
+}
+
+#[qs_test]
+async fn verified_quarantine_clear_wakes_the_waiting_worker(server: &QueryServer) {
+    let lab = Lab::start(server, Behaviour::default()).await;
+    lab.pass().await;
+    let token = lab.fixture.replace_token("rejected-for-test");
+    assert_eq!(lab.stopped().await, Some(Stopped::CredentialRejected));
+    lab.leave_consulting().await;
+    let writer = Arc::new(writer(&lab.server, &lab.ca));
+    let (stop, shutdown) = tokio::sync::oneshot::channel();
+    let running = writer.clone();
+    let task = tokio::spawn(async move {
+        running
+            .run(async {
+                let _ = shutdown.await;
+            })
+            .await
+    });
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !writer
+            .monitor()
+            .destinations
+            .get(&DEST)
+            .is_some_and(|state| state.quarantined)
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let next = writer.monitor().destinations[&DEST].next_pass_at;
+    lab.server.scim_outbound_wake().notify_one();
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(writer.monitor().destinations[&DEST].next_pass_at, next);
+    assert_eq!(lab.forwarded("PATCH"), 0);
+    lab.fixture.replace_token(&token);
+    writer.check_destination(DEST).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(15), async {
+        while active(&lab.row(CONSULTING_ID).await) != Some(false) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    stop.send(()).unwrap();
+    task.await.unwrap();
+    assert_eq!(lab.forwarded("PATCH"), 1);
+}
+
+#[qs_test]
+async fn snapshot_uses_passed_clock_and_schedules_approver_validity(server: &QueryServer) {
+    let lab = Lab::start(server, Behaviour::default()).await;
+    lab.pass().await;
+    let now = Duration::from_secs(2_000_000_000);
+    for (id, start, end) in [(ADMIN, 5, 20), (SAM, 10, 30)] {
+        lab.modify(
+            id,
+            Modify::Set(
+                Attribute::AccountValidFrom,
+                ValueSetDateTime::new(
+                    OffsetDateTime::UNIX_EPOCH + now + Duration::from_secs(start),
+                ),
+            ),
+        )
+        .await;
+        lab.modify(
+            id,
+            Modify::Set(
+                Attribute::AccountExpire,
+                ValueSetDateTime::new(OffsetDateTime::UNIX_EPOCH + now + Duration::from_secs(end)),
+            ),
+        )
+        .await;
+    }
+    let mut tx = server.read().await.unwrap();
+    let snapshot = Snapshot::read_at(&mut tx, DEST, now).unwrap();
+    assert_eq!(
+        snapshot.next_validity_change(now),
+        Some(now + Duration::from_secs(5))
+    );
+    let at = now + Duration::from_secs(11);
+    let snapshot = Snapshot::read_at(&mut tx, DEST, at).unwrap();
+    assert_eq!(
+        snapshot.next_validity_change(at),
+        Some(now + Duration::from_secs(20))
+    );
+    assert_eq!(
+        snapshot.evaluate(at, &BTreeMap::new(), None, |mut all| all
+            .remove(&STAFF_ID)
+            .unwrap()
+            .eligibility),
+        Eligibility::Assigned
+    );
+    drop(tx);
+    let mut tx = write(server).await;
+    let at = now + Duration::from_secs(11);
+    let (snapshot, changed) = Snapshot::read_and_record_removals(&mut tx, DEST, at, None).unwrap();
+    assert!(!changed);
+    snapshot.evaluate(at, &BTreeMap::new(), None, |all| {
+        assert_eq!(all[&STAFF_ID].eligibility, Eligibility::Assigned);
+    });
+    let at = now + Duration::from_secs(21);
+    let (snapshot, changed) = Snapshot::read_and_record_removals(&mut tx, DEST, at, None).unwrap();
+    assert!(!changed);
+    snapshot.evaluate(at, &BTreeMap::new(), None, |all| {
+        assert_eq!(all[&STAFF_ID].eligibility, Eligibility::Unknown);
+        assert!(all[&STAFF_ID].issues.contains(&Issue::UnknownScope));
+    });
+    assert_eq!(
+        snapshot.next_validity_change(at),
+        Some(now + Duration::from_secs(30))
+    );
+}
+
+#[qs_test]
+async fn failed_pre_suspension_read_retries_when_due_without_another_commit(server: &QueryServer) {
+    let lab = Lab::start(server, Behaviour::default()).await;
+    lab.pass().await;
+    lab.leave_consulting().await;
+    lab.fixture
+        .set_behaviour(|behaviour| behaviour.fail_reads = true);
+    let writer = Arc::new(writer(&lab.server, &lab.ca));
+    let (stop, shutdown) = tokio::sync::oneshot::channel();
+    let running = writer.clone();
+    let task = tokio::spawn(async move {
+        running
+            .run(async {
+                let _ = shutdown.await;
+            })
+            .await;
+    });
+    tokio::time::timeout(Duration::from_secs(15), async {
+        while !writer
+            .monitor()
+            .destinations
+            .get(&DEST)
+            .is_some_and(|state| state.finished_at.is_some())
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let state = writer.monitor().destinations[&DEST].clone();
+    assert!(!state.stopped);
+    assert_eq!(state.next_pass_at - state.finished_at.unwrap(), 30);
+    assert_eq!(lab.forwarded("PATCH"), 0);
+    assert!(is_pending(&lab.row(CONSULTING_ID).await));
+    // Restoring the synthetic provider sends no directory commit or worker notification.
+    lab.fixture
+        .set_behaviour(|behaviour| behaviour.fail_reads = false);
+    tokio::time::timeout(Duration::from_secs(40), async {
+        while active(&lab.row(CONSULTING_ID).await) != Some(false) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    stop.send(()).unwrap();
+    task.await.unwrap();
+    assert_eq!(lab.forwarded("PATCH"), 1);
+}

@@ -40,6 +40,26 @@ pub struct DestinationMonitor {
     pub unresolved: usize,
 }
 
+/// A check clears quarantine while preserving the failure it verified. Matching that failure
+/// also prevents an older configuration load from looking like a successful check.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct CheckState {
+    failure: Option<(u64, u64, u32)>,
+    quarantined: bool,
+}
+
+impl CheckState {
+    pub(super) fn from_health(health: &Health) -> Self {
+        Self {
+            failure: health
+                .failure
+                .as_ref()
+                .map(|failure| (failure.first_at, failure.last_at, failure.count)),
+            quarantined: health.quarantine().is_some(),
+        }
+    }
+}
+
 /// When to reconcile a destination next.
 struct Plan {
     revision: Uuid,
@@ -47,6 +67,7 @@ struct Plan {
     at: Duration,
     /// The whole destination failed, so commits don't cause another pass before `at`.
     blocked: bool,
+    checked: CheckState,
     running: bool,
     /// Something was committed during the pass that currently runs.
     again: bool,
@@ -55,7 +76,7 @@ struct Plan {
 }
 
 enum Finished {
-    Load(Result<Vec<(Uuid, Uuid)>, Stopped>),
+    Load(Result<Vec<(Uuid, Uuid, CheckState)>, Stopped>),
     Pass(Uuid, Report),
 }
 
@@ -68,6 +89,7 @@ impl Plan {
             failures: 0,
             at: now,
             blocked: false,
+            checked: CheckState::default(),
             running: false,
             again: false,
             changed: false,
@@ -75,13 +97,20 @@ impl Plan {
     }
 
     /// Something was committed, or the hourly scan is due.
-    fn wake(&mut self, revision: Uuid, now: Duration) {
+    fn wake(&mut self, revision: Uuid, checked: CheckState, now: Duration) {
         // A new configuration, such as another credential, could solve the problem.
-        if self.revision != revision {
+        let changed = self.revision != revision;
+        let verified = self.checked.quarantined
+            && !checked.quarantined
+            && self.checked.failure == checked.failure;
+        if changed || verified {
             self.revision = revision;
             self.failures = 0;
             self.blocked = false;
             self.changed = self.running;
+        }
+        if changed || verified || checked.quarantined {
+            self.checked = checked;
         }
         if self.running {
             self.again = true;
@@ -93,12 +122,13 @@ impl Plan {
     fn finish(&mut self, report: &Report, now: Duration) {
         self.running = false;
         self.blocked = false;
+        self.checked = report.checked;
         let mut next = now + FULL_SCAN;
         // The person is still valid during the second that they expire.
         if let Some(change) = report.next_change {
             next = next.min(change + Duration::from_secs(1));
         }
-        let mut uncertain = false;
+        let mut uncertain = report.incomplete_read;
         for status in report.assignments.values() {
             match status {
                 Status::Held(Hold::RateLimited(until)) => {
@@ -121,10 +151,13 @@ impl Plan {
                 .saturating_mul(1 << self.failures.min(16))
                 .min(MAX_RETRY);
             self.failures = self.failures.saturating_add(1);
-            self.blocked = failed && !changed;
+            self.blocked = (failed || report.incomplete_read) && !changed;
             next = next.min(now + delay);
         } else {
             self.failures = 0;
+        }
+        if let Some(until) = report.read_retry_at {
+            next = next.max(until);
         }
         if std::mem::take(&mut self.again) && !self.blocked {
             next = now;
@@ -226,7 +259,7 @@ impl Writer {
 
     fn loaded(
         &self,
-        found: Result<Vec<(Uuid, Uuid)>, Stopped>,
+        found: Result<Vec<(Uuid, Uuid, CheckState)>, Stopped>,
         plans: &mut BTreeMap<Uuid, Plan>,
         load_at: &mut Duration,
     ) {
@@ -239,13 +272,13 @@ impl Writer {
                 return;
             }
         };
-        let known: BTreeSet<_> = found.iter().map(|(id, _)| *id).collect();
+        let known: BTreeSet<_> = found.iter().map(|(id, _, _)| *id).collect();
         plans.retain(|id, plan| plan.running || known.contains(id));
-        for (id, revision) in found {
+        for (id, revision, checked) in found {
             plans
                 .entry(id)
                 .or_insert_with(|| Plan::new(revision, now))
-                .wake(revision, now);
+                .wake(revision, checked, now);
         }
         self.update_monitor(|monitor| {
             monitor.destinations.retain(|id, _| plans.contains_key(id));
@@ -306,14 +339,23 @@ impl Writer {
         });
     }
 
-    async fn configurations(&self) -> Result<Vec<(Uuid, Uuid)>, Stopped> {
+    async fn configurations(&self) -> Result<Vec<(Uuid, Uuid, CheckState)>, Stopped> {
         self.finish_restore().await?;
         let mut tx = self.server.read().await?;
         let mut found = Vec::new();
         for destination in destinations(&mut tx)? {
             // One damaged destination must not stop the others.
-            match Config::read(&mut tx, destination) {
-                Ok(config) => found.push((destination, config.revision)),
+            let configuration = Config::read(&mut tx, destination).and_then(|config| {
+                Health::read(&mut tx, destination).map(|health| {
+                    (
+                        destination,
+                        config.revision,
+                        CheckState::from_health(&health),
+                    )
+                })
+            });
+            match configuration {
+                Ok(configuration) => found.push(configuration),
                 Err(err) => error!(%destination, ?err, "Invalid outbound SCIM destination"),
             }
         }
@@ -342,20 +384,20 @@ mod tests {
             plan.finish(&stopped(Stopped::Unreachable), NOW);
             assert_eq!(plan.at, NOW + Duration::from_secs(delay));
             // A commit doesn't shorten this.
-            plan.wake(revision, NOW);
+            plan.wake(revision, CheckState::default(), NOW);
             assert_eq!(plan.at, NOW + Duration::from_secs(delay));
         }
-        plan.wake(Uuid::new_v4(), NOW);
+        plan.wake(Uuid::new_v4(), CheckState::default(), NOW);
         assert_eq!(plan.at, NOW);
 
         plan.finish(&stopped(Stopped::Quarantined(10_500)), NOW);
-        plan.wake(plan.revision, NOW);
+        plan.wake(plan.revision, plan.checked, NOW);
         assert_eq!(plan.at, Duration::from_secs(10_500));
 
         // Nothing is wrong with the destination, so an activation can continue at once.
         plan.finish(&stopped(Stopped::NotActivated), NOW);
         assert_eq!(plan.at, NOW + FULL_SCAN);
-        plan.wake(plan.revision, NOW);
+        plan.wake(plan.revision, plan.checked, NOW);
         assert_eq!(plan.at, NOW);
     }
 
@@ -364,7 +406,7 @@ mod tests {
         let revision = Uuid::new_v4();
         let mut plan = Plan::new(revision, NOW);
         plan.running = true;
-        plan.wake(revision, NOW);
+        plan.wake(revision, CheckState::default(), NOW);
         plan.finish(&Report::default(), NOW);
         assert_eq!(plan.at, NOW);
         plan.finish(&Report::default(), NOW);
@@ -373,7 +415,7 @@ mod tests {
         // After a failure, only a new configuration is a reason not to wait.
         for (next, delay) in [(revision, FIRST_RETRY), (Uuid::new_v4(), Duration::ZERO)] {
             plan.running = true;
-            plan.wake(next, NOW);
+            plan.wake(next, CheckState::default(), NOW);
             plan.finish(&stopped(Stopped::Unreachable), NOW);
             assert_eq!(plan.at, NOW + delay);
         }
@@ -386,5 +428,99 @@ mod tests {
             NOW,
         );
         assert_eq!(plan.at, NOW + Duration::from_secs(6));
+    }
+
+    #[test]
+    fn incomplete_reads_back_off_without_waiting_for_full_scan_or_commits() {
+        let revision = Uuid::new_v4();
+        let mut plan = Plan::new(revision, NOW);
+        let mut report = Report {
+            incomplete_read: true,
+            ..Report::default()
+        };
+        plan.finish(&report, NOW);
+        assert_eq!(plan.at, NOW + FIRST_RETRY);
+        plan.wake(revision, CheckState::default(), NOW);
+        assert_eq!(plan.at, NOW + FIRST_RETRY);
+        report.read_retry_at = Some(NOW + Duration::from_secs(120));
+        plan.finish(&report, NOW);
+        assert_eq!(plan.at, NOW + Duration::from_secs(120));
+        plan.wake(revision, CheckState::default(), NOW);
+        assert_eq!(plan.at, NOW + Duration::from_secs(120));
+        plan.finish(&Report::default(), NOW);
+        assert_eq!(plan.failures, 0);
+        assert_eq!(plan.at, NOW + FULL_SCAN);
+    }
+
+    #[test]
+    fn only_verified_quarantine_clear_unblocks_same_revision() {
+        let revision = Uuid::new_v4();
+        let mut plan = Plan::new(revision, NOW);
+        let report = Report {
+            checked: CheckState {
+                failure: Some((1, 2, 3)),
+                quarantined: true,
+            },
+            ..stopped(Stopped::CredentialRejected)
+        };
+        plan.finish(&report, NOW);
+        plan.wake(revision, report.checked, NOW);
+        assert_eq!(plan.at, NOW + FIRST_RETRY);
+        assert!(plan.blocked);
+        // An older load cannot be mistaken for the check that cleared this failure.
+        plan.wake(revision, CheckState::default(), NOW);
+        assert_eq!(plan.at, NOW + FIRST_RETRY);
+        plan.wake(
+            revision,
+            CheckState {
+                quarantined: false,
+                ..report.checked
+            },
+            NOW,
+        );
+        assert_eq!(plan.at, NOW);
+        assert!(!plan.blocked);
+    }
+
+    #[test]
+    fn read_retry_after_is_preserved_as_a_deadline() {
+        let credential = Credential::bind(
+            url::Url::parse("https://localhost/scim/v2").unwrap(),
+            "synthetic-token",
+        )
+        .unwrap();
+        let session = Session {
+            destination: Uuid::new_v4(),
+            revision: Uuid::new_v4(),
+            client: ScimClient::new(credential, TrustedCas::System).unwrap(),
+            policy: AddressPolicy::Generic,
+            operator: None,
+            retry_after: None,
+            purpose: Purpose::Reconcile,
+            reads: Mutex::default(),
+        };
+        let before = duration_from_epoch_now();
+        session
+            .read_failed(&ReadError::Status(super::super::super::ErrorResponse {
+                status: 429,
+                scim_type: None,
+                retry_after: Some(120),
+            }))
+            .unwrap();
+        let mut report = Report::default();
+        session.report_reads(&mut report);
+        assert!(report.incomplete_read);
+        assert!(report.read_retry_at.unwrap() >= before + Duration::from_secs(120));
+        // A later read with a shorter delay cannot shorten an earlier provider deadline.
+        session
+            .read_failed(&ReadError::Status(super::super::super::ErrorResponse {
+                status: 503,
+                scim_type: None,
+                retry_after: Some(1),
+            }))
+            .unwrap();
+        let saved = report.read_retry_at;
+        session.report_reads(&mut report);
+        assert_eq!(report.read_retry_at, saved);
     }
 }

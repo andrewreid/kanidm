@@ -255,6 +255,18 @@ pub enum ReadError {
     Inconsistent,
 }
 
+// Keep local authority and shutdown stops out of provider health observations.
+enum CheckedReadError {
+    Provider(ReadError),
+    Local(Stopped),
+}
+
+impl From<ReadError> for CheckedReadError {
+    fn from(error: ReadError) -> Self {
+        Self::Provider(error)
+    }
+}
+
 /// One User, read on its own.
 #[derive(Clone, Debug)]
 pub struct Snapshot {
@@ -598,14 +610,20 @@ impl ScimClient {
     /// Pages are offsets into a result that can change between requests. A User can then be
     /// skipped while the total stays the same, so several pages must read the same twice.
     pub async fn lookup(&self, query: Query<'_>) -> Lookup {
-        self.lookup_checked(query, || async { true }).await
+        self.lookup_checked(query, || async { Ok(()) })
+            .await
+            .unwrap_or_else(|_| Lookup {
+                started_at: SystemTime::now(),
+                provider_time: None,
+                users: Err(ReadError::Interrupted),
+            })
     }
 
-    async fn lookup_checked<F: Future<Output = bool>>(
+    async fn lookup_checked<F: Future<Output = Result<(), Stopped>>>(
         &self,
         query: Query<'_>,
         allowed: impl Fn() -> F,
-    ) -> Lookup {
+    ) -> Result<Lookup, Stopped> {
         let started_at = SystemTime::now();
         let mut provider_time = None;
         let users = tokio::time::timeout(
@@ -613,37 +631,42 @@ impl ScimClient {
             self.read_consistently(query, &mut provider_time, &allowed),
         )
         .await
-        .unwrap_or(Err(ReadError::Interrupted));
-        Lookup {
+        .unwrap_or(Err(CheckedReadError::Provider(ReadError::Interrupted)));
+        let users = match users {
+            Ok(users) => Ok(users),
+            Err(CheckedReadError::Provider(error)) => Err(error),
+            Err(CheckedReadError::Local(stopped)) => return Err(stopped),
+        };
+        Ok(Lookup {
             started_at,
             provider_time,
             users,
-        }
+        })
     }
 
-    async fn read_consistently<F: Future<Output = bool>>(
+    async fn read_consistently<F: Future<Output = Result<(), Stopped>>>(
         &self,
         query: Query<'_>,
         provider_time: &mut Option<i64>,
         allowed: &impl Fn() -> F,
-    ) -> Result<Vec<ObservedUser>, ReadError> {
+    ) -> Result<Vec<ObservedUser>, CheckedReadError> {
         let first = self.read_pages(query, provider_time, allowed).await?;
         if first.pages > 1 {
             let second = self.read_pages(query, &mut None, allowed).await?;
             // The order may differ, because SCIM doesn't define one.
             if first.users != second.users {
-                return Err(ReadError::Inconsistent);
+                return Err(ReadError::Inconsistent.into());
             }
         }
         Ok(first.users.into_values().collect())
     }
 
-    async fn read_pages<F: Future<Output = bool>>(
+    async fn read_pages<F: Future<Output = Result<(), Stopped>>>(
         &self,
         query: Query<'_>,
         provider_time: &mut Option<i64>,
         allowed: &impl Fn() -> F,
-    ) -> Result<Pages, ReadError> {
+    ) -> Result<Pages, CheckedReadError> {
         let mut pages = Pages::default();
         let mut remaining_bytes = MAX_LOOKUP_BYTES;
         while pages.pages < MAX_PAGES {
@@ -657,11 +680,9 @@ impl ScimClient {
                     .append_pair("startIndex", &(pages.users.len() + 1).to_string())
                     .append_pair("count", &query.page_size().to_string());
             }
-            if !allowed().await {
-                return Err(ReadError::NotSent);
-            }
+            allowed().await.map_err(CheckedReadError::Local)?;
             let request = self.request(Method::GET, url, Uuid::new_v4());
-            let reply = self.send(request).await?;
+            let reply = self.send(request).await.map_err(ReadError::from)?;
             let body = reply.read()?;
             if pages.pages == 0 {
                 *provider_time = parse_date(&reply.headers);
@@ -673,7 +694,7 @@ impl ScimClient {
                 return Ok(pages);
             }
         }
-        Err(ReadError::TooLarge)
+        Err(ReadError::TooLarge.into())
     }
 
     async fn read_url(&self, url: Url) -> Result<Snapshot, ReadError> {

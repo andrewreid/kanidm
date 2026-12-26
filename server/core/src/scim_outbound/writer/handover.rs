@@ -84,6 +84,7 @@ impl Writer {
     }
 
     /// Compare the provider with the records. Returns nothing if no recovery is needed.
+    #[cfg(test)]
     pub async fn review_recovery(
         &self,
         destination: Uuid,
@@ -93,9 +94,13 @@ impl Writer {
         self.review(&session).await
     }
 
+    #[cfg(test)]
     async fn review(&self, session: &Session) -> Result<Option<RecoveryReview>, Stopped> {
         drop(self.check(session).await?);
-        let lookup = session.client.lookup(Query::All).await;
+        let lookup = session
+            .client
+            .lookup_checked(Query::All, || async { self.check(session).await.map(drop) })
+            .await?;
         if let Err(error) = &lookup.users {
             check_read(error)?;
         }
@@ -110,7 +115,7 @@ impl Writer {
         Ok(Some(RecoveryReview {
             generation: designation.generation,
             revision: snapshot.config.revision,
-            unresolved: snapshot.identify(&mut tx, duration_from_epoch_now(), &inventory)?,
+            unresolved: snapshot.identify(&mut tx, snapshot.read_at, &inventory)?,
         }))
     }
 
@@ -123,8 +128,8 @@ impl Writer {
         drop(self.check(session).await?);
         let lookup = session
             .client
-            .lookup_checked(Query::All, || async { self.check(session).await.is_ok() })
-            .await;
+            .lookup_checked(Query::All, || async { self.check(session).await.map(drop) })
+            .await?;
         if let Err(error) = &lookup.users {
             check_read(error)?;
         }
@@ -149,7 +154,7 @@ impl Writer {
             return Ok(None);
         }
         let designation = snapshot.config.designation.ok_or(Stopped::NotDesignated)?;
-        let unresolved = snapshot.identify(tx, duration_from_epoch_now(), inventory)?;
+        let unresolved = snapshot.identify(tx, snapshot.read_at, inventory)?;
         let resources: Vec<_> = unresolved
             .iter()
             .map(|resource| {
@@ -162,23 +167,22 @@ impl Writer {
                 )
             })
             .collect();
-        let qualifications =
-            snapshot.evaluate(duration_from_epoch_now(), &BTreeMap::new(), None, |all| {
-                all.into_iter()
-                    .map(|(id, value)| {
+        let qualifications = snapshot.evaluate(snapshot.read_at, &BTreeMap::new(), None, |all| {
+            all.into_iter()
+                .map(|(id, value)| {
+                    (
+                        id,
                         (
-                            id,
-                            (
-                                value.eligibility,
-                                value.paths,
-                                value.action,
-                                value.issues,
-                                value.warnings,
-                            ),
-                        )
-                    })
-                    .collect::<BTreeMap<_, _>>()
-            });
+                            value.eligibility,
+                            value.paths,
+                            value.action,
+                            value.issues,
+                            value.warnings,
+                        ),
+                    )
+                })
+                .collect::<BTreeMap<_, _>>()
+        });
         let encoded = serde_json::to_vec(&(
             "scim-recovery-v1",
             snapshot.config.id,
@@ -207,6 +211,7 @@ impl Writer {
     /// operator must first make sure that the previous writer is isolated, and that the provider
     /// can no longer apply its requests. Nothing here can find that out. Only then does the
     /// inventory, which this reads again, show everything that the previous writer created.
+    #[cfg(test)]
     pub async fn finish_recovery(
         &self,
         destination: Uuid,

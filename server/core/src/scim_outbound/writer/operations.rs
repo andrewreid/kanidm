@@ -388,20 +388,18 @@ impl Writer {
                     })
                     .and_then(|row| row.attempts.last())
                     .map(|attempt| attempt.correlation_id);
-                let eligibility = snapshot.evaluate(
-                    duration_from_epoch_now(),
-                    &BTreeMap::new(),
-                    None,
-                    |mut all| all.remove(&id).map(|found| found.eligibility),
-                );
+                let eligibility =
+                    snapshot.evaluate(snapshot.read_at, &BTreeMap::new(), None, |mut all| {
+                        all.remove(&id).map(|found| found.eligibility)
+                    });
                 let inventory = match eligibility {
                     Some(Eligibility::Assigned) => {
                         let inventory = session
                             .client
                             .lookup_checked(Query::All, || async {
-                                self.check(&session).await.is_ok()
+                                self.check(&session).await.map(drop)
                             })
-                            .await;
+                            .await?;
                         if let Err(error) = &inventory.users {
                             check_read(error)?;
                         }

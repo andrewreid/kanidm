@@ -654,3 +654,111 @@ async fn recovery_authenticated_session_preserves_original_scope_and_commits(ser
     assert_eq!(lab.forwarded("POST"), 2);
     assert_eq!(lab.forwarded("PATCH"), 0);
 }
+
+#[qs_test]
+async fn local_authority_errors_between_inventory_pages_leave_health_unchanged(
+    server: &QueryServer,
+) {
+    let lab = Lab::start(server, Behaviour::default()).await;
+    lab.pass().await;
+    for index in 0..101 {
+        lab.fixture
+            .add_local_user(&format!("page-{index}@example.org"), None);
+    }
+    for expired in [true, false] {
+        let actor = lab.operator().await;
+        let revision = lab.revision().await;
+        let mut tx = write(server).await;
+        let MutationResult::Dispatch(request) =
+            admin::mutate(&mut tx, &actor, mutation(super::retry(revision)), |id| {
+                lab.writer.local_activation(id)
+            })
+            .unwrap()
+        else {
+            unreachable!()
+        };
+        drop(tx);
+        let before = health(&lab).await;
+        let requests = lab.proxy.events().len();
+        let checked = Arc::new(AtomicUsize::new(0));
+        let current = server.clone();
+        let result = lab
+            .writer
+            .dispatch(request, move || {
+                let current = current.clone();
+                // Initial authority, session, snapshot and first-page checks precede page two.
+                let read_page = checked.fetch_add(1, Ordering::SeqCst) >= 4;
+                async move {
+                    if read_page {
+                        Err(if expired {
+                            OperationError::SessionExpired
+                        } else {
+                            OperationError::AccessDenied
+                        })
+                    } else {
+                        current_operator(&current).await
+                    }
+                }
+            })
+            .await;
+        assert_eq!(
+            result.err(),
+            Some(if expired {
+                OperationError::SessionExpired
+            } else {
+                OperationError::AccessDenied
+            })
+        );
+        assert_eq!(lab.proxy.events().len(), requests + 1);
+        assert_eq!(health(&lab).await, before);
+        assert_eq!(lab.forwarded("PATCH"), 0);
+    }
+}
+
+#[qs_test]
+async fn shutdown_between_inventory_pages_leaves_health_unchanged(server: &QueryServer) {
+    let lab = Lab::start(server, Behaviour::default()).await;
+    lab.pass().await;
+    for index in 0..101 {
+        lab.fixture
+            .add_local_user(&format!("shutdown-{index}@example.org"), None);
+    }
+    let actor = lab.operator().await;
+    let revision = lab.revision().await;
+    let mut tx = write(server).await;
+    let MutationResult::Dispatch(request) =
+        admin::mutate(&mut tx, &actor, mutation(super::retry(revision)), |id| {
+            lab.writer.local_activation(id)
+        })
+        .unwrap()
+    else {
+        unreachable!()
+    };
+    drop(tx);
+    let before = health(&lab).await;
+    let requests = lab.proxy.events().len();
+    let writer = Arc::new(writer(server, &lab.ca));
+    let checked = Arc::new(AtomicUsize::new(0));
+    let current = server.clone();
+    let stop = writer.clone();
+    let result = writer
+        .dispatch(request, move || {
+            let current = current.clone();
+            let stop = stop.clone();
+            let read_page = checked.fetch_add(1, Ordering::SeqCst) == 4;
+            async move {
+                if read_page {
+                    stop.run(async {}).await;
+                }
+                current_operator(&current).await
+            }
+        })
+        .await;
+    assert!(matches!(
+        result,
+        Ok(Reply::WriterBlocked(WriterBlock::Unavailable))
+    ));
+    assert_eq!(lab.proxy.events().len(), requests + 1);
+    assert_eq!(health(&lab).await, before);
+    assert_eq!(lab.forwarded("PATCH"), 0);
+}
