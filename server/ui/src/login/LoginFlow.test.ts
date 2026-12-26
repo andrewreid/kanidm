@@ -112,7 +112,7 @@ describe("signing in", () => {
     answers = [success];
     await flow.submitForm({ code: "", password: PASSWORD });
     expect(sent()).toEqual([password]);
-    expect(confirm).toHaveBeenCalledOnce();
+    expect(confirm.mock.calls).toEqual([[true]]);
     expect(flow.getState().step).toEqual({ name: "done" });
   });
 
@@ -485,6 +485,7 @@ describe("the outcome", () => {
     answers = [lost];
     await flow.submitForm(FORM);
     expect(sent()).toEqual([password]);
+    expect(confirm.mock.calls).toEqual([[false]]);
     expect(flow.getState()).toMatchObject(
       isDone
         ? { step: { name: "done" }, failure: null }
@@ -610,7 +611,7 @@ describe("a passkey that is not used", () => {
     expect(flow.getState().step).toEqual({ name: "done" });
   });
 
-  it.each(["signIn", "unlock"] as const)("can be cancelled here: %s", async (purpose) => {
+  it.each(["signIn", "unlock", "verify"] as const)("can be cancelled here: %s", async (purpose) => {
     let aborted: AbortSignal | undefined;
     vi.mocked(requestKey).mockImplementationOnce((_, signal) => {
       aborted = signal;
@@ -658,7 +659,10 @@ describe("a passkey that is not used", () => {
   });
 });
 
-describe("unlocking", () => {
+describe.each([
+  ["unlock", "/v1/reauth"],
+  ["verify", "/v1/reauth/_verify"],
+] as const)("confirming the credentials of the session to %s", (purpose, path) => {
   it("does not ask for the credentials of another account", async () => {
     // It signed in just before the server began to unlock editing.
     answers = [
@@ -667,7 +671,7 @@ describe("unlocking", () => {
         return next("password")();
       },
     ];
-    const flow = create("unlock");
+    const flow = create(purpose);
     await flow.open();
     expect(flow.getState()).toMatchObject({
       step: { name: "opening" },
@@ -677,7 +681,7 @@ describe("unlocking", () => {
 
   it("checks the account again for every attempt", async () => {
     answers = [next("password"), denied("incorrect password")];
-    const flow = create("unlock");
+    const flow = create(purpose);
     await flow.open();
     await flow.submitForm(FORM);
     expect(sent()).toEqual(["reauth", password]);
@@ -689,7 +693,7 @@ describe("unlocking", () => {
 
   it("does not send a password if the user leaves while it begins again", async () => {
     answers = [next("password"), denied("incorrect password")];
-    const flow = create("unlock");
+    const flow = create(purpose);
     await flow.open();
     await flow.submitForm(FORM);
     sent();
@@ -704,7 +708,7 @@ describe("unlocking", () => {
 
   it("knows when credentials were sent", async () => {
     answers = [next("password"), denied("incorrect password")];
-    const flow = create("unlock");
+    const flow = create(purpose);
     await flow.open();
     await flow.submitForm(FORM);
     const [begin, end] = [Promise.withResolvers<Response>(), Promise.withResolvers<Response>()];
@@ -720,9 +724,9 @@ describe("unlocking", () => {
 
   it("asks for the kind of credential that the server chose", async () => {
     answers = [next("totp")];
-    const flow = create("unlock");
+    const flow = create(purpose);
     await flow.open();
-    expect(requests).toEqual([{ path: "/v1/reauth", body: "cookie" }]);
+    expect(requests).toEqual([{ path, body: "cookie" }]);
     expect(flow.getState()).toMatchObject({
       step: { name: "form", code: "totp" },
       hasOtherMethods: false,
@@ -735,7 +739,7 @@ describe("unlocking", () => {
 
   it("waits for the user before asking for a passkey", async () => {
     answers = [next({ passkey: CHALLENGE })];
-    const flow = create("unlock");
+    const flow = create(purpose);
     await flow.open();
     expect(requestKey).not.toHaveBeenCalled();
     answers = [denied("invalid webauthn authentication")];
@@ -753,7 +757,7 @@ describe("unlocking", () => {
 
   it("returns to the security key if the password after it is wrong", async () => {
     answers = [next({ securitykey: CHALLENGE }), next("password"), denied("incorrect password")];
-    const flow = create("unlock");
+    const flow = create(purpose);
     await flow.open();
     await flow.submitKey();
     expect(flow.getState().step).toEqual({ name: "form", code: null, isAfterKey: true });
@@ -767,7 +771,7 @@ describe("unlocking", () => {
   it("stays at the form if it takes too long", async () => {
     confirm.mockResolvedValue(false);
     answers = [next("totp"), respond("invalidsessionstate", 500)];
-    const flow = create("unlock");
+    const flow = create(purpose);
     await flow.open();
     await flow.submitForm(FORM);
     expect(flow.getState()).toMatchObject({
@@ -786,7 +790,7 @@ describe("unlocking", () => {
     [success, { kind: "error" }],
   ])("can fail to begin, and be tried again", async (answer, failure) => {
     answers = [answer];
-    const flow = create("unlock");
+    const flow = create(purpose);
     await flow.open();
     expect(flow.getState()).toMatchObject({ step: { name: "opening" }, failure });
     expect(confirm).not.toHaveBeenCalled();
@@ -797,7 +801,7 @@ describe("unlocking", () => {
 
   it("checks the session if it has ended", async () => {
     answers = [respond("sessionexpired", 401)];
-    await create("unlock").open();
+    await create(purpose).open();
     expect(confirm).toHaveBeenCalledOnce();
   });
 });

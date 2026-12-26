@@ -1,0 +1,734 @@
+import type { Page } from "@playwright/test";
+import {
+  ALICE,
+  APP,
+  BOB,
+  CODE,
+  OPERATION_ID,
+  PASSWORD,
+  TX,
+  ended,
+  expect,
+  json,
+  loginStep,
+  redirect,
+  returnToPage,
+  state,
+  test as base,
+  unreachable,
+  type MockApi,
+} from "./api.ts";
+import { Authenticator } from "../authenticator.ts";
+import { checkAccessibility } from "./accessibility.ts";
+
+const PAGE = `/ui/authorise?tx=${TX}`;
+const CHANGED = "Something changed while this page was open. Check the details, then continue.";
+const UNREACHABLE = "Can't reach the server. Check your connection, then try again.";
+const ANONYMOUS = json({ state: "anonymous" });
+
+const heading = (page: Page) => page.getByRole("heading", { level: 1 });
+const alert = (page: Page) => page.getByRole("alert");
+const button = (page: Page, name: string) => page.getByRole("button", { name, exact: true });
+const username = (page: Page) => page.getByLabel("Username");
+const seen = (page: Page) => page.getByRole("listitem");
+
+/** The application, and the addresses in it that the browser went to. */
+const test = base.extend<{ visits: string[] }>({
+  visits: [
+    async ({ page, problems }, use) => {
+      const visits: string[] = [];
+      await page.route("https://app.example/**", (route) =>
+        route.fulfill({ contentType: "text/html", body: "<h1>Forgejo</h1>" }),
+      );
+      page.on("request", (request) => {
+        const { origin } = new URL(request.url());
+        if (request.isNavigationRequest() && origin !== "http://localhost:5174") {
+          visits.push(request.url());
+        }
+      });
+      await use(visits);
+      // Only the application may be contacted, and only by going there.
+      const expected = visits.map((url) => `Request to another origin: ${new URL(url).origin}`);
+      expect(problems).toEqual(expected);
+      problems.length = 0;
+    },
+    { auto: true },
+  ],
+});
+
+async function signIn(page: Page, name = "alice") {
+  await expect(username(page)).toBeFocused();
+  await username(page).fill(name);
+  await page.keyboard.press("Enter");
+  await button(page, "Use password and code").click();
+  await enterCode(page);
+}
+
+async function enterCode(page: Page) {
+  await expect(page.getByLabel("Authenticator code")).toBeFocused();
+  await page.getByLabel("Authenticator code").fill(CODE);
+  await page.getByLabel("Password", { exact: true }).fill(PASSWORD);
+  await page.keyboard.press("Enter");
+}
+
+/** Everything that outlives the page, or that others can see. */
+async function exposed(page: Page): Promise<string> {
+  const stored = await page.evaluate(() =>
+    JSON.stringify([
+      Object.entries(localStorage),
+      Object.entries(sessionStorage),
+      window.location.href,
+      window.history.state,
+      document.documentElement.outerHTML,
+    ]),
+  );
+  return stored + JSON.stringify(await page.context().cookies());
+}
+
+const actions = ({ requests }: { requests: { action: string | undefined }[] }) =>
+  requests.map(({ action }) => action);
+
+test("consent, with the keyboard only", async ({ page, api, visits }) => {
+  await page.goto(PAGE);
+  await expect(heading(page)).toHaveText("Continue to Forgejo?");
+  await expect(page).toHaveTitle("Continue to Forgejo? – Example");
+  const main = page.getByRole("main");
+  await expect(main).toContainText("You're signed in as alice@example.com Not you?");
+  await expect(main).toContainText("Forgejo will be able to see:");
+  await expect(seen(page)).toHaveText(["Your name and username", "Your email address"]);
+  await expect(main).toContainText("If it asks for anything else later, you'll be asked again.");
+  await expect(main).not.toContainText("It also asked for");
+  expect(await exposed(page)).not.toContain("synthetic-token");
+
+  for (const name of ["Not you?", "Continue"]) {
+    await page.keyboard.press("Tab");
+    await expect(button(page, name)).toBeFocused();
+  }
+  await page.keyboard.press("Enter");
+  await expect(page).toHaveURL(api.authorise.location);
+  expect(visits).toEqual([api.authorise.location]);
+  expect(api.authorise.requests).toEqual([
+    { action: "_next", body: null },
+    { action: "_permit", body: { consent_token: "synthetic-token-1" } },
+  ]);
+});
+
+test("cancel", async ({ page, api, visits }) => {
+  await page.goto(PAGE);
+  await button(page, "Cancel").click();
+  await expect(page).toHaveURL(`${APP}?error=access_denied`);
+  expect(actions(api.authorise)).toEqual(["_next", "_reject"]);
+  expect(visits).toHaveLength(1);
+});
+
+test("a double click decides once", async ({ page, api }) => {
+  await page.goto(PAGE);
+  await expect(heading(page)).toHaveText("Continue to Forgejo?");
+  const { promise, resolve } = Promise.withResolvers<void>();
+  api.authorise.answers.push(async (route) => {
+    await promise;
+    await redirect(api.authorise.location)(route);
+  });
+  await button(page, "Continue").dblclick();
+  await expect(button(page, "Continuing…")).toBeDisabled();
+  await expect(button(page, "Cancel")).toBeDisabled();
+  await expect(button(page, "Not you?")).toBeDisabled();
+  await page.keyboard.press("Enter");
+  resolve();
+  await expect(page).toHaveURL(api.authorise.location);
+  expect(actions(api.authorise)).toEqual(["_next", "_permit"]);
+});
+
+test("every known scope, and others by name", async ({ page, api }) => {
+  const scopes = ["email", "groups_name", "groups_spn", "openid", "profile", "ssh_publickeys"];
+  api.authorise.next = api.authorise.consent({ scopes: [...scopes, "read", "<b>supplement</b>"] });
+  await page.goto(PAGE);
+  await expect(seen(page)).toHaveText([
+    "Your name and username",
+    "Your email address",
+    "The groups you're in",
+    "Your SSH public keys",
+  ]);
+  await expect(page.getByText("It also asked for:")).toHaveText(
+    "It also asked for: read, <b>supplement</b>",
+  );
+});
+
+test("a name is only text", async ({ page, api }) => {
+  const client_name = "<img src=x> $t(app.name) {{user}} $&";
+  api.authorise.next = api.authorise.consent({ client_name });
+  await page.goto(PAGE);
+  await expect(heading(page)).toHaveText(`Continue to ${client_name}?`);
+  await expect(page).toHaveTitle(`Continue to ${client_name}? – Example`);
+});
+
+test.describe("signing in", () => {
+  test.beforeEach(({ api }) => {
+    api.session = ANONYMOUS;
+    api.authorise.next = loginStep();
+  });
+
+  test("then consent", async ({ page, api }) => {
+    api.authorise.next = loginStep("alice");
+    await page.goto(PAGE);
+    await expect(heading(page)).toHaveText("Sign in to Example");
+    await expect(page.getByText("to continue to Forgejo")).toBeVisible();
+    await expect(username(page)).toBeFocused();
+    await expect(username(page)).toHaveValue("alice");
+    await signIn(page);
+    await expect(heading(page)).toHaveText("Continue to Forgejo?");
+    await expect(heading(page)).toBeFocused();
+    await expect(alert(page)).toHaveCount(0);
+    expect(actions(api.authorise)).toEqual(["_next", "_next"]);
+    await button(page, "Continue").click();
+    await expect(page).toHaveURL(api.authorise.location);
+  });
+
+  test("then the application at once", async ({ page, api, visits }) => {
+    api.authorise.afterLogin = redirect(api.authorise.location);
+    await page.goto(PAGE);
+    await signIn(page);
+    await expect(page).toHaveURL(api.authorise.location);
+    expect(visits).toHaveLength(1);
+    expect(actions(api.authorise)).toEqual(["_next", "_next"]);
+  });
+
+  test("then no access", async ({ page, api }) => {
+    api.authorise.afterLogin = api.authorise.denied();
+    await page.goto(PAGE);
+    await signIn(page);
+    await expect(heading(page)).toHaveText("You can't sign in to Forgejo");
+  });
+
+  test("then verifying", async ({ page, api }) => {
+    api.authorise.afterLogin = api.authorise.verify();
+    await page.goto(PAGE);
+    await signIn(page);
+    await expect(heading(page)).toHaveText("Confirm it's you");
+    await expect(alert(page)).toContainText("Forgejo still needs you to sign in");
+  });
+
+  test("then the transaction has ended", async ({ page, api }) => {
+    api.authorise.afterLogin = ended;
+    await page.goto(PAGE);
+    await signIn(page);
+    await expect(heading(page)).toHaveText("This sign-in can't continue");
+  });
+
+  test("then a lost connection", async ({ page, api }) => {
+    api.authorise.afterLogin = unreachable;
+    await page.goto(PAGE);
+    await signIn(page);
+    await expect(heading(page)).toHaveText("Can't reach the server");
+    const logins = api.login.requests.length;
+    api.authorise.next = api.authorise.consent();
+    await button(page, "Try again").click();
+    await expect(heading(page)).toHaveText("Continue to Forgejo?");
+    expect(api.login.requests).toHaveLength(logins);
+  });
+
+  test("the server still needs a login", async ({ page, api }) => {
+    api.authorise.afterLogin = loginStep();
+    await page.goto(PAGE);
+    await signIn(page);
+    await expect(alert(page)).toHaveText(
+      "The server accepted your details, but Forgejo still needs you to sign in. Try again.",
+    );
+    await expect(username(page)).toBeFocused();
+  });
+
+  test("a wrong password does not ask for the next step", async ({ page, api }) => {
+    await page.goto(PAGE);
+    await username(page).fill("alice");
+    await page.keyboard.press("Enter");
+    await button(page, "Use password and code").click();
+    await page.getByLabel("Authenticator code").fill(CODE);
+    await page.getByLabel("Password", { exact: true }).fill("wrong");
+    await page.keyboard.press("Enter");
+    await expect(alert(page)).toHaveText(
+      "The code or password is wrong. Check both, then try again.",
+    );
+    expect(actions(api.authorise)).toEqual(["_next"]);
+    await enterCode(page);
+    await expect(heading(page)).toHaveText("Continue to Forgejo?");
+  });
+
+  test("an external provider returns to this page", async ({ page, api, problems }) => {
+    const location = "https://provider.example/authorise";
+    // The browser stays on the page after an answer without content.
+    await page.route(location, (route) => route.fulfill({ status: 204 }));
+    await page.goto(PAGE);
+    await expect(username(page)).toBeVisible();
+    api.login.answers.push(state({ choose: ["oauth2trust"] }), state({ external: { location } }));
+    await username(page).fill("alice");
+    await page.keyboard.press("Enter");
+    await expect(page.getByRole("status")).toHaveText("Taking you to your login provider…");
+    expect(api.login.queries[0]).toBe(`?return_to=${encodeURIComponent(PAGE)}`);
+    await expect.poll(() => problems.length).toBe(1);
+  });
+
+  test("in another tab", async ({ page, api }) => {
+    await page.goto(PAGE);
+    await expect(username(page)).toBeFocused();
+    api.session = json(ALICE);
+    api.authorise.next = api.authorise.consent();
+    await page.evaluate(returnToPage);
+    await expect(heading(page)).toHaveText("Continue to Forgejo?");
+    await expect(alert(page)).toHaveCount(0);
+  });
+});
+
+test.describe("verifying", () => {
+  test.beforeEach(({ api }) => {
+    api.authorise.next = api.authorise.verify();
+  });
+
+  test("with a password and code", async ({ page, api }) => {
+    await page.goto(PAGE);
+    await expect(heading(page)).toHaveText("Confirm it's you");
+    const main = page.getByRole("main");
+    await expect(main).toContainText("Forgejo needs you to sign in again");
+    await expect(main).toContainText("as alice Not you?");
+    api.authorise.afterLogin = api.authorise.consent();
+    await enterCode(page);
+    await expect(heading(page)).toHaveText("Continue to Forgejo?");
+    expect(actions(api.authorise)).toEqual(["_next", "_next"]);
+    // Only this path does not unlock editing.
+    expect(api.login.paths[0]).toBe("/v1/reauth/_verify");
+    expect(api.login.paths).not.toContain("/v1/reauth");
+  });
+
+  test("with a passkey", async ({ page, api }) => {
+    const authenticator = await Authenticator.create(page);
+    api.login.keyId = await authenticator.addKey();
+    api.login.unlockMethod = "passkey";
+    api.authorise.afterLogin = redirect(api.authorise.location);
+    await page.goto(PAGE);
+    await expect(button(page, "Use a passkey")).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(page).toHaveURL(api.authorise.location);
+  });
+
+  test("has to be done again if the server says so", async ({ page, api }) => {
+    api.authorise.afterLogin = api.authorise.verify();
+    await page.goto(PAGE);
+    await enterCode(page);
+    await expect(alert(page)).toContainText("Forgejo still needs you to sign in. Try again.");
+    await expect(page.getByLabel("Authenticator code")).toHaveValue("");
+    await expect(page.getByLabel("Authenticator code")).toBeFocused();
+  });
+
+  test("lost answer to the password", async ({ page, api }) => {
+    await page.goto(PAGE);
+    await expect(page.getByLabel("Authenticator code")).toBeFocused();
+    api.login.answers.push(unreachable);
+    await enterCode(page);
+    await expect(alert(page)).toHaveText(UNREACHABLE);
+    await expect(heading(page)).toHaveText("Confirm it's you");
+  });
+
+  test("fails to begin", async ({ page, api }) => {
+    api.login.answers.push(unreachable);
+    await page.goto(PAGE);
+    await expect(alert(page)).toHaveText(UNREACHABLE);
+    await button(page, "Try again").click();
+    await expect(page.getByLabel("Authenticator code")).toBeFocused();
+  });
+
+  test("as someone else", async ({ page, api }) => {
+    await page.goto(PAGE);
+    await button(page, "Not you?").click();
+    await expect(heading(page)).toHaveText("Sign in to Example");
+    await expect(username(page)).toHaveValue("");
+    await signIn(page, "bob");
+    await expect(page.getByRole("main")).toContainText("You're signed in as bob@example.com");
+    expect(actions(api.authorise)).toEqual(["_next", "_next"]);
+  });
+});
+
+test.describe("switching account", () => {
+  for (const [name, link] of [
+    ["consent", "Not you?"],
+    ["denied", "Use another account"],
+  ] as const) {
+    test(`at ${name}`, async ({ page, api }) => {
+      if (name === "denied") {
+        api.authorise.next = api.authorise.denied();
+      }
+      let hasLoggedOut = false;
+      api.logout = async (route) => {
+        hasLoggedOut = true;
+        await json(null)(route);
+      };
+      await page.goto(PAGE);
+      await expect(page.getByText("alice@example.com")).toBeVisible();
+      await button(page, link).click();
+      await expect(heading(page)).toHaveText("Sign in to Example");
+      await expect(page.getByText("to continue to Forgejo")).toBeVisible();
+      await expect(username(page)).toHaveValue("");
+      // The earlier session does not end this login.
+      await page.evaluate(returnToPage);
+      await signIn(page, "bob");
+      await expect(heading(page)).toHaveText("Continue to Forgejo?");
+      await expect(page.getByRole("main")).toContainText("bob@example.com");
+      await expect(page.getByRole("main")).not.toContainText("alice");
+      expect(hasLoggedOut).toBe(false);
+    });
+  }
+
+  test("whose login has a lost answer", async ({ page, api }) => {
+    await page.goto(PAGE);
+    await button(page, "Not you?").click();
+    await username(page).fill("bob");
+    await page.keyboard.press("Enter");
+    await button(page, "Use password and code").click();
+    await expect(page.getByLabel("Authenticator code")).toBeFocused();
+    api.login.answers.push(unreachable);
+    await enterCode(page);
+    // The session of the earlier account does not count as success.
+    await expect(alert(page)).toHaveText(UNREACHABLE);
+    await expect(heading(page)).toHaveText("Sign in to Example");
+  });
+
+  test("while somebody else signs in in another tab", async ({ page, api, visits }) => {
+    await page.goto(PAGE);
+    await button(page, "Not you?").click();
+    await username(page).fill("alice");
+    await page.keyboard.press("Enter");
+    await button(page, "Use password and code").click();
+    await expect(page.getByLabel("Authenticator code")).toBeFocused();
+
+    // That account has already consented, so the server would answer with a code.
+    api.session = json(BOB);
+    api.authorise.next = redirect(api.authorise.location);
+    await page.evaluate(returnToPage);
+    api.login.answers.push(json("invalidsessionstate", 400));
+    await enterCode(page);
+    await expect(alert(page)).toBeVisible();
+    await expect(heading(page)).toHaveText("Sign in to Example");
+    expect(visits).toEqual([]);
+  });
+});
+
+test.describe("consent that can't be used", () => {
+  for (const action of ["Continue", "Cancel"]) {
+    test(`expired, then ${action}`, async ({ page, api, visits }) => {
+      await page.goto(PAGE);
+      await expect(heading(page)).toHaveText("Continue to Forgejo?");
+      api.authorise.expireConsent();
+      api.authorise.next = api.authorise.consent({ scopes: ["openid", "groups"] });
+      await button(page, action).click();
+      await expect(alert(page)).toHaveText(CHANGED);
+      await expect(heading(page)).toBeFocused();
+      await expect(seen(page)).toHaveText(["Your name and username", "The groups you're in"]);
+      expect(visits).toEqual([]);
+
+      await button(page, "Continue").click();
+      await expect(page).toHaveURL(api.authorise.location);
+      expect(api.authorise.requests.at(-1)?.body).toEqual({ consent_token: "synthetic-token-3" });
+    });
+  }
+
+  test("another account signed in in another tab", async ({ page, api, visits }) => {
+    await page.goto(PAGE);
+    await expect(page.getByText("alice@example.com")).toBeVisible();
+    api.session = json(BOB);
+    api.authorise.account = BOB;
+    await page.evaluate(returnToPage);
+    await expect(alert(page)).toHaveText(CHANGED);
+    await expect(page.getByRole("main")).toContainText("You're signed in as bob@example.com");
+    expect(actions(api.authorise)).toEqual(["_next", "_next"]);
+    expect(visits).toEqual([]);
+  });
+
+  test("the session ended in another tab", async ({ page, api }) => {
+    await page.goto(PAGE);
+    await expect(heading(page)).toHaveText("Continue to Forgejo?");
+    api.session = json({ state: "expired" });
+    api.authorise.next = loginStep("alice");
+    await page.evaluate(returnToPage);
+    await expect(heading(page)).toHaveText("Sign in to Example");
+    await expect(username(page)).toHaveValue("alice");
+  });
+
+  test("the session ended before the decision", async ({ page, api }) => {
+    await page.goto(PAGE);
+    await expect(heading(page)).toHaveText("Continue to Forgejo?");
+    api.session = json({ state: "expired" });
+    api.authorise.next = loginStep();
+    api.authorise.answers.push(json("sessionexpired", 401));
+    await button(page, "Continue").click();
+    await expect(heading(page)).toHaveText("Sign in to Example");
+  });
+});
+
+test.describe("lost connection", () => {
+  test("at first", async ({ page, api }) => {
+    api.authorise.answers.push(unreachable);
+    await page.goto(PAGE);
+    await expect(heading(page)).toHaveText("Can't reach the server");
+    await button(page, "Try again").click();
+    await expect(heading(page)).toHaveText("Continue to Forgejo?");
+  });
+
+  for (const [name, action, address] of [
+    ["Continue", "_permit", `${APP}?code=synthetic`],
+    ["Cancel", "_reject", `${APP}?error=access_denied`],
+  ] as const) {
+    test(`during ${action}`, async ({ page, api, visits }) => {
+      await page.goto(PAGE);
+      await expect(heading(page)).toHaveText("Continue to Forgejo?");
+      api.authorise.answers.push(unreachable);
+      await button(page, name).click();
+      await expect(alert(page)).toHaveText(UNREACHABLE);
+      await expect(button(page, name)).toBeFocused();
+      // Coming back to the page does not send it again.
+      await page.evaluate(returnToPage);
+      await expect(button(page, name)).toBeEnabled();
+      expect(actions(api.authorise)).toEqual(["_next", action]);
+      expect(visits).toEqual([]);
+
+      await button(page, name).click();
+      await expect(page).toHaveURL(address);
+    });
+  }
+
+  test("after the server accepted the decision", async ({ page, api }) => {
+    await page.goto(PAGE);
+    await expect(heading(page)).toHaveText("Continue to Forgejo?");
+    api.authorise.answers.push(async (route) => {
+      api.authorise.hasEnded = true;
+      await unreachable(route);
+    });
+    await button(page, "Continue").click();
+    await expect(alert(page)).toHaveText(UNREACHABLE);
+    await button(page, "Continue").click();
+    await expect(heading(page)).toHaveText("This sign-in can't continue");
+  });
+});
+
+test("server error during the decision", async ({ page, api }) => {
+  await page.goto(PAGE);
+  await expect(heading(page)).toHaveText("Continue to Forgejo?");
+  api.authorise.answers.push(json("invalidstate", 500));
+  await button(page, "Continue").click();
+  await expect(alert(page)).toContainText("The server couldn't complete the request.");
+  await expect(alert(page)).toContainText(OPERATION_ID);
+  await expect(button(page, "Continue")).toBeEnabled();
+});
+
+test.describe("a transaction that has ended", () => {
+  async function expectEnded(page: Page) {
+    await expect(heading(page)).toHaveText("This sign-in can't continue");
+    await expect(page.getByRole("main")).toContainText(
+      "It took too long, or you started another one in this browser. Go back to the application and sign in again.",
+    );
+    await expect(page.getByRole("link", { name: "Go to the home page" })).toBeVisible();
+  }
+
+  test("before the page opened", async ({ page, api }) => {
+    api.authorise.next = ended;
+    await page.goto(PAGE);
+    await expectEnded(page);
+    await page.getByRole("link", { name: "Go to the home page" }).click();
+    await expect(heading(page)).toHaveText("Welcome, Alice");
+  });
+
+  test("replaced in another tab", async ({ page, api, visits }) => {
+    await page.goto(PAGE);
+    await expect(heading(page)).toHaveText("Continue to Forgejo?");
+    api.authorise.hasEnded = true;
+    await button(page, "Continue").click();
+    await expectEnded(page);
+    expect(actions(api.authorise)).toEqual(["_next", "_permit"]);
+    expect(visits).toEqual([]);
+  });
+
+  for (const tx of ["", "1", `${TX}/../x`, "../session", "<b>x</b>"]) {
+    test(`with the ID ${JSON.stringify(tx)}`, async ({ page, api }) => {
+      await page.goto(`/ui/authorise?tx=${encodeURIComponent(tx)}`);
+      await expectEnded(page);
+      expect(api.authorise.requests).toEqual([]);
+    });
+  }
+});
+
+test.describe("returning to the page", () => {
+  test("going back from the application", async ({ page, api, visits }) => {
+    await page.goto("/ui/credentials");
+    await expect(heading(page)).toHaveText("Credentials");
+    await page.goto(PAGE);
+    await button(page, "Continue").click();
+    await expect(page).toHaveURL(api.authorise.location);
+    await page.goBack();
+    await expect(heading(page)).toHaveText("Credentials");
+    expect(actions(api.authorise)).toEqual(["_next", "_permit"]);
+
+    // The address can still be opened.
+    await page.goto(PAGE);
+    await expect(heading(page)).toHaveText("This sign-in can't continue");
+    expect(actions(api.authorise)).toEqual(["_next", "_permit", "_next"]);
+    expect(visits).toHaveLength(1);
+  });
+
+  test("reload asks for the step again", async ({ page, api }) => {
+    await page.goto(PAGE);
+    await expect(heading(page)).toHaveText("Continue to Forgejo?");
+    await page.reload();
+    await expect(heading(page)).toHaveText("Continue to Forgejo?");
+    expect(actions(api.authorise)).toEqual(["_next", "_next"]);
+  });
+
+  test("the browser kept the page", async ({ page, api }) => {
+    await page.goto(PAGE);
+    await expect(heading(page)).toHaveText("Continue to Forgejo?");
+    const transition = (type: string) =>
+      window.dispatchEvent(new PageTransitionEvent(type, { persisted: true }));
+    await page.evaluate(transition, "pagehide");
+    await expect(heading(page)).toHaveCount(0);
+    api.authorise.hasEnded = true;
+    await page.evaluate(transition, "pageshow");
+    await expect(heading(page)).toHaveText("This sign-in can't continue");
+  });
+});
+
+test.describe("locations", () => {
+  test("an application of the device", async ({ page, api, visits }) => {
+    api.authorise.location = "com.example.forgejo:/callback?code=secret-code";
+    await page.goto(PAGE);
+    await button(page, "Continue").click();
+    await expect(heading(page)).toHaveText("Continue in Forgejo");
+    await expect(heading(page)).toBeFocused();
+    await expect.poll(() => visits).toEqual([api.authorise.location]);
+    expect(await exposed(page)).not.toMatch(/secret-code|synthetic-token/);
+    await button(page, "Open Forgejo").click();
+    await expect.poll(() => visits).toEqual(Array(2).fill(api.authorise.location));
+    expect(actions(api.authorise)).toEqual(["_next", "_permit"]);
+
+    await page.reload();
+    await expect(heading(page)).toHaveText("This sign-in can't continue");
+    visits.length = 2;
+  });
+
+  test("an application whose name is not known", async ({ page, api, visits }) => {
+    api.authorise.next = redirect("exampleapp://callback");
+    await page.goto(PAGE);
+    await expect(heading(page)).toHaveText("Continue in the application");
+    await expect(button(page, "Open the application")).toBeVisible();
+    await expect.poll(() => visits).toHaveLength(1);
+  });
+
+  for (const location of ["javascript:document.title='x'", "data:text/html,x", "file:///x"]) {
+    test(`refuses ${location}`, async ({ page, api, visits }) => {
+      await page.goto(PAGE);
+      api.authorise.location = location;
+      await button(page, "Continue").click();
+      await expect(alert(page)).toContainText("doesn't understand");
+      await expect(alert(page)).toContainText(OPERATION_ID);
+      await expect(page).toHaveURL(PAGE);
+      await expect(page).toHaveTitle("Continue to Forgejo? – Example");
+      expect(visits).toEqual([]);
+
+      api.authorise.hasEnded = false;
+      api.authorise.next = redirect(location);
+      await page.reload();
+      await expect(heading(page)).toHaveText("Something went wrong");
+      await expect(page).toHaveURL(PAGE);
+      expect(visits).toEqual([]);
+    });
+  }
+});
+
+test.describe("an invalid request", () => {
+  test("shows the operation ID", async ({ page }) => {
+    await page.goto(`/ui/authorise/failed?opid=${OPERATION_ID}`);
+    await expect(heading(page)).toHaveText("This application can't sign you in");
+    const main = page.getByRole("main");
+    await expect(main).toContainText(
+      "It sent a request that the server doesn't accept. Give its administrator this operation ID:",
+    );
+    await expect(main).toContainText(OPERATION_ID);
+    await expect(page.getByRole("link", { name: "Go to the home page" })).toBeVisible();
+  });
+
+  for (const opid of ["Call 555-0100", "<b>x</b>", `${OPERATION_ID}0`, ""]) {
+    test(`with the operation ID ${JSON.stringify(opid)}`, async ({ page }) => {
+      const query = `opid=${encodeURIComponent(opid)}&error=555-0100`;
+      await page.goto(`/ui/authorise/failed?${query}`);
+      await expect(heading(page)).toHaveText("This application can't sign you in");
+      await expect(page.getByText("operation ID")).toHaveCount(0);
+      await expect(page.getByRole("main")).not.toContainText("555-0100");
+    });
+  }
+});
+
+for (const colorScheme of ["light", "dark"] as const) {
+  test.describe(`accessibility, ${colorScheme}`, () => {
+    test.use({ colorScheme });
+    const LONG = `${"Forgejo".repeat(12)} ${"with a long name ".repeat(8)}`.trim();
+
+    /** Every step, and the text that shows that it is ready. */
+    const steps: [string, string, (authorise: MockApi["authorise"]) => void][] = [
+      ["login", "Sign in to", (mock) => (mock.next = loginStep("a".repeat(80), LONG))],
+      ["verify", "Confirm it's you", (mock) => (mock.next = mock.verify(LONG))],
+      ["denied", "You can't sign in to", (mock) => (mock.next = mock.denied(LONG))],
+      ["ended", "This sign-in can't continue", (mock) => (mock.next = ended)],
+      [
+        "consent",
+        "Continue to",
+        (mock) => {
+          const scopes = ["email", "groups", "ssh_publickeys", "x".repeat(90), "read"];
+          mock.next = mock.consent({ scopes, client_name: LONG });
+        },
+      ],
+    ];
+    for (const [name, title, prepare] of steps) {
+      test(name, async ({ page, api }) => {
+        api.authorise.account = { ...ALICE, spn: `${"alice".repeat(20)}@example.com` };
+        api.session = json(api.authorise.account);
+        prepare(api.authorise);
+        await page.goto(PAGE);
+        await expect(heading(page)).toContainText(title);
+        if (name === "verify") {
+          await expect(page.getByLabel("Authenticator code")).toBeVisible();
+        }
+        await checkAccessibility(page);
+      });
+    }
+
+    test("consent with a note", async ({ page, api }) => {
+      await page.goto(PAGE);
+      await expect(heading(page)).toHaveText("Continue to Forgejo?");
+      api.authorise.expireConsent();
+      await button(page, "Continue").click();
+      await expect(alert(page)).toBeVisible();
+      await checkAccessibility(page);
+    });
+
+    test("going to an application of the device", async ({ page, api, visits }) => {
+      api.authorise.location = "exampleapp://callback";
+      api.authorise.next = api.authorise.consent({ client_name: LONG });
+      await page.goto(PAGE);
+      await button(page, "Continue").click();
+      await expect(heading(page)).toContainText("Continue in Forgejo");
+      await checkAccessibility(page);
+      await expect.poll(() => visits).toHaveLength(1);
+    });
+
+    test("going to an application on the web", async ({ page, api, visits }) => {
+      // The browser stays on the page after an answer without content.
+      await page.route(`${APP}**`, (route) => route.fulfill({ status: 204 }));
+      await page.goto(PAGE);
+      await button(page, "Continue").click();
+      await expect(page.getByRole("status")).toHaveText("Taking you to Forgejo…");
+      await checkAccessibility(page);
+      expect(visits).toEqual([api.authorise.location]);
+    });
+
+    test("an invalid request", async ({ page }) => {
+      await page.goto(`/ui/authorise/failed?opid=${OPERATION_ID}`);
+      await expect(heading(page)).toBeVisible();
+      await checkAccessibility(page);
+    });
+  });
+}

@@ -60,6 +60,11 @@ use uri::{OAUTH2_TOKEN_INTROSPECT_ENDPOINT, OAUTH2_TOKEN_REVOKE_ENDPOINT};
 use url::{Host, Origin, Url};
 use utoipa::ToSchema;
 
+mod transaction;
+pub use transaction::{
+    AuthoriseAccount, AuthoriseStep, AuthoriseTransaction, AUTHORISE_TRANSACTION_TIMEOUT,
+};
+
 const TOKEN_EXCHANGE_SUBJECT_TOKEN_TYPE_ACCESS: &str = OAUTH2_TOKEN_TYPE_ACCESS_TOKEN;
 
 #[derive(Serialize, Deserialize, Debug, PartialEq, ToSchema)]
@@ -217,6 +222,8 @@ enum SupportedResponseMode {
 #[derive(Serialize, Deserialize, Debug, PartialEq)]
 struct ConsentToken {
     pub client_id: String,
+    /// Another client could take the client_id.
+    pub client_uuid: Uuid,
     // Must match the session id of the Uat,
     pub session_id: Uuid,
     pub expiry: u64,
@@ -238,6 +245,9 @@ struct ConsentToken {
     pub nonce: Option<String>,
     /// The format the response should be returned to the application in.
     pub response_mode: SupportedResponseMode,
+    /// The [AuthoriseTransaction] that this belongs to. It can only be used with the same one.
+    #[serde(default)]
+    pub transaction: Option<Uuid>,
 }
 
 #[serde_as]
@@ -378,8 +388,6 @@ impl AuthorisePermitSuccess {
                 };
             }
             SupportedResponseMode::Fragment => {
-                redirect_uri.set_query(None);
-
                 // Per [the RFC](https://www.rfc-editor.org/rfc/rfc6749#section-3.1.2), we can't set query pairs on fragment-containing redirects, only query ones.
                 let mut uri_builder = url::form_urlencoded::Serializer::new(String::new());
                 uri_builder.append_pair("code", &self.code);
@@ -414,18 +422,26 @@ impl AuthoriseReject {
     pub fn build_redirect_uri(&self) -> Url {
         let mut redirect_uri = self.redirect_uri.clone();
 
-        // Always clear query and fragment, regardless of the response mode
-        redirect_uri.set_query(None);
+        // Always clear the fragment per RFC. A query is part of the address that was registered, and
+        // must be retained.
         redirect_uri.set_fragment(None);
 
-        // We can't set query pairs on fragments, only query.
-        let encoded = url::form_urlencoded::Serializer::new(String::new())
-            .append_pair("error", self.error.as_ref())
-            .finish();
+        // RFC 6749 §4.1.2.1 - state is required if it was present in the request.
+        let parameters = [("error", self.error.as_ref())]
+            .into_iter()
+            .chain(self.state.as_deref().map(|state| ("state", state)));
 
         match self.response_mode {
-            SupportedResponseMode::Query => redirect_uri.set_query(Some(&encoded)),
-            SupportedResponseMode::Fragment => redirect_uri.set_fragment(Some(&encoded)),
+            SupportedResponseMode::Query => {
+                redirect_uri.query_pairs_mut().extend_pairs(parameters);
+            }
+            SupportedResponseMode::Fragment => {
+                // We can't set query pairs on fragments, only query.
+                let encoded = url::form_urlencoded::Serializer::new(String::new())
+                    .extend_pairs(parameters)
+                    .finish();
+                redirect_uri.set_fragment(Some(&encoded))
+            }
         }
 
         redirect_uri
@@ -587,6 +603,104 @@ pub struct Oauth2RS {
 }
 
 impl Oauth2RS {
+    /// This allows loopback uri's that are *not* part of the origin/redirect_uri configurations.
+    fn is_loopback_uri_allowed(&self, redirect_uri: &Url) -> bool {
+        check_is_loopback(redirect_uri) && self.type_.allow_localhost_redirect()
+    }
+
+    /// Check the parts of a request that depend on the configuration of this client. That can change
+    /// while the user is asked for their consent. Returns the PKCE code challenge.
+    fn check_authorisation_request(
+        &self,
+        auth_req: &AuthorisationRequest,
+    ) -> Result<Option<Vec<u8>>, Oauth2Error> {
+        // redirect_uri must be part of the client_id origins, unless the client is public and then it MAY
+        // be a loopback address exempting it from this check and enforcement and we can carry on safely.
+
+        // == start validate oauth2 redirect conditions.
+
+        let auth_req_uri_is_loopback = check_is_loopback(&auth_req.redirect_uri);
+        let type_allows_localhost_redirect = self.type_.allow_localhost_redirect();
+        let loopback_uri_matched = self.is_loopback_uri_allowed(&auth_req.redirect_uri);
+
+        // Strict uri validation is in use, must be an exact match.
+        let strict_redirect_uri_matched = self.redirect_uris.contains(&auth_req.redirect_uri);
+
+        // Allow opaque origins such as app uris.
+        let opaque_origin_matched = self.opaque_origins.contains(&auth_req.redirect_uri);
+
+        // Was the redirect origin secure?
+        let redirect_origin_is_secure = opaque_origin_matched
+            || auth_req_uri_is_loopback
+            || auth_req.redirect_uri.scheme() == "https";
+
+        // We must assert that *AT LEAST* one of the above match conditions holds true to proceed.
+        let valid_match_condition_asserted =
+            loopback_uri_matched || strict_redirect_uri_matched || opaque_origin_matched;
+
+        if valid_match_condition_asserted {
+            debug!(
+                ?loopback_uri_matched,
+                ?strict_redirect_uri_matched,
+                ?opaque_origin_matched,
+                "valid redirect uri match condition met."
+            );
+        } else {
+            // Display why it failed.
+
+            // This is to catch the specific case that a public client gets a localhost redirect, but
+            // the admin hasn't enabled the flag for it. This way we direct them to the correct cause
+            // of the issue, rather than telling them to configure localhost as a redirect location.
+            let could_allow_localhost_redirect =
+                self.type_.allow_localhost_redirect_could_be_possible();
+
+            if auth_req_uri_is_loopback
+                && could_allow_localhost_redirect
+                && !type_allows_localhost_redirect
+            {
+                warn!(redirect_uri = %auth_req.redirect_uri, "OAuth2 redirect_uri returns to localhost, but localhost redirection is not allowed. See 'kanidm system oauth2 enable-localhost-redirects'");
+            } else {
+                // Not localhost - must be missing the redirect uri then, which is why strict/origin/opaque all failed to assert
+                warn!(
+                    "Invalid OAuth2 redirect_uri (must be an exact match to a redirect-url) - got {} from client but configured uris do not match (check oauth2_rs_origin entries)",
+                    auth_req.redirect_uri.as_str()
+                );
+            }
+
+            // All roads lead to error.
+            return Err(Oauth2Error::InvalidOrigin);
+        }
+
+        // Assert that if secure origins were required, that we are enforcing that.
+        if self.origin_secure_required && !redirect_origin_is_secure {
+            warn!(
+                "Invalid OAuth2 redirect_uri scheme (must be a secure origin) - got {} instead. Secure origins are required when *at least* one redirect_uri is https, then all uri's must also be secure origins.",
+                auth_req.redirect_uri
+            );
+            return Err(Oauth2Error::InvalidOrigin);
+        }
+
+        // == end validation of oauth2 redirect conditions.
+
+        if let Some(pkce_request) = &auth_req.pkce_request {
+            if !self.require_pkce() {
+                security_info!(?self.name, "Insecure OAuth2 client configuration - PKCE is not enforced, but client is requesting it!");
+            }
+            // CodeChallengeMethod must be S256
+            if pkce_request.code_challenge_method != CodeChallengeMethod::S256 {
+                admin_warn!("Invalid OAuth2 code_challenge_method (must be 'S256')");
+                return Err(Oauth2Error::InvalidRequest);
+            }
+            Ok(Some(pkce_request.code_challenge.clone()))
+        } else if self.require_pkce() {
+            security_error!(?self.name, "No PKCE code challenge was provided with client in enforced PKCE mode");
+            Err(Oauth2Error::InvalidRequest)
+        } else {
+            security_info!(?self.name, "Insecure client configuration - PKCE is not enforced");
+            Ok(None)
+        }
+    }
+
     pub fn name(&self) -> &String {
         &self.name
     }
@@ -1447,6 +1561,16 @@ impl IdmServerProxyWriteTransaction<'_> {
         consent_token: &str,
         ct: Duration,
     ) -> Result<AuthorisePermitSuccess, OperationError> {
+        self.check_oauth2_authorise_permit_inner(ident, consent_token, None, ct)
+    }
+
+    fn check_oauth2_authorise_permit_inner(
+        &mut self,
+        ident: &Identity,
+        consent_token: &str,
+        transaction: Option<Uuid>,
+        ct: Duration,
+    ) -> Result<AuthorisePermitSuccess, OperationError> {
         let account_uuid = ident.get_uuid();
 
         let consent_token_jwe = JweCompact::from_str(consent_token).map_err(|err| {
@@ -1469,6 +1593,11 @@ impl IdmServerProxyWriteTransaction<'_> {
                     OperationError::SerdeJsonError
                 })
             })?;
+
+        if consent_req.transaction != transaction {
+            security_info!("consent request does not belong to this transaction.");
+            return Err(OperationError::InvalidSessionState);
+        }
 
         // Validate that the ident_id matches our current ident.
         if consent_req.ident_id != ident.get_event_origin_id() {
@@ -2370,10 +2499,22 @@ impl IdmServerProxyReadTransaction<'_> {
         auth_req_ctx: &AuthorisationRequestContext,
         ct: Duration,
     ) -> Result<AuthoriseResponse, Oauth2Error> {
+        self.check_oauth2_authorisation_inner(maybe_ident, auth_req, auth_req_ctx, None, ct)
+    }
+
+    fn check_oauth2_authorisation_inner(
+        &self,
+        maybe_ident: Option<&Identity>,
+        auth_req: &AuthorisationRequest,
+        auth_req_ctx: &AuthorisationRequestContext,
+        transaction: Option<Uuid>,
+        ct: Duration,
+    ) -> Result<AuthoriseResponse, Oauth2Error> {
         // due to identity processing we already know that:
         // * the session must be authenticated, and valid
         // * is within it's valid time window.
-        trace!(?auth_req, ?auth_req_ctx);
+        // The other parameters are not for the log, such as the state and nonce.
+        trace!(client_id = %auth_req.client_id, ?auth_req_ctx);
 
         if auth_req.response_type != ResponseType::Code {
             admin_warn!("Unsupported OAuth2 response_type (should be 'code')");
@@ -2454,93 +2595,7 @@ impl IdmServerProxyReadTransaction<'_> {
                 Oauth2Error::InvalidClientId
             })?;
 
-        // redirect_uri must be part of the client_id origins, unless the client is public and then it MAY
-        // be a loopback address exempting it from this check and enforcement and we can carry on safely.
-
-        // == start validate oauth2 redirect conditions.
-
-        let auth_req_uri_is_loopback = check_is_loopback(&auth_req.redirect_uri);
-        let type_allows_localhost_redirect = o2rs.type_.allow_localhost_redirect();
-
-        // This allows loopback uri's that are *not* part of the origin/redirect_uri configurations.
-        let loopback_uri_matched = auth_req_uri_is_loopback && type_allows_localhost_redirect;
-
-        // Strict uri validation is in use, must be an exact match.
-        let strict_redirect_uri_matched = o2rs.redirect_uris.contains(&auth_req.redirect_uri);
-
-        // Allow opaque origins such as app uris.
-        let opaque_origin_matched = o2rs.opaque_origins.contains(&auth_req.redirect_uri);
-
-        // Was the redirect origin secure?
-        let redirect_origin_is_secure = opaque_origin_matched
-            || auth_req_uri_is_loopback
-            || auth_req.redirect_uri.scheme() == "https";
-
-        // We must assert that *AT LEAST* one of the above match conditions holds true to proceed.
-        let valid_match_condition_asserted =
-            loopback_uri_matched || strict_redirect_uri_matched || opaque_origin_matched;
-
-        if valid_match_condition_asserted {
-            debug!(
-                ?loopback_uri_matched,
-                ?strict_redirect_uri_matched,
-                ?opaque_origin_matched,
-                "valid redirect uri match condition met."
-            );
-        } else {
-            // Display why it failed.
-
-            // This is to catch the specific case that a public client gets a localhost redirect, but
-            // the admin hasn't enabled the flag for it. This way we direct them to the correct cause
-            // of the issue, rather than telling them to configure localhost as a redirect location.
-            let could_allow_localhost_redirect =
-                o2rs.type_.allow_localhost_redirect_could_be_possible();
-
-            if auth_req_uri_is_loopback
-                && could_allow_localhost_redirect
-                && !type_allows_localhost_redirect
-            {
-                warn!(redirect_uri = %auth_req.redirect_uri, "OAuth2 redirect_uri returns to localhost, but localhost redirection is not allowed. See 'kanidm system oauth2 enable-localhost-redirects'");
-            } else {
-                // Not localhost - must be missing the redirect uri then, which is why strict/origin/opaque all failed to assert
-                warn!(
-                    "Invalid OAuth2 redirect_uri (must be an exact match to a redirect-url) - got {} from client but configured uris do not match (check oauth2_rs_origin entries)",
-                    auth_req.redirect_uri.as_str()
-                );
-            }
-
-            // All roads lead to error.
-            return Err(Oauth2Error::InvalidOrigin);
-        }
-
-        // Assert that if secure origins were required, that we are enforcing that.
-        if o2rs.origin_secure_required && !redirect_origin_is_secure {
-            warn!(
-                "Invalid OAuth2 redirect_uri scheme (must be a secure origin) - got {} instead. Secure origins are required when *at least* one redirect_uri is https, then all uri's must also be secure origins.",
-                auth_req.redirect_uri
-            );
-            return Err(Oauth2Error::InvalidOrigin);
-        }
-
-        // == end validation of oauth2 redirect conditions.
-
-        let code_challenge = if let Some(pkce_request) = &auth_req.pkce_request {
-            if !o2rs.require_pkce() {
-                security_info!(?o2rs.name, "Insecure OAuth2 client configuration - PKCE is not enforced, but client is requesting it!");
-            }
-            // CodeChallengeMethod must be S256
-            if pkce_request.code_challenge_method != CodeChallengeMethod::S256 {
-                admin_warn!("Invalid OAuth2 code_challenge_method (must be 'S256')");
-                return Err(Oauth2Error::InvalidRequest);
-            }
-            Some(pkce_request.code_challenge.clone())
-        } else if o2rs.require_pkce() {
-            security_error!(?o2rs.name, "No PKCE code challenge was provided with client in enforced PKCE mode");
-            return Err(Oauth2Error::InvalidRequest);
-        } else {
-            security_info!(?o2rs.name, "Insecure client configuration - PKCE is not enforced");
-            None
-        };
+        let code_challenge = o2rs.check_authorisation_request(auth_req)?;
 
         // =============================================================================
         // By this point, we have validated the majority of the security related
@@ -2668,7 +2723,7 @@ impl IdmServerProxyReadTransaction<'_> {
                 // client is NOT basic AND is localhost
                 // - This prevents a malicious localhost client hijacking an existing localhost
                 // - consent that was granted.
-                (!o2rs.is_basic() && loopback_uri_matched)
+                (!o2rs.is_basic() && o2rs.is_loopback_uri_allowed(&auth_req.redirect_uri))
                 // Future - if we add DCR then we will always force TRUE here.
             )
             // AND
@@ -2787,6 +2842,7 @@ impl IdmServerProxyReadTransaction<'_> {
 
             let consent_req = ConsentToken {
                 client_id: auth_req.client_id.clone(),
+                client_uuid: o2rs.uuid,
                 ident_id: ident.get_event_origin_id(),
                 expiry,
                 session_id,
@@ -2796,6 +2852,7 @@ impl IdmServerProxyReadTransaction<'_> {
                 scopes: granted_scopes.iter().cloned().collect(),
                 nonce: auth_req.nonce.clone(),
                 response_mode,
+                transaction,
             };
 
             let consent_jwe = JweBuilder::into_json(&consent_req)
@@ -2832,6 +2889,16 @@ impl IdmServerProxyReadTransaction<'_> {
         consent_token: &str,
         ct: Duration,
     ) -> Result<AuthoriseReject, OperationError> {
+        self.check_oauth2_authorise_reject_inner(ident, consent_token, None, ct)
+    }
+
+    fn check_oauth2_authorise_reject_inner(
+        &self,
+        ident: &Identity,
+        consent_token: &str,
+        transaction: Option<Uuid>,
+        ct: Duration,
+    ) -> Result<AuthoriseReject, OperationError> {
         let jwe_compact = JweCompact::from_str(consent_token).map_err(|_| {
             error!("Failed to deserialise a valid JWE");
             OperationError::CryptographyError
@@ -2853,6 +2920,11 @@ impl IdmServerProxyReadTransaction<'_> {
                     OperationError::SerdeJsonError
                 })
             })?;
+
+        if consent_req.transaction != transaction {
+            security_info!("consent request does not belong to this transaction.");
+            return Err(OperationError::InvalidSessionState);
+        }
 
         // Validate that the ident_id matches our current ident.
         if consent_req.ident_id != ident.get_event_origin_id() {
@@ -3998,7 +4070,7 @@ mod tests {
     }
 
     // setup an OAuth2 instance.
-    async fn setup_oauth2_resource_server_basic(
+    pub(super) async fn setup_oauth2_resource_server_basic(
         idms: &IdmServer,
         ct: Duration,
         enable_pkce: bool,
@@ -8757,7 +8829,7 @@ mod tests {
         assert!(ident.get_oauth2_consent_scopes(o2rs_uuid).is_none());
     }
 
-    fn auth_req_with_prompt(
+    pub(super) fn auth_req_with_prompt(
         pkce_request: PkceRequest,
         prompt: Vec<Prompt>,
     ) -> AuthorisationRequest {

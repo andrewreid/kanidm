@@ -474,6 +474,7 @@ mod tests {
             "/ui/",
             "/ui?tab=1",
             "/ui/people/alice%40example.com",
+            "/ui/authorise?tx=4b7e6f0a-3c1d-4f5e-9a2b-8c7d6e5f4a3b",
             "/ui/people?filter=a%20b&sort=%25name",
             "/ui/a?next=https://example.com/../x%2f..",
             "/ui/..a/b..",

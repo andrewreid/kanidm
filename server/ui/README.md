@@ -49,6 +49,13 @@ To try other methods, add credentials to `alice` in the current UI at <https://l
 share cookies between the ports of a host, so you are signed in there too. A passkey has to be added in this client,
 which is not possible yet: `kanidmd` only accepts passkeys from its configured origin, `https://localhost:5173`.
 
+### Applications
+
+To try signing in to an application, register an OAuth2 client in this `kanidmd`. In the application, set the
+authorisation endpoint to `https://localhost:5173/oauth2/authorise` and the token endpoint to
+`https://localhost:8453/oauth2/token`. `dev` passes only the first to `kanidmd`, which then sends the browser to
+`/ui/authorise` in this client.
+
 ### Request origin check
 
 The development `kanidmd` is configured with `https://localhost:5173` as its origin, and the proxy in `vite.config.ts`
@@ -79,7 +86,8 @@ Install the browser once with `pnpm exec playwright install chromium`. Stop `pnp
 | Path                | Contents                                                                                |
 | ------------------- | --------------------------------------------------------------------------------------- |
 | `src/api`           | Requests, and models that validate every response                                       |
-| `src/login`         | Signing in and unlocking editing, and the addresses to return to afterwards             |
+| `src/login`         | Signing in, unlocking editing and verifying, and the addresses to return to afterwards  |
+| `src/authorise`     | Signing in to an application, and consent                                               |
 | `src/session`       | The current session, signing out, and removing the data of an account                   |
 | `src/layout`        | The sidebar, top bar and messages, and the page used without a session                  |
 | `src/pages`         | One component for each page                                                             |

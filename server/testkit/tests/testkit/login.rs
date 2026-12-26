@@ -45,16 +45,16 @@ use webauthn_authenticator_rs::{softpasskey::SoftPasskey, WebauthnAuthenticator}
 const PROVIDER_CLIENT_ID: &str = "kanidm";
 const PROVIDER_SECRET: &str = "synthetic client secret";
 const PROVIDER_SUBJECT: &str = "provider-subject";
-const EXTERNAL_USER: &str = "external_user";
+pub(crate) const EXTERNAL_USER: &str = "external_user";
 const FAILED_PATH: &str = "/ui/login/external-failed";
 const LANDING_PATH: &str = "/ui/login/oauth2_landing";
 
 /// The steps of a login, sending only the cookies that the server set.
-struct Login<'a> {
+pub(crate) struct Login<'a> {
     browser: &'a Browser<'a>,
     /// Cookies that the browser has apart from the login cookie.
     other_cookies: String,
-    cookie: String,
+    pub(crate) cookie: String,
 }
 
 impl<'a> Login<'a> {
@@ -63,7 +63,7 @@ impl<'a> Login<'a> {
         Self::begin_to(browser, username, "", "").await
     }
 
-    async fn begin_to(
+    pub(crate) async fn begin_to(
         browser: &'a Browser<'a>,
         username: &str,
         query: &str,
@@ -101,7 +101,7 @@ impl<'a> Login<'a> {
         (login, state_of(response).await)
     }
 
-    fn cookies(&self) -> String {
+    pub(crate) fn cookies(&self) -> String {
         format!("{}; {}", self.other_cookies, self.cookie)
     }
 
@@ -119,7 +119,7 @@ impl<'a> Login<'a> {
         state
     }
 
-    async fn begin_mech(&self, mech: AuthMech) -> AuthAllowed {
+    pub(crate) async fn begin_mech(&self, mech: AuthMech) -> AuthAllowed {
         only_allowed(self.next(AuthStep::Begin(mech)).await)
     }
 
@@ -127,7 +127,7 @@ impl<'a> Login<'a> {
         only_allowed(self.next(AuthStep::Cred(cred)).await)
     }
 
-    async fn succeed(&self, cred: AuthCredential) -> String {
+    pub(crate) async fn succeed(&self, cred: AuthCredential) -> String {
         let (cookies, state) = self.step(AuthStep::Cred(cred)).await;
         assert_cookie_issued(&cookies, state)
     }
@@ -139,7 +139,7 @@ impl<'a> Login<'a> {
     }
 
     /// Continue with the external provider, as far as its address.
-    async fn external(&self) -> Url {
+    pub(crate) async fn external(&self) -> Url {
         match self.next(AuthStep::Begin(AuthMech::OAuth2Trust)).await {
             AuthState::External { location } => location,
             state => panic!("Not an external step: {state:?}"),
@@ -174,12 +174,12 @@ fn only_allowed(state: AuthState) -> AuthAllowed {
     }
 }
 
-fn password(value: &str) -> AuthCredential {
+pub(crate) fn password(value: &str) -> AuthCredential {
     AuthCredential::Password(value.to_string())
 }
 
 /// The content of a login cookie.
-fn cookie_content(cookie: &str) -> Value {
+pub(crate) fn cookie_content(cookie: &str) -> Value {
     let (_, token) = cookie.split_once('=').expect("Invalid cookie");
     let content = token.split('.').nth(1).expect("Not a signed token");
     let content = URL_SAFE_NO_PAD.decode(content).expect("Invalid encoding");
@@ -756,7 +756,7 @@ struct ProviderState {
 }
 
 /// A local OAuth2 provider, which has only the endpoints that the server calls.
-struct Provider {
+pub(crate) struct Provider {
     origin: String,
     state: Arc<Mutex<ProviderState>>,
 }
@@ -829,7 +829,7 @@ impl Provider {
     }
 
     /// Configure the server to use this provider, with a person who logs in through it.
-    async fn setup(rsclient: &KanidmClient) -> Self {
+    pub(crate) async fn setup(rsclient: &KanidmClient) -> Self {
         let provider = Self::start().await;
         login_put_admin_idm_admins(rsclient).await;
         create_user(rsclient, EXTERNAL_USER, "test_group").await;
@@ -882,7 +882,7 @@ impl Provider {
 }
 
 /// Open an address as the browser does when the provider redirects it.
-async fn navigate(browser: &Browser<'_>, path: &str, cookies: &str) -> Response {
+pub(crate) async fn navigate(browser: &Browser<'_>, path: &str, cookies: &str) -> Response {
     let response = browser
         .bare(Method::GET, path, Some(cookies))
         .header(CROSS_SITE.0, CROSS_SITE.1)
@@ -895,21 +895,21 @@ async fn navigate(browser: &Browser<'_>, path: &str, cookies: &str) -> Response 
 }
 
 /// The callback of the provider for an authorisation request.
-fn callback(location: &Url, code: &str) -> String {
+pub(crate) fn callback(location: &Url, code: &str) -> String {
     format!(
         "/oauth2/callback?code={code}&state={}",
         query(location, "state")
     )
 }
 
-fn query(location: &Url, name: &str) -> String {
+pub(crate) fn query(location: &Url, name: &str) -> String {
     let mut values = location.query_pairs().filter(|(key, _)| key == name);
     let (_, value) = values.next().expect("Missing parameter");
     assert!(values.next().is_none());
     value.to_string()
 }
 
-fn location(response: &Response) -> &str {
+pub(crate) fn location(response: &Response) -> &str {
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
     response.headers()[header::LOCATION]
         .to_str()

@@ -47,6 +47,44 @@ fn login_endpoints() {
     assert!(doc["paths"]["/oauth2/callback"]["get"].is_object());
 }
 
+/// The web client depends on these parts of the API for OAuth2 authorisation requests.
+#[test]
+fn authorise_endpoints() {
+    use utoipa::OpenApi;
+
+    let doc = serde_json::to_value(super::ApiDoc::openapi()).unwrap();
+    assert!(doc["paths"]["/oauth2/authorise"]["get"]["responses"]["303"].is_object());
+
+    let step = "#/components/schemas/AuthoriseStep";
+    let decision = "#/components/schemas/ConsentDecision";
+    for (action, body) in [
+        ("_next", None),
+        ("_permit", Some(decision)),
+        ("_reject", Some(decision)),
+    ] {
+        let operation = &doc["paths"][format!("/v1/authorise/{{tx}}/{action}")]["post"];
+        assert_eq!(operation["parameters"][0]["name"], "tx");
+        assert_eq!(
+            operation["responses"]["200"]["content"]["application/json"]["schema"]["$ref"],
+            step
+        );
+        assert_eq!(
+            operation["requestBody"]["content"]["application/json"]["schema"]["$ref"].as_str(),
+            body
+        );
+    }
+
+    let schemas = &doc["components"]["schemas"];
+    assert!(schemas["ConsentDecision"]["properties"]["consent_token"].is_object());
+    let steps: Vec<_> = schemas["AuthoriseStep"]["oneOf"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|step| step["properties"]["step"]["enum"][0].as_str().unwrap())
+        .collect();
+    assert_eq!(steps, ["login", "verify", "consent", "redirect", "denied"]);
+}
+
 #[test]
 /// This parses the source code trying to make sure we have API docs for every endpoint we publish.
 ///

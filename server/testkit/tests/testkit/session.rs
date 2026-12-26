@@ -3,7 +3,7 @@
 //! These use a plain HTTP client that sends cookies explicitly, so that each test controls
 //! exactly what a browser would have sent.
 
-use crate::testkit::login::step_path;
+use crate::testkit::{authorise::test_authorise_client_certificate, login::step_path};
 use crypto_glue::{
     ecdsa_p256::{EcdsaP256DerSignature, EcdsaP256SigningKey, EcdsaP256VerifyingKey},
     traits::{EncodePem, Generate, Pkcs8EncodePrivateKey},
@@ -16,7 +16,7 @@ use crypto_glue::{
 use kanidm_client::{ClientError, KanidmClient, StatusCode};
 use kanidm_proto::{
     constants::KSESSIONID,
-    internal::{ImageValue, COOKIE_LOGIN},
+    internal::{ImageValue, COOKIE_AUTHORISE, COOKIE_LOGIN},
     v1::{
         AuthCredential, AuthIssueSession, AuthMech, AuthRequest, AuthResponse, AuthState, AuthStep,
         Entry, UatStatus,
@@ -39,7 +39,7 @@ use tokio::time::sleep;
 use uuid::Uuid;
 
 pub(crate) const SAME_ORIGIN: (&str, &str) = ("sec-fetch-site", "same-origin");
-const SAME_SITE: (&str, &str) = ("sec-fetch-site", "same-site");
+pub(crate) const SAME_SITE: (&str, &str) = ("sec-fetch-site", "same-site");
 pub(crate) const CROSS_SITE: (&str, &str) = ("sec-fetch-site", "cross-site");
 
 const PRIVILEGE_GROUP: &str = "idm_all_accounts";
@@ -192,7 +192,7 @@ pub(crate) fn cookie_pair(cookie: &str) -> &str {
     cookie.split(';').next().expect("Invalid cookie")
 }
 
-fn has_attribute(cookie: &str, attribute: &str) -> bool {
+pub(crate) fn has_attribute(cookie: &str, attribute: &str) -> bool {
     cookie.split("; ").skip(1).any(|a| a == attribute)
 }
 
@@ -224,6 +224,13 @@ pub(crate) fn assert_login_started(cookies: &[String], issue: AuthIssueSession) 
 fn assert_login_cookie(cookie: &str) {
     assert!(has_attribute(cookie, "HttpOnly"));
     assert!(has_attribute(cookie, "SameSite=Lax"));
+    assert!(has_attribute(cookie, "Path=/"));
+    assert!(is_host_only(cookie));
+}
+
+pub(crate) fn assert_authorise_cookie(cookie: &str) {
+    assert!(has_attribute(cookie, "HttpOnly"));
+    assert!(has_attribute(cookie, "SameSite=Strict"));
     assert!(has_attribute(cookie, "Path=/"));
     assert!(is_host_only(cookie));
 }
@@ -290,6 +297,7 @@ pub(crate) fn assert_session_cookies_cleared(response: &Response) {
     }
 
     assert_login_cookie(find_cookie(&cookies, COOKIE_LOGIN));
+    assert_authorise_cookie(find_cookie(&cookies, COOKIE_AUTHORISE));
 
     // API clients that receive a token and the web UI each have their own.
     let login: Vec<_> = cookies
@@ -1040,6 +1048,7 @@ async fn test_client_certificate() {
     let client = |identity: Option<Identity>| {
         let mut builder = reqwest::Client::builder()
             .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
             .tls_danger_accept_invalid_certs(true);
         if let Some(identity) = identity {
             builder = builder.identity(identity);
@@ -1105,6 +1114,8 @@ async fn test_client_certificate() {
         json!({ "state": "expired" })
     );
     assert_eq!(&with_cert.session(None).await["uuid"], person_uuid);
+
+    test_authorise_client_certificate(rsclient, &with_cert).await;
 
     env.core_handle.shutdown().await;
 }

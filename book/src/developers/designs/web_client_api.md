@@ -18,8 +18,7 @@ only at build time.
 The new client replaces the current UI completely. They are never released together. The fork has no connected
 applications or outstanding links to preserve, so addresses are chosen for clarity and not for compatibility.
 
-The first server slice and the browser security rules are specified in detail. OAuth2 sign-in is specified as an outline
-with firm security requirements, and needs its own detailed review before implementation.
+The browser security rules and the first three server slices are specified in detail. Slice 4 is an outline.
 
 ## Goals
 
@@ -74,12 +73,14 @@ The email link paths are already clear, and the CLI and mail sender generate the
 `/` continues to redirect to `/ui`. Keeping the client under one prefix means an unknown API path returns `404` and
 never the client's HTML.
 
-`/oauth2/authorise` is currently a JSON endpoint for bearer-token callers. Within this repository only the test suite
-uses it. The browser endpoint replaces it, and `/oauth2/authorise/permit` and `/oauth2/authorise/reject` are removed.
+`/oauth2/authorise` was only a JSON endpoint for bearer-token callers. Within this repository only the test suite uses
+it. Until cutover, one `GET` handler serves both: a request with an `Authorization` header receives the JSON response,
+and any other request is from a browser. Browsers never add this header when they open an address. At cutover, the JSON
+response is removed, together with `POST /oauth2/authorise`, `/oauth2/authorise/permit` and `/oauth2/authorise/reject`.
 Their tests move to the new flow.
 
-Discovery documents, `/.well-known/change-password`, `/.well-known/passkey-endpoints` and the integration documentation
-are updated to match. Old addresses are not redirected.
+At cutover, discovery documents, `/.well-known/change-password`, `/.well-known/passkey-endpoints` and the integration
+documentation are updated to match. Old addresses are not redirected.
 
 ### Which API to use
 
@@ -262,9 +263,9 @@ reported as `anonymous`.
 
 ### `POST /v1/logout`
 
-Ends the session and clears the bearer, in-progress login, OAuth2 request and credential update cookies. It clears them
-even when the session has already expired, matching the current UI. It returns `200` with a `null` body and is safe to
-repeat.
+Ends the session and clears the bearer, in-progress login, OAuth2 request, [transaction](#transaction-cookie) and
+credential update cookies. It clears them even when the session has already expired, matching the current UI. It returns
+`200` with a `null` body and is safe to repeat.
 
 Sessions are recorded shortly after they are issued. Logging out before then also ends the session. The later record
 completes the details of the revoked session and does not restore it.
@@ -430,66 +431,221 @@ value is refused with `400` and starts nothing. The value must:
 This excludes absolute and scheme-relative URLs, and paths that a browser or proxy could resolve to somewhere outside of
 `/ui`. The client percent-encodes other characters.
 
+`/ui/authorise?tx=<id>` is a valid destination, so a login can return to an OAuth2 authorisation request.
+
 ## Slice 3: OAuth2 sign-in and consent
 
-This is the highest-risk slice. The steps below describe the intended shape, and the requirements are firm.
+This is the highest-risk slice, because it issues authorisation codes.
 
 ### Flow
 
-1. An OAuth2 client sends the browser to `/oauth2/authorise`, the address published in discovery documents.
-2. The server validates the request. If it can complete or reject it immediately, it redirects as it does today.
+1. An OAuth2 client sends the browser to `/oauth2/authorise`. Discovery documents contain this address from cutover, and
+   `/ui/oauth2` before then.
+2. The server validates the request. If it can complete or reject it immediately, it redirects to the OAuth2 client.
 3. Otherwise, the server stores the validated request in a signed transaction and redirects to `/ui/authorise?tx=<id>`.
    No OAuth2 parameters are placed in this URL.
 4. The client asks the server for the next step, displays it, and repeats until the server returns a destination.
 
 | Endpoint                          | Purpose                                    |
 | --------------------------------- | ------------------------------------------ |
+| `GET /oauth2/authorise`           | Begin, from an OAuth2 client               |
 | `POST /v1/authorise/{tx}/_next`   | Evaluate the transaction and return a step |
 | `POST /v1/authorise/{tx}/_permit` | Submit the consent token and complete      |
 | `POST /v1/authorise/{tx}/_reject` | Decline, and return the rejection location |
 
 `_next` is a `POST` because evaluating a request can issue an authorisation code.
 
+### `GET /oauth2/authorise`
+
+This accepts the parameters of an OAuth2 or OpenID Connect authorisation request. The response is always `303`:
+
+| Destination                                | When                                                               |
+| ------------------------------------------ | ------------------------------------------------------------------ |
+| The OAuth2 client, with a code             | The user has already consented, or this OAuth2 client does not ask |
+| The OAuth2 client, with an error           | `prompt=none`, and it can't complete                               |
+| `/ui/authorise?tx=<id>`, and sets a cookie | The user has to do something, or is denied                         |
+| `/ui/authorise/failed?opid=<operation ID>` | The request is not valid, does not fit in the cookie, or fails     |
+
+A request that is not valid never returns to the OAuth2 client, because its redirect address can't be trusted. The
+address of the failed page contains nothing else. The reason is in the log with the operation ID. The syntax of the
+scopes is also checked at this point. Whether the user may have them is only known after the login.
+
+Only the third of these changes the cookies. In particular, a request with `prompt=none` or an invalid request does not
+affect a transaction that is in progress in another tab.
+
+With `prompt=none`, the errors are `login_required` if there is no session or it is not recent enough,
+`interaction_required` if the user has not consented, and `access_denied` if the user may not use the OAuth2 client.
+
+An error returns the `state` of the request, as a code does. Both keep the query of the registered address. Earlier
+versions left out the `state` of an error, and the query of an error or a fragment, also in the current UI and the JSON
+API.
+
+### Transaction cookie
+
+The transaction is only in the cookie `__Host-authorise`. The server stores nothing until the transaction ends. The
+cookie is signed with the same key as the [in-progress login cookie](#in-progress-login-cookie), so it also needs
+session affinity and does not survive a restart.
+
+- It is `HttpOnly`, `Secure` and `SameSite=Strict`, with the path `/`, no domain and a maximum age of 15 minutes.
+  `Strict` is possible because only requests of the client to `/v1` need it. The browser keeps the cookie while the user
+  is at an external provider.
+- It contains a random ID, the time of creation, and the parameters of the request that the server uses. The browser can
+  read these, so nothing secret can be added. The server ignores other parameters and does not store them.
+- Browsers silently ignore a cookie that is too large. A request whose cookie, with its name and attributes, has more
+  than 4096 bytes is therefore refused with the failed page. An OAuth2 client can use about 2 KB for `state`, `nonce`
+  and its other parameters.
+- It is removed when the transaction ends and on logout. An error does not remove it.
+
+The ID in the address must match that of the cookie. The server also checks the time of creation.
+
+A transaction **ends** when `_permit` or `_reject` succeeds. The server then refuses it, even if a browser still sends
+the cookie. Of several decisions that are made at the same time, only one succeeds. The server keeps the IDs of these
+transactions in memory until their cookies have expired. A restart discards them together with the signing key.
+
+### Steps
+
+`_next` has no request body. `_permit` and `_reject` accept only:
+
+```json
+{ "consent_token": "..." }
+```
+
+Each returns `200` and a step. The client must refuse a step that it does not know. `_permit` and `_reject` always
+return a `redirect` step.
+
+`account` is the one that the server decided the step for. The session can change at any time, for example in another
+tab, so the client must display this account, and ask again if the session belongs to another one.
+
+`login`: the user has to log in, even if there is a session. `login_hint` is the username to begin with, or `null`. If
+there is no session, it is a suggestion of the OAuth2 client, which can be anything. The client logs in with
+`return_to=/ui/authorise?tx=<id>`, and then asks for the next step.
+
 ```json
 { "step": "login", "client_name": "Grafana", "login_hint": "alice" }
 ```
 
+`verify`: the user has to confirm their credentials with [`/v1/reauth/_verify`](#post-v1reauth_verify). The client then
+asks for the next step.
+
 ```json
-{ "step": "verify", "client_name": "Grafana" }
+{
+  "step": "verify",
+  "client_name": "Grafana",
+  "account": { "uuid": "...", "spn": "alice@idm.example.com" }
+}
 ```
+
+`consent`: the user decides whether the OAuth2 client may have access. `scopes` has every scope that would be granted,
+including those that the server adds. `pii_scopes` names the personal data that these give access to. The consent token
+is valid for 5 minutes, and only for this transaction, user, session and OAuth2 client. Each `consent` step has a new
+token.
 
 ```json
 {
   "step": "consent",
   "client_name": "Grafana",
-  "scopes": ["openid", "email"],
-  "pii_scopes": ["email"],
+  "account": { "uuid": "...", "spn": "alice@idm.example.com" },
+  "scopes": ["email", "openid"],
+  "pii_scopes": ["email", "email_verified"],
   "consent_token": "..."
 }
 ```
+
+`redirect`: the client navigates to the location, which can have the scheme of an application.
 
 ```json
 { "step": "redirect", "location": "https://grafana.example/callback?code=..." }
 ```
 
-A denied user receives `{ "step": "denied", "client_name": "..." }`. An invalid or expired transaction is an error, and
-the client shows it without redirecting.
+`denied`: the user may not use this OAuth2 client. This also applies to `anonymous`.
+
+```json
+{
+  "step": "denied",
+  "client_name": "Grafana",
+  "account": { "uuid": "...", "spn": "alice@idm.example.com" }
+}
+```
+
+At any step, the user can continue with another account. The client begins a new cookie-mode login without logging out,
+and then asks for the next step. The transaction remains, and the new session decides the step. A consent token of the
+earlier session is then refused with `invalidsessionstate`. Logging out instead ends the transaction in this browser.
+
+`_next` has no effect on the transaction. It can be repeated after a network failure, also when it returned a code: it
+then issues another one, and an unused code expires after a minute. `_permit` and `_reject` can't be repeated after they
+succeed. If the response is lost, the user has to begin again from the OAuth2 client, which does not ask for the consent
+again.
+
+### Errors of the steps
+
+The body is an `OperationError`. No error changes the cookies or the consent of the user.
+
+| Status | Error                       | Endpoints            | Meaning and action of the client                                   |
+| ------ | --------------------------- | -------------------- | ------------------------------------------------------------------ |
+| `400`  | `ui0003invalidoauth2resume` | All                  | The transaction can't continue. Begin again from the OAuth2 client |
+| `400`  | `invalidsessionstate`       | `_permit`, `_reject` | The consent token is not valid for this. Ask for the next step     |
+| `401`  | `notauthenticated`          | `_permit`, `_reject` | There is no session. Ask for the next step                         |
+| `401`  | `sessionexpired`            | `_permit`, `_reject` | The session has ended. Ask for the next step                       |
+| `403`  | `sessionmaynotreauth`       | `_next`              | A new login is required, but the user has a TLS client certificate |
+| `403`  | `accessdenied`              | All                  | The [origin check](#request-origin-check) refused the request      |
+
+A transaction can't continue if the browser has none, it is altered or has expired, another tab replaced it, the address
+contains another ID, or it has ended. This also applies if the request is no longer valid, for example because the
+OAuth2 client was removed, or its address is no longer registered. `_permit` and `_reject` check this again. The log
+contains which of these it was.
+
+`invalidsessionstate` means that the consent token has expired or is altered, or belongs to another user, session or
+transaction. `_permit` also returns it if the access of the user has changed since they were asked, or if the request
+requires a recent login and the session is not the one that was verified. Nothing is recorded in these cases.
+
+A body that is not valid JSON of this form receives a `4xx` response in plain text.
+
+### Recent logins
+
+`prompt=login` and `max_age` require that the user logged in recently. The server decides this from two times: when it
+created the transaction, and when the credentials of the session were verified. The latter is only known in whole
+seconds. A session is recent enough if:
+
+```text
+second of the verification > second of the request - max_age
+```
+
+`prompt=login` is the same as `max_age=0`, and the limit for `max_age` is one day.
+
+- Returning from the login page is not evidence, so the client can't claim that the user logged in.
+- With `max_age=0`, a login in the same second as the request is refused, because it could be an earlier one. A user who
+  logs in very quickly would then have to do it twice. `_next` therefore waits until that second has passed before it
+  asks for a login, or denies access. This is less than a second, and does not apply to a larger `max_age`.
+- The age is that at the time of the request. It does not increase while the user reads the page.
+- `_permit` checks this again. Reauthentication does not change the session ID, so the consent token alone does not show
+  that the session is still the verified one.
+
+Only a session that can be elevated can be verified. The server asks all others for a `login`, with the name of the user
+as the `login_hint`. These are sessions of external providers, sessions that always have privileges, API tokens, and a
+session in the first moments before it is recorded. A new login with an external provider satisfies the request. Whether
+that provider asks the user again is its own decision.
+
+A TLS client certificate identifies the user in every request, without any action of the user. It never satisfies
+`max_age=0`. It also has precedence over a session, so another login would have no effect. The server refuses such a
+request.
 
 ### Requirements
 
-- **Freshness is decided by the server.** When an OAuth2 client requires a recent login, the transaction records when it
-  was created. The request proceeds only if the session's credentials were verified at or after that time. Returning
-  from the login page, or claiming to have done so, is not evidence of a fresh login. Whole-second timestamps must not
-  let an earlier login pass.
+- **Freshness is decided by the server.** When an OAuth2 client requires a recent login, the request proceeds only if
+  the credentials of the session were verified [recently enough](#recent-logins). Returning from the login page, or
+  claiming to have done so, is not evidence of a fresh login. Whole-second timestamps must not let an earlier login
+  pass.
 - **Transactions are bound and short-lived.** A transaction is signed, tied to the browser by an `HttpOnly` cookie, and
   expires after 15 minutes. The ID in the URL must match the cookie. It is an identifier, not a secret.
+- **Transactions are used once.** A transaction can't be used after it issued a code through `_permit` or was declined.
 - **Tabs do not interfere.** If a second request replaces the first, the first tab receives an error. It must never
-  approve the second application.
+  approve the second application, so the consent token also belongs to one transaction.
 - **Consent stays bound to the session.** The existing checks on user, session ID and expiry are preserved. Consent
-  tokens are held in memory only.
+  tokens are held in memory only. The endpoints of the current UI refuse the consent token of a transaction.
 - **Redirect locations come from the server.** The client navigates only to a `location` from the API. The server
-  returns only a location that passed the existing redirect URI checks, and must refuse `javascript:`, `data:` and
-  similar executable schemes. Registered application schemes continue to work.
+  returns only a location that passed the existing redirect URI checks. It refuses the schemes `javascript`, `vbscript`,
+  `data`, `blob`, `filesystem`, `about`, `view-source` and `file`, even if they are registered. Registered application
+  schemes continue to work.
 - **Invalid requests never redirect.** The existing protection against malicious OAuth2 client configuration remains.
 - **`prompt=none` never shows a page.** It completes or rejects before the client is loaded.
 - **Codes are not logged.** Responses use `no-store`, and locations and tokens are excluded from logs.
@@ -511,6 +667,42 @@ the client shows it without redirecting.
 - Tokens are sent in request bodies, not URLs.
 - Opening an emailed link must not verify an account or use a token. The user must confirm on the page.
 - When a page opens with a token in its URL, the client reads it and immediately removes it from the address bar.
+
+## Custom person fields
+
+An operator can extend every person with text fields, whose names begin with `ext_`. See
+[People Accounts](../../accounts/people_accounts.md#operator-defined-person-fields-in-the-downstream-fork). The client
+shows and edits these fields with the other details of a person, and adds new ones.
+
+- On a person and on the user's own profile, the client shows the fields that the caller can read, and offers to edit
+  those that the caller can change. The server decides both, as for every other attribute.
+- A value is plain text. The client never interprets it as HTML, a link or a format.
+- A separate administration page lists the fields and adds new ones. The client states before adding a field that it can
+  never be removed or renamed, because the server does not support either.
+- The command line tools keep working. An operator who prefers them does not need the page.
+
+The existing API can already read, change and clear a value, and publish a new field. With `extAccessCheck`,
+`GET /scim/v1/Person/{id}` also names the fields that the caller can read or change, including those without a value.
+That is enough to show and edit them. These parts are missing for the rest:
+
+| Need                                                              | Today                                                                  |
+| ----------------------------------------------------------------- | ---------------------------------------------------------------------- |
+| A label for people to read, such as "Job title"                   | A field has only a name, which is always lowercase                     |
+| Labels for everyone who can see a field                           | Only members of `idm_schema_admins` can read the manifest              |
+| Access to a new field                                             | Nobody has any until an administrator writes an access control profile |
+| Whether this server can publish fields, and if not, which one can | Only the server configuration states it                                |
+
+Requirements for these, which are part of stage 5:
+
+- Publishing a field and granting access to it is one operation in one transaction, so that a failure leaves neither. It
+  requires the permissions that each part requires today, and gives none to a caller who lacks them.
+- Access is chosen when a field is added, and can be changed later: a group that can see and change it, and whether
+  people can see or change their own value. The default for their own value is hidden.
+- A label can be changed later. The name, type and UUID of a field stay fixed.
+- A label is part of the manifest, so that every replica shows the same one. The hash of the manifest covers it. This
+  needs a new manifest format, which servers that only know format 1 refuse. The change therefore needs its own review,
+  including how a domain with servers of both versions behaves.
+- Until a field has a label, the client shows its name.
 
 ## Client
 
@@ -539,8 +731,9 @@ are improved with each area, and generation can be reconsidered later.
 - `cargo build` does not run Node.js. A separate build target produces the client, and packaging and CI run it
   explicitly.
 - If the built client is missing, a server with the UI enabled refuses to start, as it does today.
-- With the `WriteReplicaNoUI` role, the client, `/oauth2/authorise` and `/oauth2/callback` are not served. On a
-  read-only replica it must explain that changes are unavailable.
+- With the `WriteReplicaNoUI` role, the client, `/oauth2/authorise`, `/v1/authorise` and `/oauth2/callback` are not
+  served. Until cutover, `/oauth2/authorise` continues to return JSON there. On a read-only replica the client must
+  explain that changes are unavailable.
 
 ### Quality requirements
 
@@ -553,14 +746,14 @@ are improved with each area, and generation can be reconsidered later.
 
 ## Delivery
 
-| Stage | Server                                              | Client                                      |
-| ----- | --------------------------------------------------- | ------------------------------------------- |
-| 1     | Origin check and slice 1                            | Project setup, shell and session handling   |
-| 2     | Slice 2                                             | Login and elevation                         |
-| 3     | Slice 3, after detailed review                      | OAuth2 sign-in and consent                  |
-| 4     | Slice 4                                             | Self-service and public pages               |
-| 5     | Types and errors for each area                      | People, groups, OAuth2 clients and accounts |
-| 6     | Cutover: new addresses, serve client, delete old UI | Full test pass against the server           |
+| Stage | Server                                               | Client                                      |
+| ----- | ---------------------------------------------------- | ------------------------------------------- |
+| 1     | Origin check and slice 1                             | Project setup, shell and session handling   |
+| 2     | Slice 2                                              | Login and elevation                         |
+| 3     | Slice 3, after detailed review                       | OAuth2 sign-in and consent                  |
+| 4     | Slice 4                                              | Self-service and public pages               |
+| 5     | Types and errors for each area, adding custom fields | People, groups, OAuth2 clients and accounts |
+| 6     | Cutover: new addresses, serve client, delete old UI  | Full test pass against the server           |
 
 Stages 3 to 5 can overlap. Stage 1 also proves that the chosen components work under the strict content security policy.
 
@@ -568,8 +761,9 @@ Each stage merges to the main branch in reviewable pieces. Until cutover, the cl
 through a Vite server that proxies API requests to a disposable `kanidmd` configured with that server's origin. The
 server neither packages nor serves the client, so no hand-over between the two UIs is needed.
 
-Routes that would collide with the current UI or JSON API are registered at cutover. Before then, tests mount them in
-place of the old ones.
+Routes that would collide with the current UI are registered at cutover. Before then, tests mount them in place of the
+old ones. `/oauth2/authorise` [serves both](#addresses) the browser and the JSON API until cutover, so it is available
+earlier.
 
 ### Cutover
 
@@ -603,6 +797,7 @@ subject to the usual version downgrade rules if upstream changes were also merge
 | Token theft through script               | `HttpOnly` cookie, no token in responses                    |
 | Client bypasses permissions or freshness | Server enforces both                                        |
 | Consent granted to the wrong application | Transaction, session and user binding                       |
+| Another site begins an authorisation     | No effect without consent or a login of the user            |
 | Open redirect                            | Server-validated locations and restricted return paths      |
 | Discovering whether an account exists    | Identical responses and fixed deadline                      |
 | Compromised npm package                  | Lockfile, delayed updates, no install scripts, local assets |
@@ -644,11 +839,25 @@ Slice 2 requires tests for:
 - logout during a login
 - a step of a login that another tab has replaced
 
+Slice 3 requires tests for:
+
+- each step, and repeating it
+- `prompt=login`, `prompt=none` and `max_age`, including resuming without logging in again
+- an earlier login in the same second as the request, and a user who logs in very quickly
+- missing, altered, expired, mismatched, replaced and ended transactions, and the attributes of the cookie
+- consent submitted by another session, another user or for another transaction, after it expired, twice, and several
+  times at once
+- declining, a user without access and `anonymous`, confirming that no consent is recorded
+- an external provider, both for the first login and where its session has to be replaced
+- redirect addresses that are not registered, executable schemes and registered application schemes
+- a request that does not fit in the cookie
+- the origin check of each endpoint, and logout during a transaction
+- the current UI and JSON API remaining unchanged
+
 Later slices require tests for:
 
-- OAuth2 `prompt=login`, `prompt=none` and `max_age`, including resuming without logging in again
-- mismatched, expired and replaced transactions, and consent submitted by another session
 - signup and recovery responses matching for existing and unknown accounts
+- custom person fields that the caller can change, only read, or not see, and a new field whose access is refused
 - a permitted change, a denied change with unchanged state, and an elevation that expires while a form is open
 
 At cutover, tests confirm that discovery documents contain the new addresses, unknown API paths return `404`, and no old
