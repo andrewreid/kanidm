@@ -564,8 +564,12 @@ impl Writer {
 
     async fn pass_session(&self, session: &Session, report: &mut Report) -> Result<(), Stopped> {
         let destination = session.destination;
-        let now = duration_from_epoch_now();
-        let snapshot = Snapshot::read_at(&mut self.check(session).await?, destination, now)?;
+        let snapshot = Snapshot::read_at(
+            &mut self.check(session).await?,
+            destination,
+            duration_from_epoch_now(),
+        )?;
+        let now = snapshot.read_at;
         report.next_change = snapshot.next_validity_change(now);
 
         // Suspensions come first. They don't need an inventory, so an incomplete one can't stop
@@ -607,8 +611,12 @@ impl Writer {
 
         // A destination with only policy holds needs no inventory request.
         // Recovery and independently confirmed suspensions take priority.
-        let now = duration_from_epoch_now();
-        let snapshot = Snapshot::read_at(&mut self.check(session).await?, destination, now)?;
+        let snapshot = Snapshot::read_at(
+            &mut self.check(session).await?,
+            destination,
+            duration_from_epoch_now(),
+        )?;
+        let now = snapshot.read_at;
         let needs_inventory = snapshot.evaluate(now, &BTreeMap::new(), None, |all| {
             // Even with no current assignments an unreplicated link may exist.
             let mut needed = all.is_empty();
@@ -655,8 +663,12 @@ impl Writer {
         }
         let inventory = evidence::users(&session.policy, &inventory);
 
-        let now = duration_from_epoch_now();
-        let snapshot = Snapshot::read_at(&mut self.check(session).await?, destination, now)?;
+        let snapshot = Snapshot::read_at(
+            &mut self.check(session).await?,
+            destination,
+            duration_from_epoch_now(),
+        )?;
+        let now = snapshot.read_at;
         report.complete = inventory.is_some();
         report.unresolved = inventory
             .as_deref()
@@ -734,9 +746,12 @@ impl Writer {
 
     /// After a create was linked, suspend its User if the person no longer qualifies.
     async fn settle_removed(&self, session: &Session, id: Uuid) -> Result<Option<Status>, Stopped> {
-        let now = duration_from_epoch_now();
-        let snapshot =
-            Snapshot::read_at(&mut self.check(session).await?, session.destination, now)?;
+        let snapshot = Snapshot::read_at(
+            &mut self.check(session).await?,
+            session.destination,
+            duration_from_epoch_now(),
+        )?;
+        let now = snapshot.read_at;
         let removed = snapshot.evaluate(now, &BTreeMap::new(), None, |mut all| {
             all.remove(&id)
                 .is_some_and(|found| found.eligibility == Eligibility::ConfirmedRemoval)
@@ -1044,9 +1059,12 @@ impl Writer {
         inventory: Option<&[User]>,
     ) -> Result<bool, Stopped> {
         let id = row.external_id();
-        let now = duration_from_epoch_now();
-        let snapshot =
-            Snapshot::read_at(&mut self.check(session).await?, session.destination, now)?;
+        let snapshot = Snapshot::read_at(
+            &mut self.check(session).await?,
+            session.destination,
+            duration_from_epoch_now(),
+        )?;
+        let now = snapshot.read_at;
         let last = row.attempts.last().ok_or(OperationError::InvalidState)?;
         let eligible =
             snapshot.evaluate(now, &BTreeMap::from([(id, observed)]), inventory, |all| {

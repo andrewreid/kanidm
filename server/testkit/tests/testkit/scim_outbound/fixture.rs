@@ -114,6 +114,8 @@ pub struct Behaviour {
     pub round_date_up: bool,
     /// Fail to return a single User.
     pub fail_reads: bool,
+    /// Fail only this User's single-resource reads.
+    pub failed_read_id: Option<String>,
     /// Keep aliases, instead of silently ignoring them.
     pub store_aliases: bool,
     /// Return the User after creating it, and not only its location.
@@ -145,6 +147,7 @@ impl Default for Behaviour {
             etags: Etags::Strong,
             round_date_up: false,
             fail_reads: false,
+            failed_read_id: None,
             store_aliases: true,
             return_created_user: true,
             lower_case_names: false,
@@ -434,7 +437,12 @@ impl State {
             return Err(error(StatusCode::NOT_FOUND));
         }
         match *request.method() {
-            Method::GET if self.behaviour.fail_reads => Err(error(StatusCode::SERVICE_UNAVAILABLE)),
+            Method::GET
+                if self.behaviour.fail_reads
+                    || self.behaviour.failed_read_id.as_ref() == Some(&id) =>
+            {
+                Err(error(StatusCode::SERVICE_UNAVAILABLE))
+            }
             Method::GET => Ok(self.user_response(StatusCode::OK, &id, &base)),
             Method::PATCH => {
                 let etag = self.etag(&id);

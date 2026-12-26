@@ -748,7 +748,7 @@ async fn shutdown_between_inventory_pages_leaves_health_unchanged(server: &Query
             let read_page = checked.fetch_add(1, Ordering::SeqCst) == 4;
             async move {
                 if read_page {
-                    stop.run(async {}).await;
+                    stop.stop_requests();
                 }
                 current_operator(&current).await
             }
@@ -761,4 +761,82 @@ async fn shutdown_between_inventory_pages_leaves_health_unchanged(server: &Query
     assert_eq!(lab.proxy.events().len(), requests + 1);
     assert_eq!(health(&lab).await, before);
     assert_eq!(lab.forwarded("PATCH"), 0);
+}
+
+#[qs_test]
+async fn final_send_gate_checks_expiry_after_waiting_for_authority(server: &QueryServer) {
+    let lab = Lab::start(server, Behaviour::default()).await;
+    lab.pass().await;
+    lab.modify(
+        SAM,
+        Modify::Set(
+            Attribute::DisplayName,
+            ValueSetUtf8::new("A new display name".to_string()),
+        ),
+    )
+    .await;
+    let actor = lab.operator().await;
+    let revision = lab.revision().await;
+    let mut tx = write(server).await;
+    let MutationResult::Dispatch(request) =
+        admin::mutate(&mut tx, &actor, mutation(super::retry(revision)), |id| {
+            lab.writer.local_activation(id)
+        })
+        .unwrap()
+    else {
+        unreachable!()
+    };
+    drop(tx);
+    let writes = Arc::new(AtomicUsize::new(0));
+    let after_prepare = Arc::new(AtomicUsize::new(0));
+    let observed = writes.clone();
+    let current = server.clone();
+    let reply = lab
+        .writer
+        .dispatch_before_write(
+            request,
+            move || {
+                let current = current.clone();
+                let wait = observed.load(Ordering::SeqCst) >= 2
+                    && after_prepare.fetch_add(1, Ordering::SeqCst) == 1;
+                async move {
+                    // Preparation has committed its intent. The final authority callback waits
+                    // across a new expiry boundary before allowing the read transaction.
+                    if wait {
+                        let until = duration_from_epoch_now() + Duration::from_millis(100);
+                        {
+                            let mut tx = write(&current).await;
+                            tx.internal_modify_uuid(
+                                SAM,
+                                &ModifyList::new_list(vec![Modify::Set(
+                                    Attribute::AccountExpire,
+                                    ValueSetDateTime::new(OffsetDateTime::UNIX_EPOCH + until),
+                                )]),
+                            )
+                            .unwrap();
+                            tx.commit().unwrap();
+                        }
+                        tokio::time::sleep(
+                            until.saturating_sub(duration_from_epoch_now())
+                                + Duration::from_millis(20),
+                        )
+                        .await;
+                    }
+                    current_operator(&current).await
+                }
+            },
+            move || {
+                writes.fetch_add(1, Ordering::SeqCst);
+                async { Ok(()) }
+            },
+        )
+        .await;
+    assert!(matches!(reply, Ok(Reply::Reconciled)));
+    let row = lab.row(STAFF_ID).await.unwrap();
+    assert!(row.attempts.iter().any(|attempt| matches!(
+        (&attempt.request, &attempt.outcome),
+        (Request::UpdateDisplayName { .. }, Outcome::NotSent)
+    )));
+    assert_eq!(active(&Some(row)), Some(false));
+    assert_eq!(lab.forwarded("PATCH"), 1);
 }

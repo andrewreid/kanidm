@@ -141,6 +141,8 @@ impl Plan {
             }
         }
 
+        let retry_at = report.read_retry_at.map(|until| until.min(now + FULL_SCAN));
+        let deferred = retry_at.is_some_and(|until| until > now);
         let changed = std::mem::take(&mut self.changed);
         let failed = report.stopped.as_ref().is_some_and(Stopped::is_transient);
         if let Some(Stopped::Quarantined(until)) = report.stopped {
@@ -151,12 +153,12 @@ impl Plan {
                 .saturating_mul(1 << self.failures.min(16))
                 .min(MAX_RETRY);
             self.failures = self.failures.saturating_add(1);
-            self.blocked = (failed || report.incomplete_read) && !changed;
+            self.blocked = (failed || deferred) && !changed;
             next = next.min(now + delay);
         } else {
             self.failures = 0;
         }
-        if let Some(until) = report.read_retry_at {
+        if let Some(until) = retry_at {
             next = next.max(until);
         }
         if std::mem::take(&mut self.again) && !self.blocked {
@@ -167,6 +169,12 @@ impl Plan {
 }
 
 impl Writer {
+    #[cfg(test)]
+    #[allow(dead_code)] // Exercised by the library's TLS operation tests.
+    pub(crate) fn stop_requests(&self) {
+        self.shutting_down.store(true, Ordering::Relaxed);
+    }
+
     pub fn monitor(&self) -> Monitor {
         self.monitor
             .lock()
@@ -431,7 +439,7 @@ mod tests {
     }
 
     #[test]
-    fn incomplete_reads_back_off_without_waiting_for_full_scan_or_commits() {
+    fn incomplete_reads_back_off_but_permit_commits_without_a_provider_deadline() {
         let revision = Uuid::new_v4();
         let mut plan = Plan::new(revision, NOW);
         let mut report = Report {
@@ -441,12 +449,17 @@ mod tests {
         plan.finish(&report, NOW);
         assert_eq!(plan.at, NOW + FIRST_RETRY);
         plan.wake(revision, CheckState::default(), NOW);
-        assert_eq!(plan.at, NOW + FIRST_RETRY);
+        assert_eq!(plan.at, NOW);
         report.read_retry_at = Some(NOW + Duration::from_secs(120));
         plan.finish(&report, NOW);
         assert_eq!(plan.at, NOW + Duration::from_secs(120));
         plan.wake(revision, CheckState::default(), NOW);
         assert_eq!(plan.at, NOW + Duration::from_secs(120));
+        report.read_retry_at = Some(NOW + Duration::from_secs(604_800));
+        plan.finish(&report, NOW);
+        assert_eq!(plan.at, NOW + FULL_SCAN);
+        plan.wake(revision, CheckState::default(), NOW);
+        assert_eq!(plan.at, NOW + FULL_SCAN);
         plan.finish(&Report::default(), NOW);
         assert_eq!(plan.failures, 0);
         assert_eq!(plan.at, NOW + FULL_SCAN);

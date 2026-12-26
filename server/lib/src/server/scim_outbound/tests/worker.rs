@@ -566,6 +566,8 @@ async fn failed_pre_suspension_read_retries_when_due_without_another_commit(serv
     let lab = Lab::start(server, Behaviour::default()).await;
     lab.pass().await;
     lab.leave_consulting().await;
+    // Consume the already committed removal wake before measuring timer-only recovery.
+    lab.server.scim_outbound_wake().notified().await;
     lab.fixture
         .set_behaviour(|behaviour| behaviour.fail_reads = true);
     let writer = Arc::new(writer(&lab.server, &lab.ca));
@@ -605,6 +607,79 @@ async fn failed_pre_suspension_read_retries_when_due_without_another_commit(serv
     })
     .await
     .unwrap();
+    stop.send(()).unwrap();
+    task.await.unwrap();
+    assert_eq!(lab.forwarded("PATCH"), 1);
+}
+
+#[qs_test]
+async fn one_failed_user_read_does_not_delay_another_persons_removal(server: &QueryServer) {
+    const ROBIN: Uuid = uuid!("a2b6cc4a-4259-4699-8439-49928631cdd1");
+    let lab = Lab::start(server, Behaviour::default()).await;
+    let mut tx = write(server).await;
+    tx.internal_create(vec![crate::server::access::scim_outbound::person(
+        ROBIN, "robin",
+    )])
+    .unwrap();
+    tx.internal_modify_uuid(
+        STAFF_GROUP,
+        &ModifyList::new_list(vec![m_pres(Attribute::Member, &Value::ReferN(ROBIN))]),
+    )
+    .unwrap();
+    tx.commit().unwrap();
+    lab.pass().await;
+    let robin = assignment_id(DEST, ROBIN, STAFF);
+    let failed = provider_id(&lab.row(CONSULTING_ID).await);
+    lab.leave_consulting().await;
+    lab.server.scim_outbound_wake().notified().await;
+    lab.fixture
+        .set_behaviour(|behaviour| behaviour.failed_read_id = Some(failed));
+    let writer = Arc::new(writer(&lab.server, &lab.ca));
+    let (stop, shutdown) = tokio::sync::oneshot::channel();
+    let running = writer.clone();
+    let task = tokio::spawn(async move {
+        running
+            .run(async {
+                let _ = shutdown.await;
+            })
+            .await;
+    });
+    tokio::time::timeout(Duration::from_secs(15), async {
+        while !writer
+            .monitor()
+            .destinations
+            .get(&DEST)
+            .is_some_and(|state| state.finished_at.is_some())
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(is_pending(&lab.row(CONSULTING_ID).await));
+    assert_eq!(active(&lab.row(robin).await), Some(true));
+    let revision = Config::read(&mut server.read().await.unwrap(), DEST)
+        .unwrap()
+        .revision;
+    lab.modify(
+        STAFF_GROUP,
+        m_remove(Attribute::Member, &PartialValue::Refer(ROBIN)),
+    )
+    .await;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while active(&lab.row(robin).await) != Some(false) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        Config::read(&mut server.read().await.unwrap(), DEST)
+            .unwrap()
+            .revision,
+        revision
+    );
+    assert!(is_pending(&lab.row(CONSULTING_ID).await));
     stop.send(()).unwrap();
     task.await.unwrap();
     assert_eq!(lab.forwarded("PATCH"), 1);
