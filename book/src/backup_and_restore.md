@@ -72,8 +72,10 @@ docker start <container name>
 ```
 
 Restoration is the reverse process where you copy the entire folder back into place. Isolate the restored copy before
-starting any service, then [mark the physical copy](#dcr-recovery-after-restore-or-a-physical-copy) before its first
-boot.
+starting any service. With all database processes stopped, run `database mark-scim-restored` as the database owner
+and follow the [outbound SCIM copy-isolation procedure](developers/designs/scim_outbound.md#full-host-copy-rehearsal).
+Also [mark the physical copy for DCR](#dcr-recovery-after-restore-or-a-physical-copy) with `database dcr-recovery mark-copy
+--attest-isolated` before its first boot. These are separate containment steps; neither command replaces the other.
 
 ## DCR recovery after restore or a physical copy
 

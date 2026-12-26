@@ -3543,6 +3543,37 @@ impl<'a> PreparedQueryServerWriteTransaction<'a> {
 #[cfg(test)]
 mod tests {
 
+    #[qs_test]
+    async fn prepared_outer_publication_precedes_outbound_wake(server: &QueryServer) {
+        use futures::FutureExt;
+        let wake = server.scim_outbound_wake();
+        // Drain the notification from the server's initialisation transaction.
+        let _ = wake.notified().now_or_never();
+        let mut tx = server.write(duration_from_epoch_now()).await.unwrap();
+        tx.internal_modify_uuid(
+            UUID_IDM_ADMIN,
+            &ModifyList::new_purge_and_set(
+                Attribute::DisplayName,
+                Value::new_utf8s("Administrator"),
+            ),
+        )
+        .unwrap();
+        let prepared = tx.prepare().unwrap();
+        let mut published = false;
+        prepared
+            .commit_with(|| {
+                assert!(wake.notified().now_or_never().is_none());
+                published = true;
+            })
+            .unwrap();
+        assert!(published);
+        assert!(wake.notified().now_or_never().is_some());
+        tokio::time::timeout(Duration::from_secs(1), server.read())
+            .await
+            .unwrap()
+            .unwrap();
+    }
+
     #[tokio::test]
     async fn normal_constructor_cannot_inherit_dcr_fixture_capability() {
         use crate::idm::oauth2::dynamic::{fixtures, installed};

@@ -1793,9 +1793,9 @@ async fn eligibility_is_an_additional_check(idms: &IdmServer, _delayed: &mut Idm
     ));
 }
 
-/// A shared directory change must publish grant revocation before waking the SCIM writer.
+/// Aborted directory changes stay silent; committed changes revoke grants and wake SCIM.
 #[qs_test(oauth2_dcr_test_fixture = true)]
-async fn eligibility_revocation_publishes_before_outbound_wake(server: &QueryServer) {
+async fn eligibility_revocation_commits_with_outbound_wake(server: &QueryServer) {
     let ct = duration_from_epoch_now();
     let idms = replica(server).await;
     let logins = setup(&idms, ct).await;

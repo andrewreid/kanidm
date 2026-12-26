@@ -801,7 +801,7 @@ async fn oauth2_fixture_router_with_state(
     let state = ServerState {
         status_ref: StatusActor::start(),
         qe_w_ref: writer,
-        qe_r_ref: QueryServerReadV1::start_static(idms, ldap),
+        qe_r_ref: QueryServerReadV1::start_static(idms, ldap, None),
         jws_signer: JwsHs256Signer::generate_hs256().unwrap(),
         trust_x_forward_for_ips: None,
         csp_header: HeaderValue::from_static("default-src 'self'"),
