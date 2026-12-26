@@ -31,6 +31,7 @@ const Rule = v.strictObject({
 const Rules = v.record(Id, Rule);
 const Access = v.object({
   configure: v.boolean(),
+  enable: v.boolean(),
   endpoint: v.boolean(),
   group: v.boolean(),
   routing: v.boolean(),

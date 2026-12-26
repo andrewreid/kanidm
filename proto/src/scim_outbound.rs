@@ -258,6 +258,8 @@ pub enum Command {
 #[derive(Debug, Serialize, Deserialize)]
 pub struct EffectiveAccess {
     pub configure: bool,
+    /// The saved-rule visibility/evidence needed for enable and recovery review.
+    pub enable: bool,
     pub endpoint: bool,
     pub group: bool,
     pub routing: bool,
