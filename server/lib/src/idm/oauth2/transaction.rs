@@ -392,15 +392,17 @@ impl IdmServerProxyReadTransaction<'_> {
             }) => Ok(AuthoriseStep::Consent {
                 client_name,
                 account: maybe_ident.try_into()?,
-                scopes,
+                // The scopes decide this when claims are issued. The PII scopes don't have it if
+                // the request was not for OpenID Connect.
                 email: maybe_ident
-                    .filter(|_| pii_scopes.contains(OAUTH2_SCOPE_EMAIL))
+                    .filter(|_| scopes.contains(OAUTH2_SCOPE_EMAIL))
                     .and_then(|ident| ident.get_user_entry())
                     .and_then(|entry| {
                         entry
                             .get_ava_mail_primary(Attribute::Mail)
                             .map(str::to_string)
                     }),
+                scopes,
                 pii_scopes,
                 consent_token,
             }),

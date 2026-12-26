@@ -201,7 +201,7 @@ pub(crate) async fn recover_post(
 #[utoipa::path(
     post,
     path = "/v1/account_request/_verify_info",
-    request_body = String,
+    request_body(content = String, content_type = APPLICATION_JSON),
     responses(
         (status = 200, body=SignupInfo, content_type=APPLICATION_JSON),
         (status = 404, description = "The token is not known, or was used"),
@@ -233,7 +233,7 @@ pub(crate) async fn verify_info_post(
 #[utoipa::path(
     post,
     path = "/v1/account_request/_verify",
-    request_body = String,
+    request_body(content = String, content_type = APPLICATION_JSON),
     responses(
         (status = 200, body=CUIntentToken, content_type=APPLICATION_JSON),
         (status = 404, description = "The token is not known, or was used"),

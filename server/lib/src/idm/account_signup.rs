@@ -5,6 +5,7 @@ use crate::{
 };
 use crypto_glue::{s256::Sha256, traits::Digest};
 use kanidm_proto::v1::OutboundMessage;
+use time::OffsetDateTime;
 
 pub struct AccountSignupRequestEvent {
     // Who initiated this? By default I think
@@ -37,6 +38,26 @@ impl AccountSignupVerifyEvent {
             ident: Identity::account_request(),
             intent_id,
         }
+    }
+}
+
+/// Expired requests remain until they are next purged. They must not be usable in the meantime.
+fn check_not_expired(
+    signup_entry: &EntrySealedCommitted,
+    ct: Duration,
+) -> Result<(), OperationError> {
+    let delete_after = signup_entry
+        .get_ava_single_datetime(Attribute::DeleteAfter)
+        .ok_or_else(|| {
+            error!("account signup request missing attribute DeleteAfter");
+            OperationError::InvalidState
+        })?;
+
+    if delete_after > OffsetDateTime::UNIX_EPOCH + ct {
+        Ok(())
+    } else {
+        security_info!("Account signup request has expired");
+        Err(OperationError::NoMatchingEntries)
     }
 }
 
@@ -135,6 +156,7 @@ impl IdmServerProxyWriteTransaction<'_> {
         ]));
 
         let signup_entry = self.qs_write.ident_search_single(&ident, filter)?;
+        check_not_expired(&signup_entry, self.qs_write.get_curtime())?;
 
         debug!(?signup_entry);
 
@@ -201,6 +223,7 @@ impl IdmServerProxyReadTransaction<'_> {
     pub fn account_signup_display(
         &mut self,
         asde: AccountSignupDisplayEvent,
+        ct: Duration,
     ) -> Result<AccountSignupDisplay, OperationError> {
         // If the feature is not enabled, error.
         if !self.qs_read.get_feature_account_signup_config().enabled {
@@ -218,6 +241,7 @@ impl IdmServerProxyReadTransaction<'_> {
         ]));
 
         let signup_entry = self.qs_read.ident_search_single(&ident, filter)?;
+        check_not_expired(&signup_entry, ct)?;
 
         debug!(?signup_entry);
 
@@ -300,7 +324,7 @@ mod tests {
         };
 
         let result = read_txn
-            .account_signup_display(account_signup_display)
+            .account_signup_display(account_signup_display, ct)
             .unwrap_err();
 
         assert_eq!(result, OperationError::AS0003FeatureDisabled);
@@ -395,13 +419,27 @@ mod tests {
         };
 
         let account_details = read_txn
-            .account_signup_display(account_signup_display)
+            .account_signup_display(account_signup_display, ct)
             .expect("Failed to view signup request");
 
         assert_eq!(&account_details.username, TESTPERSON_NAME);
         assert_eq!(&account_details.display_name, TESTPERSON_DISPLAY_NAME);
 
+        // It can't be used after the time that the email states, even if it still exists.
+        let expired = ct + DEFAULT_ACCOUNT_SIGNUP_RETENTION;
+        let result = read_txn
+            .account_signup_display(AccountSignupDisplayEvent::new(intent_id.clone()), expired);
+        assert!(matches!(result, Err(OperationError::NoMatchingEntries)));
+
         drop(read_txn);
+
+        let mut write_txn = idms.proxy_write(expired).await.unwrap();
+        assert_eq!(
+            write_txn
+                .account_signup_request_verify(AccountSignupVerifyEvent::new(intent_id.clone())),
+            Err(OperationError::NoMatchingEntries)
+        );
+        drop(write_txn);
 
         // Now use the intent_id to complete the signup.
         let mut write_txn = idms.proxy_write(ct).await.unwrap();

@@ -424,7 +424,8 @@ impl QueryServerReadV1 {
             &mut idms_prox_read.qs_read,
         )?;
 
-        let entries = idms_prox_read.qs_read.search(&search)?;
+        // This leaves out the image if the caller may see the entry but not this attribute.
+        let entries = idms_prox_read.qs_read.search_ext(&search)?;
         Ok(entries
             .first()
             .and_then(|entry| entry.get_ava_single_image(Attribute::Image)))

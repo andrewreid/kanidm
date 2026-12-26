@@ -712,6 +712,7 @@ when the user submits the form, and a new one if it could not solve it within 20
 The request body of `_verify_info`, `_verify` and `_revoke_intent` is the token as a JSON string, as it already is for
 `/v1/credential/_exchange_intent`.
 
+- A token can't be used after the time that the email states, even if the request has not been purged yet.
 - `_verify_info` returns `{"username": "…", "display_name": "…"}` and changes nothing.
 - `_verify` creates the account and returns the existing `CUIntentToken`, which the client exchanges to let the user set
   their credentials. The request has reserved the username and email address until then, so nobody else can have taken

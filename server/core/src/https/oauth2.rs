@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::{errors::WebError, middleware::KOpId, ServerState};
+use super::{errors::WebError, generic::image_response, middleware::KOpId, ServerState};
 use crate::config::ServerRole;
 use crate::https::extractors::{AuthorisationHeaders, VerifiedClientInformation};
 use axum::{
@@ -81,12 +81,7 @@ pub(crate) async fn oauth2_image_get(
         .await;
 
     match res {
-        Ok(Some(image)) => (
-            StatusCode::OK,
-            [(CONTENT_TYPE, image.filetype.as_content_type_str())],
-            image.contents,
-        )
-            .into_response(),
+        Ok(Some(image)) => image_response(image),
         Ok(None) => {
             warn!(?rs_name, "No image set for OAuth2 client");
             (StatusCode::NOT_FOUND, "").into_response()

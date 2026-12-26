@@ -13,7 +13,7 @@ use crypto_glue::{
 use kanidm_client::{KanidmClient, StatusCode};
 use kanidm_proto::{
     internal::{CUIntentToken, CURequest, CUSessionToken, CUStatus, ImageType, ImageValue},
-    v1::OutboundMessage,
+    v1::{Entry, OutboundMessage},
 };
 use kanidmd_core::config::ServerRole;
 use kanidmd_testkit::{
@@ -270,8 +270,20 @@ async fn test_account_request_signup(rsclient: &KanidmClient) {
     let solution = challenge.solve(NEW_EMAIL);
 
     // None of these send an email, and none of the responses say so.
-    let mut later = solution.clone();
-    later["timestamp_hex"] = json!("0000000000000000");
+    let mut other_time = solution.clone();
+    other_time["timestamp_hex"] = json!("0000000000000000");
+    let expired = Challenge {
+        timestamp_hex: hex::encode(
+            u64::from_str_radix(&challenge.timestamp_hex, 16)
+                .map(|time| time - 60_000)
+                .expect("Invalid timestamp")
+                .to_be_bytes(),
+        ),
+        cookie: challenge.cookie.clone(),
+        nonce: challenge.nonce.clone(),
+        ..challenge
+    }
+    .solve(NEW_EMAIL);
     for (cookie, body) in [
         // Without the cookie, for another address or time, or without a solution.
         (None, signup(NEW_USERNAME, NEW_EMAIL, solution.clone())),
@@ -279,7 +291,9 @@ async fn test_account_request_signup(rsclient: &KanidmClient) {
             cookie,
             signup(NEW_USERNAME, "b@example.com", solution.clone()),
         ),
-        (cookie, signup(NEW_USERNAME, NEW_EMAIL, later)),
+        (cookie, signup(NEW_USERNAME, NEW_EMAIL, other_time)),
+        // Correct, but a minute old.
+        (cookie, signup(NEW_USERNAME, NEW_EMAIL, expired)),
         // Details that can't be used.
         (cookie, signup("Not A Name", NEW_EMAIL, solution.clone())),
         (
@@ -544,6 +558,39 @@ async fn test_oauth2_client_image(rsclient: &KanidmClient) {
     assert_eq!(get(None).await.status(), StatusCode::UNAUTHORIZED);
     assert_eq!(get(Some(&bearer)).await.status(), StatusCode::NOT_FOUND);
 
+    // Access to the application is not access to its image.
+    let profile: Entry = serde_json::from_value(json!({
+        "attrs": {
+            "class": [
+                "access_control_profile", "access_control_search",
+                "access_control_receiver_group", "access_control_target_scope"
+            ],
+            "name": ["applications_without_images"],
+            "description": ["Read the names of applications"],
+            "acp_receiver_group": ["test_group"],
+            "acp_targetscope": ["{\"eq\":[\"class\",\"oauth2_resource_server\"]}"],
+            "acp_search_attr": ["class", "name", "uuid"],
+        }
+    }))
+    .expect("Invalid access profile");
+    rsclient
+        .auth_simple_password(ADMIN_TEST_USER, ADMIN_TEST_PASSWORD)
+        .await
+        .expect("Failed to log in");
+    rsclient
+        .create(vec![profile])
+        .await
+        .expect("Failed to allow reading names");
+    let application = format!("/v1/oauth2/{TEST_INTEGRATION_RS_ID}");
+    let response = browser.send(Method::GET, &application, Some(&bearer)).await;
+    let application: Value = response.json().await.expect("Invalid application");
+    assert_eq!(
+        application["attrs"]["name"],
+        json!([TEST_INTEGRATION_RS_ID])
+    );
+    assert_eq!(get(Some(&bearer)).await.status(), StatusCode::NOT_FOUND);
+    login_idm_admin(rsclient).await;
+
     rsclient
         .idm_oauth2_rs_update_scope_map(TEST_INTEGRATION_RS_ID, "test_group", vec!["openid"])
         .await
@@ -551,6 +598,10 @@ async fn test_oauth2_client_image(rsclient: &KanidmClient) {
     let response = get(Some(&bearer)).await;
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(response.headers()["content-type"], "image/svg+xml");
-    assert!(response.headers().contains_key("content-security-policy"));
+    // It can't run scripts, or be a page of this site, if somebody opens its address.
+    let policy = response.headers()["content-security-policy"]
+        .to_str()
+        .expect("Invalid policy");
+    assert!(policy.contains("default-src 'none'") && policy.ends_with("; sandbox"));
     assert_eq!(response.bytes().await.expect("No image"), contents);
 }

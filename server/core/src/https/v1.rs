@@ -1383,6 +1383,7 @@ pub async fn account_user_auth_token_delete(
     responses(
         (status=200), // TODO: define response
         ApiResponseWithout200,
+        (status = 404, description = "The token is not known to this server"),
     ),
     security(("token_jwt" = [])),
     tag = "credential",
@@ -1417,6 +1418,7 @@ fn credential_session_error(err: OperationError) -> WebError {
     responses(
         (status=200), // TODO: define response
         ApiResponseWithout200,
+        (status = 409, description = "The credential update session has ended, or can't do this now"),
     ),
     security(("token_jwt" = [])),
     tag = "credential",
@@ -1440,6 +1442,7 @@ pub async fn credential_update_status(
     responses(
         (status=200, body=CUStatus), // TODO: define response
         ApiResponseWithout200,
+        (status = 409, description = "The credential update session has ended, or can't do this now"),
     ),
     security(("token_jwt" = [])),
     tag = "credential",
@@ -1492,6 +1495,7 @@ pub async fn credential_update_update(
     path = "/v1/credential/_commit",
     responses(
         DefaultApiResponse,
+        (status = 409, description = "The credential update session has ended, or can't do this now"),
     ),
     security(("token_jwt" = [])),
     tag = "credential",
@@ -1515,6 +1519,7 @@ pub async fn credential_update_commit(
     request_body=CUSessionToken,
     responses(
         DefaultApiResponse,
+        (status = 409, description = "The credential update session has ended, or can't do this now"),
     ),
     security(("token_jwt" = [])),
     tag = "credential",
@@ -1535,7 +1540,7 @@ pub async fn credential_update_cancel(
 #[utoipa::path(
     post,
     path = "/v1/credential/_revoke_intent",
-    request_body = String,
+    request_body(content = String, content_type = APPLICATION_JSON),
     responses(
         DefaultApiResponse,
         (status = 404, description = "The token is not known, or was used or revoked before"),

@@ -369,6 +369,14 @@ async fn test_authorise_consent_email(rsclient: &KanidmClient) {
         .expect("Failed to set mail");
     assert_eq!(window.next(tx).await["email"], NOT_ADMIN_TEST_EMAIL);
 
+    // An access token for this scope discloses it, even if the request is not for OpenID Connect.
+    let tx = window
+        .begin(&AuthRequest::new().set("scope", "email"))
+        .await;
+    let step = window.next(tx).await;
+    assert_eq!(step["step"], "consent", "{step}");
+    assert_eq!(step["email"], NOT_ADMIN_TEST_EMAIL);
+
     // An application that doesn't ask for the address doesn't receive it.
     let tx = window.begin(&AuthRequest::new()).await;
     let step = window.next(tx).await;
