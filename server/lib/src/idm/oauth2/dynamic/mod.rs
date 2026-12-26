@@ -347,12 +347,13 @@ fn parse_callback(uri: &str) -> Option<Url> {
         .then_some(url)
 }
 
-/// People see this at consent, so it can't have characters that hide or reorder other text.
+/// Bound consent labels and reject controls plus known invisible/bidirectional formatting.
+/// This is a limited formatting filter, not a general Unicode confusable detector.
 fn parse_label(label: &str) -> Result<Option<String>, RegistrationError> {
     let label = label.trim();
     let is_unsafe = |c: char| {
         c.is_control()
-            || matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
+            || matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{061c}' | '\u{00ad}' | '\u{180e}' | '\u{e0000}'..='\u{e007f}')
     };
     if label.chars().count() > MAX_LABEL_LEN || label.chars().any(is_unsafe) {
         return Err(RegistrationError::InvalidClientMetadata(
@@ -1241,7 +1242,15 @@ impl IdmServerProxyReadTransaction<'_> {
             .rs_set_get(client_id)
             .map(|o2rs| (o2rs.uuid, o2rs.iss.clone()))
             .ok_or(OperationError::NoMatchingEntries)?;
-        let registration_endpoint = Policy::read(&mut self.qs_read, parent)?.map(|_| {
+        // Only a single enabled generation can advertise DCR. Read errors,
+        // including invalid storage, still propagate to the caller.
+        let mut policies = Policy::read_all(&mut self.qs_read, parent)?;
+        let policy = if policies.len() == 1 {
+            policies.pop()
+        } else {
+            None
+        };
+        let registration_endpoint = policy.map(|_| {
             let mut endpoint = iss;
             let path = format!("{}/register", endpoint.path());
             endpoint.set_path(&path);

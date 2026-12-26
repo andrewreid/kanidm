@@ -678,7 +678,12 @@ impl IdlSqliteReadTransaction {
     pub(in crate::be) fn open_existing_local_metadata(path: &Path) -> Result<Self, OperationError> {
         let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
             .map_err(sqlite_error)?;
-        Self::new(Arc::new(Mutex::new(VecDeque::new())), conn, "main")
+        Self::new(
+            Arc::new(Mutex::new(VecDeque::new())),
+            conn,
+            "main",
+            Arc::new(Publication::default()),
+        )
     }
 
     fn new(
@@ -751,7 +756,12 @@ impl IdlSqliteWriteTransaction {
     pub(in crate::be) fn open_existing_local_metadata(path: &Path) -> Result<Self, OperationError> {
         let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)
             .map_err(sqlite_error)?;
-        Self::new(Arc::new(Mutex::new(VecDeque::new())), conn, "main")
+        Self::new(
+            Arc::new(Mutex::new(VecDeque::new())),
+            conn,
+            "main",
+            Arc::new(Publication::default()),
+        )
     }
 
     fn new(

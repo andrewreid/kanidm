@@ -704,3 +704,156 @@ async fn browser_rejection_expiration_and_uncaptured_v2_never_grant_access() {
     assert!(!response.status().is_success());
     assert!(before == http.fixture.sessions(&http.server).await);
 }
+
+#[tokio::test]
+async fn dynamic_authorisation_resources_fail_before_browser_state_is_stored() {
+    for profile in [DynamicProfile::Interactive, DynamicProfile::BackgroundDpop] {
+        let http = HttpFixture::new().await;
+        let client = http.register(profile).await;
+        let request = http.request(&client);
+        let before = http.fixture.sessions(&http.server).await;
+        for extra in [
+            "&resource=",
+            "&resource=imaps%3A%2F%2Fmail.example.com",
+            "&%72esource=first&resource=second",
+        ] {
+            let api = http.api_get(&request, extra).await;
+            assert_eq!(api.status(), 400);
+            assert_eq!(
+                api.json::<JsonValue>().await.unwrap()["error"],
+                "invalid_target"
+            );
+            let browser = http
+                .client
+                .get(format!(
+                    "{}/oauth2/authorise?{}{}",
+                    http.url,
+                    HttpFixture::query(&request),
+                    extra
+                ))
+                .header("cookie", http.browser_auth())
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(browser.status(), 303);
+            assert!(browser
+                .headers()
+                .get("location")
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .starts_with("/ui/authorise/failed?opid="));
+            assert!(!browser.headers().contains_key("set-cookie"));
+            assert!(before == http.fixture.sessions(&http.server).await);
+        }
+        let api = http
+            .api_json(&request, r#", "resource":"imaps://mail.example.com""#)
+            .await;
+        assert_eq!(api.status(), 400);
+        assert_eq!(
+            api.json::<JsonValue>().await.unwrap()["error"],
+            "invalid_target"
+        );
+        assert!(before == http.fixture.sessions(&http.server).await);
+        let mut manual = http.request("service");
+        manual["redirect_uri"] = json!("https://service.example.com/cb");
+        assert_eq!(
+            http.api_get(&manual, "&resource=first&resource=second")
+                .await
+                .status(),
+            200
+        );
+        assert_eq!(
+            http.api_json(&manual, r#", "resource":"imaps://mail.example.com""#)
+                .await
+                .status(),
+            200
+        );
+        let (_, cookie) = http
+            .browser_begin(&manual, "&resource=imaps%3A%2F%2Fmail.example.com")
+            .await;
+        assert!(!cookie.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn rejection_post_preserves_issuer_location_without_http_redirect() {
+    let http = HttpFixture::new().await;
+    let client = http.register(DynamicProfile::Interactive).await;
+    let request = http.request(&client);
+    let response: JsonValue = http.api_get(&request, "").await.json().await.unwrap();
+    let consent = response["DynamicConsentRequested"]["consent_token"]
+        .as_str()
+        .unwrap();
+    let before = http.fixture.sessions(&http.server).await;
+    for (method, status) in [(reqwest::Method::POST, 200), (reqwest::Method::GET, 302)] {
+        let url = format!("{}/oauth2/authorise/reject", http.url);
+        let builder = http
+            .client
+            .request(method.clone(), url)
+            .bearer_auth(&http.person);
+        let builder = if method == reqwest::Method::POST {
+            builder.form(&[("token", consent)])
+        } else {
+            builder.query(&[("token", consent)])
+        };
+        let response = builder.send().await.unwrap();
+        assert_eq!(response.status(), status);
+        let location = Url::parse(
+            response
+                .headers()
+                .get("location")
+                .unwrap()
+                .to_str()
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(location
+            .query_pairs()
+            .any(|(key, value)| key == "error" && value == "access_denied"));
+        assert!(location
+            .query_pairs()
+            .any(|(key, value)| key == "iss"
+                && value == "https://idm.example.com/oauth2/openid/service"));
+        assert!(before == http.fixture.sessions(&http.server).await);
+    }
+}
+
+#[tokio::test]
+async fn introspection_authentication_challenge_has_basic_realm_and_oauth_error() {
+    let http = HttpFixture::new().await;
+    let now = duration_from_epoch_now();
+    let request = http.fixture.manual_request(&http.server, now).await;
+    let mut tx = http.server.proxy_write(now).await.unwrap();
+    let issued = tx
+        .check_oauth2_token_exchange(&ClientAuthInfo::none(), &request, now)
+        .unwrap();
+    tx.commit().unwrap();
+    let response = http
+        .client
+        .post(format!("{}/v1/oauth2/service/_registration", http.url))
+        .bearer_auth(&http.admin)
+        .json(&Command::IssueIntrospectionCredential)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let before = http.fixture.sessions(&http.server).await;
+    let response = http
+        .client
+        .post(format!("{}/oauth2/token/introspect", http.url))
+        .form(&[("token", issued.access_token.as_str())])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 401);
+    assert_eq!(
+        response.headers().get("www-authenticate").unwrap(),
+        "Basic realm=\"OAuth2 introspection\""
+    );
+    assert_eq!(
+        response.json::<JsonValue>().await.unwrap()["error"],
+        "invalid_client"
+    );
+    assert!(before == http.fixture.sessions(&http.server).await);
+}

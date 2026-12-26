@@ -92,7 +92,6 @@ flate2 = "1.1.9"
 whoami = { workspace = true }
 
 [dev-dependencies]
-tempfile = { workspace = true }
 compact_jwt = { workspace = true, features = ["unsafe_release_without_verify"] }
 futures = { workspace = true }
 kanidmd_lib_macros = { workspace = true }

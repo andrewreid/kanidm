@@ -2768,6 +2768,12 @@ impl IdmServerProxyReadTransaction<'_> {
         // The other parameters are not for the log, such as the state and nonce.
         trace!(?transaction, ?auth_req_ctx);
 
+        // Explicit resource selection is unsupported for dynamic clients. Never
+        // turn that request into the existing unrestricted service grant.
+        if dynamic.is_some() && auth_req.unknown_keys.contains_key("resource") {
+            return Err(Oauth2Error::InvalidTarget);
+        }
+
         if auth_req.response_type != ResponseType::Code {
             admin_warn!("Unsupported OAuth2 response_type (should be 'code')");
             return Err(Oauth2Error::UnsupportedResponseType);

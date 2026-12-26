@@ -244,18 +244,8 @@ impl KeyObjectInternalJwtEs256 {
     }
 
     fn assert_active(&mut self, valid_from: Duration, cid: &Cid) -> Result<(), OperationError> {
-        // A retained key was replaced by a later signer. Only require a signer that works
-        // now, or every later change to the object would add another key for the past.
-        let has_retained = self
-            .all
-            .values()
-            .any(|key| matches!(key.status, InternalJwtEs256Status::Retained { .. }));
-        let valid_from = if has_retained {
-            valid_from.max(cid.ts)
-        } else {
-            valid_from
-        };
-
+        // Assertion time is wall time supplied by the owning transaction. A
+        // Lamport CID can be ahead of it and only records the status change.
         if self.get_valid_signer(valid_from).is_none() {
             // This means there is no active signing key, so we need to create one.
             debug!("no active jwt es256 found, creating a new one ...");
@@ -2065,7 +2055,7 @@ mod tests {
 
         // Later changes to the object assert a signer again. That must not add one for the past.
         key_object
-            .jws_es256_assert(Duration::ZERO, &cid(cutover))
+            .jws_es256_assert(cutover, &cid(cutover))
             .expect("assert");
         assert_eq!(key_object.jws_es256_kid().len(), 3);
 
@@ -2075,6 +2065,47 @@ mod tests {
             .expect("revoke");
         assert!(key_object.jws_verify(&first).is_err());
         assert!(key_object.jws_verify(&second).is_ok());
+        key_object
+            .jws_es256_assert(future, &cid(future))
+            .expect("assert after retained-key revocation");
+        assert_eq!(key_object.jws_es256_kid().len(), 3);
+    }
+
+    #[test]
+    fn test_key_object_internal_es256_replacement_uses_wall_time() {
+        let start = Duration::from_secs(1000);
+        let cutover = Duration::from_secs(2000);
+        let future_cid = Cid::new_count(10000);
+        let provider = Arc::new(KeyProviderInternal::create_test_provider());
+        let mut key_object = provider
+            .create_new_key_object(Uuid::new_v4(), provider.clone())
+            .expect("create");
+        let jws = JwsBuilder::from(vec![0, 1, 2, 3, 4]).build();
+        key_object
+            .jws_es256_assert(start, &Cid::new_count(1000))
+            .expect("assert");
+        key_object
+            .rotate_keys(cutover, &Cid::new_count(1000))
+            .expect("rotate");
+        key_object
+            .jws_es256_retain_replaced(cutover, &Cid::new_count(2000))
+            .expect("retain");
+        let current = key_object.jws_es256_sign(&jws, cutover).expect("sign");
+        key_object
+            .revoke_keys(
+                &BTreeSet::from([current.header().kid.clone().expect("kid")]),
+                &future_cid,
+            )
+            .expect("revoke current");
+        key_object
+            .jws_es256_assert(cutover, &future_cid)
+            .expect("replace current");
+        let replacement = key_object
+            .jws_es256_sign(&jws, cutover)
+            .expect("replacement signs now");
+        assert_ne!(current.header().kid, replacement.header().kid);
+        assert!(key_object.jws_verify(&replacement).is_ok());
+        assert_eq!(key_object.jws_es256_kid().len(), 3);
     }
 
     #[tokio::test]
@@ -2101,6 +2132,83 @@ mod tests {
         let released = key_object.jws_verify(&sig).expect("Unable to validate jws");
 
         assert_eq!(released.payload(), &[0, 1, 2, 3, 4]);
+    }
+
+    #[qs_test(oauth2_dcr_test_fixture = true)]
+    async fn test_dcr_key_assertion_preserves_current_signer_after_retained_revocation(
+        server: &QueryServer,
+    ) {
+        use crate::migration_data::oauth2_dcr::{KEY_ACTION_RETAIN, REGISTRATION};
+        let start = duration_from_epoch_now();
+        let cutover = start + Duration::from_secs(300);
+        let policy = Uuid::new_v4();
+        let jws = JwsBuilder::from(vec![0, 1, 2, 3, 4]).build();
+        let mut tx = server.write(start).await.unwrap();
+        crate::idm::oauth2::dynamic::fixtures::install_schema(&mut tx);
+        tx.internal_create(vec![entry_init!(
+            (Attribute::Class, EntryClass::Object.to_value()),
+            (Attribute::Class, EntryClass::KeyObject.to_value()),
+            (Attribute::Class, EntryClass::KeyObjectJwtEs256.to_value()),
+            (Attribute::Class, Value::new_iutf8n(REGISTRATION)),
+            (Attribute::Uuid, Value::Uuid(policy)),
+            (Attribute::Refers, Value::Refer(UUID_DOMAIN_INFO))
+        )])
+        .unwrap();
+        tx.reload().unwrap();
+        let first = tx
+            .get_key_providers()
+            .get_key_object(policy)
+            .unwrap()
+            .jws_es256_sign(&jws, start)
+            .unwrap();
+        let first_kid = first.header().kid.clone().unwrap();
+        tx.internal_modify_uuid(
+            policy,
+            &ModifyList::new_append(
+                Attribute::KeyActionRotate,
+                Value::new_datetime_epoch(cutover),
+            ),
+        )
+        .unwrap();
+        tx.commit().unwrap();
+
+        let mut tx = server.write(cutover).await.unwrap();
+        tx.internal_modify_uuid(
+            policy,
+            &ModifyList::new_append(Attribute::from(KEY_ACTION_RETAIN), Value::Bool(true)),
+        )
+        .unwrap();
+        tx.reload().unwrap();
+        let second = tx
+            .get_key_providers()
+            .get_key_object(policy)
+            .unwrap()
+            .jws_es256_sign(&jws, cutover)
+            .unwrap();
+        assert_ne!(second.header().kid, first.header().kid);
+        assert_eq!(
+            tx.get_key_providers()
+                .get_key_object(policy)
+                .unwrap()
+                .jws_es256_kid()
+                .len(),
+            2
+        );
+
+        tx.internal_modify_uuid(
+            policy,
+            &ModifyList::new_append(Attribute::KeyActionRevoke, Value::HexString(first_kid)),
+        )
+        .unwrap();
+        tx.reload().unwrap();
+        let current = tx.get_key_providers().get_key_object(policy).unwrap();
+        assert_eq!(current.jws_es256_kid().len(), 2);
+        assert!(current.jws_verify(&first).is_err());
+        assert_eq!(
+            current.jws_es256_sign(&jws, cutover).unwrap().header().kid,
+            second.header().kid
+        );
+        tx.commit().unwrap();
     }
 
     #[qs_test]

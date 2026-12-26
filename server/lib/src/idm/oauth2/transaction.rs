@@ -159,8 +159,17 @@ impl AuthoriseTransaction {
             max_age,
             prompt,
             ui_locales: _,
-            unknown_keys: _,
+            unknown_keys,
         } = request;
+        // Preserve only the presence needed by the dynamic target check before
+        // discarding extensions. Its untrusted value never enters the cookie.
+        let unknown_keys = if is_dynamic(&client_id) && unknown_keys.contains_key("resource") {
+            [("resource".to_string(), serde_json::Value::Null)]
+                .into_iter()
+                .collect()
+        } else {
+            Default::default()
+        };
 
         AuthoriseTransaction {
             id: Uuid::new_v4(),
@@ -182,7 +191,7 @@ impl AuthoriseTransaction {
                 max_age,
                 prompt,
                 ui_locales: Default::default(),
-                unknown_keys: Default::default(),
+                unknown_keys,
             },
         }
     }

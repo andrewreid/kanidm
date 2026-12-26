@@ -1,4 +1,8 @@
-use crate::{migration_data::oauth2_dcr::KEY_ACTION_RETAIN, plugins::Plugin, prelude::*};
+use crate::{
+    migration_data::oauth2_dcr::{KEY_ACTION_RETAIN, REGISTRATION},
+    plugins::Plugin,
+    prelude::*,
+};
 use std::sync::Arc;
 
 pub struct KeyObjectManagement {}
@@ -236,7 +240,18 @@ impl KeyObjectManagement {
                     // Assert that this object has a valid es256 key present. Post revoke, it may NOT
                     // be present. This differs to rotate, in that the assert verifies we have at least
                     // *one* key that is valid in all conditions.
-                    key_object.jws_es256_assert(Duration::ZERO, &txn_cid)?;
+                    // DCR retention deliberately removes earlier private signers.
+                    // Check its current signer at wall time, independently of the
+                    // Lamport revision or the status of superseded keys.
+                    let assert_at = if entry.attribute_equality(
+                        Attribute::Class,
+                        &PartialValue::new_iutf8(REGISTRATION),
+                    ) {
+                        valid_from
+                    } else {
+                        Duration::ZERO
+                    };
+                    key_object.jws_es256_assert(assert_at, &txn_cid)?;
                 }
 
                 if entry.attribute_equality(Attribute::Class, &EntryClass::KeyObjectJwtHs256.into())

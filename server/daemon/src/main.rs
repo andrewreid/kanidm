@@ -703,8 +703,9 @@ async fn start_daemon(opt: KanidmdParser, config: Configuration) -> ExitCode {
         | KanidmdOpt::RecoverAccount { .. }
         | KanidmdOpt::DisableAccount { .. } => None,
         _ => {
-            // A maintenance user can reuse an existing lock. Only the owner of an
-            // existing database should create a persistent lock or a host-copy marker.
+            // Normal startup may use legitimate group or root access to the database.
+            // A maintenance user can reuse an existing lock, but only the database
+            // owner may create one or mark a host copy as restored.
             let can_create = match metadata(database) {
                 Ok(db) => {
                     if offline_local_metadata && !db.is_file() {
@@ -714,6 +715,9 @@ async fn start_daemon(opt: KanidmdParser, config: Configuration) -> ExitCode {
                     #[cfg(unix)]
                     {
                         db.uid() == get_effective_uid()
+                            || (!offline_local_metadata
+                                && (matches!(opt.commands, KanidmdOpt::Server)
+                                    || get_effective_uid() == 0))
                     }
                     #[cfg(not(unix))]
                     {
@@ -735,13 +739,31 @@ async fn start_daemon(opt: KanidmdParser, config: Configuration) -> ExitCode {
                 return ExitCode::FAILURE;
             }
             let klock_path = database.with_extension("klock");
-            let flock = match File::options()
-                .write(true)
-                .create(can_create)
-                .truncate(false)
-                .open(&klock_path)
-            {
-                Ok(flock) => flock,
+            // Discover creation atomically; never unlink a persistent lock or
+            // change ownership of an existing lock opened by another process.
+            let opened = if can_create {
+                match File::options()
+                    .write(true)
+                    .create_new(true)
+                    .open(&klock_path)
+                {
+                    Ok(file) => Ok((file, true)),
+                    Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                        File::options()
+                            .write(true)
+                            .open(&klock_path)
+                            .map(|file| (file, false))
+                    }
+                    Err(error) => Err(error),
+                }
+            } else {
+                File::options()
+                    .write(true)
+                    .open(&klock_path)
+                    .map(|file| (file, false))
+            };
+            let (flock, _created) = match opened {
+                Ok(opened) => opened,
                 Err(err) => {
                     error!(
                         "Unable to open the exclusive lock at {}. Run maintenance as the database owner. If ownership changed, stop all database processes and check the owner and permissions of the database and its lock file. Do not delete the lock file",
@@ -764,6 +786,33 @@ async fn start_daemon(opt: KanidmdParser, config: Configuration) -> ExitCode {
                 }
             };
 
+            #[cfg(unix)]
+            if _created && get_effective_uid() == 0 {
+                // A failed root configtest may precede database creation. Hand
+                // only this new, locked inode to the database/directory owner
+                // so the service user can subsequently open the same lock.
+                let owner = metadata(database).or_else(|error| {
+                    if error.kind() == std::io::ErrorKind::NotFound {
+                        metadata(
+                            database
+                                .parent()
+                                .unwrap_or_else(|| std::path::Path::new(".")),
+                        )
+                    } else {
+                        Err(error)
+                    }
+                });
+                let result = owner.and_then(|owner| {
+                    std::os::unix::fs::fchown(&flock, Some(owner.uid()), Some(owner.gid()))
+                });
+                if let Err(error) = result {
+                    error!(
+                        ?error,
+                        "Unable to preserve database-owner access to the new persistent lock"
+                    );
+                    return ExitCode::FAILURE;
+                }
+            }
             Some(flock)
         }
     };
@@ -1087,7 +1136,10 @@ async fn kanidm_main(config: Configuration, opt: KanidmdParser) -> ExitCode {
             commands: DbCommands::Restore(ropt),
         } => {
             info!("Running in restore mode ...");
-            restore_server_core(&config, &ropt.path).await;
+            if let Err(error) = restore_server_core(&config, &ropt.path).await {
+                error!(?error, "Database restore failed");
+                return ExitCode::FAILURE;
+            }
         }
         KanidmdOpt::Database {
             commands: DbCommands::DcrRecovery { command },

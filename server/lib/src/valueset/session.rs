@@ -973,6 +973,8 @@ impl ValueSetT for ValueSetOauth2Session {
         Some(ScimResolveStatus::Resolved(ScimValueKanidm::from(
             self.map
                 .iter()
+                // An approved but unexchanged code is not an issued session.
+                .filter(|(_, session)| !session.dynamic.as_ref().is_some_and(|grant| grant.pending))
                 .map(|(session_id, session)| ScimOAuth2Session {
                     id: *session_id,
                     parent_id: session.parent,
@@ -2156,6 +2158,68 @@ mod tests {
 ]
         "#;
         crate::valueset::scim_json_reflexive(&vs, data);
+    }
+
+    #[test]
+    fn test_scim_oauth2_sessions_hide_pending_without_changing_storage() {
+        use crate::{be::dbvalue::DbValueSetV2, value::OAuth2DynamicGrant};
+        let pending_id = Uuid::new_v4();
+        let settled_id = Uuid::new_v4();
+        let manual_id = Uuid::new_v4();
+        let resource_server = Uuid::new_v4();
+        let session = |pending| OAuth2Session {
+            state: SessionState::NeverExpires,
+            issued_at: OffsetDateTime::UNIX_EPOCH,
+            parent: Some(UUID_SYSTEM),
+            rs_uuid: resource_server,
+            dynamic: Some(Box::new(OAuth2DynamicGrant {
+                profile: None,
+                eligibility: Some(Default::default()),
+                binding: None,
+                writer: Some(UUID_SYSTEM),
+                client_digest: vec![0; 32],
+                registration: Uuid::new_v4(),
+                generation: Uuid::new_v4(),
+                key_id: "synthetic-key".to_string(),
+                authorised_at: OffsetDateTime::UNIX_EPOCH,
+                scopes: Default::default(),
+                label: Some("Synthetic client".to_string()),
+                pending,
+            })),
+        };
+        let mut values = ValueSetOauth2Session::new(pending_id, session(true));
+        values.push(settled_id, session(false));
+        let mut manual = session(false);
+        manual.dynamic = None;
+        values.push(manual_id, manual);
+        let values: ValueSet = values;
+        let stored = serde_json::to_value(values.to_db_valueset_v2()).unwrap();
+        let visible =
+            serde_json::to_value(values.to_scim_value().unwrap().assume_resolved()).unwrap();
+        let ids: std::collections::BTreeSet<_> = visible
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["id"].as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(
+            ids,
+            std::collections::BTreeSet::from([settled_id.to_string(), manual_id.to_string()])
+        );
+        assert_eq!(values.len(), 3);
+        let DbValueSetV2::Oauth2Session(records) = values.to_db_valueset_v2() else {
+            panic!("wrong valueset")
+        };
+        let restored = ValueSetOauth2Session::from_dbvs2(records).unwrap();
+        assert_eq!(restored.len(), 3);
+        assert_eq!(
+            serde_json::to_value(restored.to_db_valueset_v2()).unwrap(),
+            stored
+        );
+        assert_eq!(
+            serde_json::to_value(restored.to_scim_value().unwrap().assume_resolved()).unwrap(),
+            visible
+        );
     }
 
     #[test]

@@ -264,6 +264,11 @@ describe("dynamic consent", () => {
     { background_access: undefined },
     { unverified_label: "x".repeat(65) },
     { unverified_label: "app\u202e" },
+    { unverified_label: "app\u061c" },
+    { unverified_label: "app\u00ad" },
+    { unverified_label: "app\u180e" },
+    { unverified_label: "app\u{e0000}" },
+    { unverified_label: "app\u{e007f}" },
     { account: ALICE.spn },
     { account: { uuid: ALICE.uuid, spn: "" } },
   ])("refuses an invalid step %j", async (change) => {

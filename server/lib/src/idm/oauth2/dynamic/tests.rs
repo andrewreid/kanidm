@@ -278,7 +278,19 @@ fn labels_are_bounded_text() {
         Ok(Some("Mail <b>app</b>".to_string()))
     );
     assert_eq!(parse_label("  "), Ok(None));
-    for label in ["a\nb", "a\u{202e}b", "a\u{200b}b", &"a".repeat(65)] {
+    assert_eq!(parse_label("メール"), Ok(Some("メール".to_string())));
+    assert!(parse_label(&"a".repeat(MAX_LABEL_LEN)).is_ok());
+    for label in [
+        "a\nb",
+        "a\u{202e}b",
+        "a\u{200b}b",
+        "a\u{061c}b",
+        "a\u{00ad}b",
+        "a\u{180e}b",
+        "a\u{e0000}b",
+        "a\u{e007f}b",
+        &"a".repeat(65),
+    ] {
         assert!(parse_label(label).is_err(), "{label:?}");
     }
 }
@@ -546,6 +558,31 @@ async fn discovery_issuer(idms: &IdmServer, parent: &str, enabled: bool) -> Url 
         );
     }
     oidc.issuer
+}
+
+#[idm_test(oauth2_dcr_test_fixture = true)]
+async fn authorisation_resource_is_denied_without_consent(
+    idms: &IdmServer,
+    _delayed: &mut IdmServerDelayed,
+) {
+    let ct = duration_from_epoch_now();
+    let logins = setup(idms, ct).await;
+    enable(idms, &logins, SERVICE, [SAM], ct).await;
+    let client = register(idms, ct).await;
+    let pkce = PkceS256Secret::default();
+    for value in ["", "imaps://mail.example.com", "not a URI#fragment"] {
+        let mut request = authorisation(&client, "read", &pkce);
+        request
+            .unknown_keys
+            .insert("resource".to_string(), value.into());
+        assert!(matches!(
+            authorise(idms, &logins.sam, &request, ct).await,
+            Err(Oauth2Error::InvalidTarget)
+        ));
+        assert!(own_sessions(idms, &logins.sam, ct).await.is_empty());
+    }
+    let tokens = connect(idms, &logins.sam, &client, ct).await;
+    assert!(is_active(idms, &tokens, ct).await);
 }
 
 #[idm_test(oauth2_dcr_test_fixture = true)]
@@ -2768,6 +2805,17 @@ async fn concurrent_policy_changes_fail_closed(server_a: &QueryServer, server_b:
         let request = authorisation(&client_id, "read", &pkce);
         assert!(authorise(server, &logins.sam, &request, ct).await.is_err());
         assert!(is_active(server, &manual, ct).await);
+        let mut tx = server.proxy_read().await.unwrap();
+        let oidc = tx.oauth2_openid_discovery_effective("service").unwrap();
+        assert!(oidc.registration_endpoint.is_none());
+        assert_eq!(oidc.authorization_response_iss_parameter_supported, None);
+        let metadata = tx.oauth2_rfc8414_metadata_effective("service").unwrap();
+        assert!(metadata.registration_endpoint.is_none());
+        assert_eq!(
+            metadata.authorization_response_iss_parameter_supported,
+            None
+        );
+        drop(tx);
         // The administrator can see what to disable.
         let status = status(server, &logins, ct).await;
         assert!(status.policy.is_none());

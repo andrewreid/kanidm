@@ -468,3 +468,111 @@ fn precommit_storage_failure_never_reports_mutation_success() {
     assert_eq!(bytes(path), before);
     assert_eq!(status(path), held);
 }
+
+#[cfg(unix)]
+#[test]
+fn normal_server_restarts_preserve_the_lock_inode() {
+    use std::os::unix::fs::MetadataExt;
+    let dir = setup();
+    let path = dir.path();
+    assert!(run(path, &["cert-generate"]));
+    assert!(run(path, &["configtest"]));
+    let lock = path.join("kanidm.klock");
+    let inode = fs::metadata(&lock).unwrap().ino();
+    for _ in 0..2 {
+        let server = start_server(path);
+        assert_eq!(fs::metadata(&lock).unwrap().ino(), inode);
+        assert!(!run(path, &MARK));
+        drop(server);
+        assert_eq!(fs::metadata(&lock).unwrap().ino(), inode);
+    }
+}
+
+#[test]
+fn unavailable_restore_input_fails_without_replacing_data_or_dcr_metadata() {
+    let dir = setup();
+    let path = dir.path();
+    for existing in [false, true] {
+        if existing {
+            assert!(run(path, &["cert-generate"]));
+            assert!(run(path, &["configtest"]));
+            mark(path);
+        }
+        for input in [path.join("missing.json.gz"), path.to_path_buf()] {
+            let database = path.join("kanidm.db");
+            let before = fs::read(&database).ok();
+            let held = existing.then(|| status(path));
+            let output = cli(path)
+                .args(["database", "restore"])
+                .arg(input)
+                .output()
+                .unwrap();
+            assert!(!output.status.success());
+            assert_eq!(fs::read(&database).ok(), before);
+            if let Some(held) = held {
+                assert_eq!(status(path), held);
+            }
+        }
+    }
+}
+
+/// Compile on normal Unix CI; execute explicitly in a disposable root test job.
+#[cfg(unix)]
+#[test]
+#[ignore = "requires root and changes only disposable fixture ownership"]
+fn root_failed_configtest_hands_new_lock_to_directory_owner() {
+    use std::os::unix::{
+        fs::{chown, MetadataExt, PermissionsExt},
+        process::CommandExt,
+    };
+    assert_eq!(kanidm_utils_users::get_effective_uid(), 0);
+    let dir = setup();
+    let path = dir.path();
+    let service_uid = 65534;
+    chown(path, Some(service_uid), Some(service_uid)).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(cli(path)
+        .arg("cert-generate")
+        .uid(service_uid)
+        .gid(service_uid)
+        .output()
+        .unwrap()
+        .status
+        .success());
+    let base = fs::read_to_string(path.join("server.toml")).unwrap();
+    // A structurally valid relay row is rejected by startup validation, before DB setup.
+    let chain = fs::read_to_string(path.join("chain.pem")).unwrap();
+    let certificate = chain
+        .split("-----BEGIN CERTIFICATE-----")
+        .nth(1)
+        .unwrap()
+        .split("-----END CERTIFICATE-----")
+        .next()
+        .unwrap()
+        .split_whitespace()
+        .collect::<String>()
+        .replace('+', "-")
+        .replace('/', "_")
+        .trim_end_matches('=')
+        .to_owned();
+    fs::write(path.join("server.toml"), format!("{base}\n[replication]\norigin = \"repl://localhost:8444\"\nbindaddress = \"127.0.0.1:0\"\n[[oauth2_relay.peers]]\nendpoint = \"repl://127.0.0.1:8444\"\npeer_cert = \"{certificate}\"\n")).unwrap();
+    assert!(!run(path, &["configtest"]));
+    assert!(!path.join("kanidm.db").exists());
+    let lock = path.join("kanidm.klock");
+    assert_eq!(fs::metadata(&lock).unwrap().uid(), service_uid);
+    let inode = fs::metadata(&lock).unwrap().ino();
+    fs::write(path.join("server.toml"), base).unwrap();
+    assert!(cli(path)
+        .arg("configtest")
+        .uid(service_uid)
+        .gid(service_uid)
+        .output()
+        .unwrap()
+        .status
+        .success());
+    assert_eq!(fs::metadata(&lock).unwrap().ino(), inode);
+    // An existing foreign-owned DB still does not authorize root DCR maintenance.
+    assert!(!run(path, &MARK));
+    assert!(run(path, &["database", "verify"]));
+    assert_eq!(fs::metadata(&lock).unwrap().uid(), service_uid);
+}

@@ -611,7 +611,24 @@ pub fn backup_server_core(config: &Configuration, dst_path: Option<&Path>) {
     // Let the txn abort, even on success.
 }
 
-pub async fn restore_server_core(config: &Configuration, dst_path: &Path) {
+pub async fn restore_server_core(
+    config: &Configuration,
+    dst_path: &Path,
+) -> Result<(), OperationError> {
+    // Inspect backup input before touching a database or creating a DCR hold.
+    let input = std::fs::File::open(dst_path).map_err(|error| {
+        error!(?error, "Unable to open backup input");
+        OperationError::FsError
+    })?;
+    let metadata = input.metadata().map_err(|error| {
+        error!(?error, "Unable to inspect backup input");
+        OperationError::FsError
+    })?;
+    // Existing non-directory inputs may be pipes; do not require a regular file.
+    if metadata.is_dir() {
+        return Err(OperationError::FsError);
+    }
+
     // If it's an in memory database, we don't need to touch anything
     if let Some(db_path) = config.db_path.as_ref() {
         touch_file_or_quit(db_path);
@@ -622,7 +639,7 @@ pub async fn restore_server_core(config: &Configuration, dst_path: &Path) {
         Ok(s) => s,
         Err(e) => {
             error!("Failed to setup in memory schema: {:?}", e);
-            std::process::exit(1);
+            return Err(e);
         }
     };
 
@@ -630,7 +647,7 @@ pub async fn restore_server_core(config: &Configuration, dst_path: &Path) {
         Ok(be) => be,
         Err(e) => {
             error!("Failed to setup backend: {:?}", e);
-            return;
+            return Err(e);
         }
     };
 
@@ -641,33 +658,26 @@ pub async fn restore_server_core(config: &Configuration, dst_path: &Path) {
                 ?err,
                 "Unable to proceed, backend write transaction failure."
             );
-            return;
+            return Err(err);
         }
     };
 
     let compression = BackupCompression::identify_file(dst_path);
 
-    let input = match std::fs::File::open(dst_path) {
-        Ok(output) => output,
-        Err(err) => {
-            error!(?err, "File::open error reading {}", dst_path.display());
-            return;
-        }
-    };
-
     let r = be_wr_txn
         .restore(input, compression)
         .and_then(|_| be_wr_txn.commit());
 
-    if r.is_err() {
-        error!("Failed to restore database: {:?}", r);
-        std::process::exit(1);
+    if let Err(error) = r {
+        error!(?error, "Failed to restore database");
+        return Err(error);
     }
     info!("Database loaded successfully");
 
     reindex_inner(be, schema, config).await;
 
     info!("✅ Restore Success!");
+    Ok(())
 }
 
 pub async fn reindex_server_core(config: &Configuration) {

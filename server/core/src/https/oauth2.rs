@@ -600,7 +600,13 @@ pub async fn oauth2_authorise_reject_post(
     AuthorisationHeaders(client_auth_info): AuthorisationHeaders,
     Form(consent_req): Form<ConsentRequestData>,
 ) -> Response<Body> {
-    oauth2_authorise_reject(state, consent_req.token, kopid, client_auth_info).await
+    let mut response =
+        oauth2_authorise_reject(state, consent_req.token, kopid, client_auth_info).await;
+    // API POST callers read Location and let the user agent navigate.
+    if response.status() == StatusCode::FOUND {
+        *response.status_mut() = StatusCode::OK;
+    }
+    response
 }
 
 pub async fn oauth2_authorise_reject_get(
@@ -640,7 +646,7 @@ async fn oauth2_authorise_reject(
         Ok(reject) => rejection_response(&reject.build_redirect_uri(), reject.has_issuer()),
         Err(err) => {
             match err {
-                OperationError::NotAuthenticated => {
+                OperationError::NotAuthenticated | OperationError::TemporarilyUnavailable => {
                     WebError::from(err).response_with_access_control_origin_header()
                 }
                 _ => {
@@ -1102,8 +1108,12 @@ pub async fn oauth2_token_introspect_post(
             StatusCode::UNAUTHORIZED,
             [
                 (ACCESS_CONTROL_ALLOW_ORIGIN, "*"),
-                (WWW_AUTHENTICATE, "Basic"),
+                (WWW_AUTHENTICATE, "Basic realm=\"OAuth2 introspection\""),
             ],
+            Json(ErrorResponse {
+                error: "invalid_client".to_string(),
+                ..Default::default()
+            }),
         )
             .into_response(),
         Ok(Introspection::Response(atr)) => {
@@ -1163,8 +1173,6 @@ pub async fn oauth2_token_revoke_post(
     Extension(kopid): Extension<KOpId>,
     Form(intr_req): Form<TokenRevokeRequest>,
 ) -> impl IntoResponse {
-    request_trace!("Revoke Request - {:?}", intr_req);
-
     let res = state
         .qe_w_ref
         .handle_oauth2_token_revoke(intr_req, kopid.eventid)
@@ -1180,6 +1188,9 @@ pub async fn oauth2_token_revoke_post(
                 "",
             )
                 .into_response()
+        }
+        Err(Oauth2Error::TemporarilyUnavailable) => {
+            WebError::OAuth2(Oauth2Error::TemporarilyUnavailable).into_response()
         }
         Err(e) => {
             // https://datatracker.ietf.org/doc/html/rfc6749#section-5.2

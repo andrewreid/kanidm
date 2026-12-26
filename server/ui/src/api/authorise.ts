@@ -53,7 +53,12 @@ const RedirectStep = v.object({ step: v.literal("redirect"), location: AppLocati
 const AppLabel = v.pipe(
   NonEmptyText,
   v.maxCodePoints(64),
-  v.check((label) => !/[\p{Cc}\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/u.test(label)),
+  v.check(
+    (label) =>
+      !/[\p{Cc}\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff\u061c\u00ad\u180e\u{e0000}-\u{e007f}]/u.test(
+        label,
+      ),
+  ),
 );
 
 const Step = v.variant("step", [
