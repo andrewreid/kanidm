@@ -20,9 +20,10 @@ use kanidm_proto::{
 use kanidmd_core::config::ServerRole;
 use kanidmd_lib::{idm::oauth2::PkceS256Secret, prelude::duration_from_epoch_now};
 use kanidmd_testkit::{
-    assert_no_cache, IDM_ADMIN_TEST_PASSWORD, IDM_ADMIN_TEST_USER, NOT_ADMIN_TEST_PASSWORD,
-    NOT_ADMIN_TEST_USERNAME, TEST_INTEGRATION_RS_DISPLAY, TEST_INTEGRATION_RS_ID,
-    TEST_INTEGRATION_RS_REDIRECT_URL, TEST_INTEGRATION_RS_URL,
+    assert_no_cache, IDM_ADMIN_TEST_PASSWORD, IDM_ADMIN_TEST_USER, NOT_ADMIN_TEST_EMAIL,
+    NOT_ADMIN_TEST_PASSWORD, NOT_ADMIN_TEST_USERNAME, TEST_INTEGRATION_RS_DISPLAY,
+    TEST_INTEGRATION_RS_GROUP_ALL, TEST_INTEGRATION_RS_ID, TEST_INTEGRATION_RS_REDIRECT_URL,
+    TEST_INTEGRATION_RS_URL,
 };
 use reqwest::{Method, Response};
 use serde_json::{json, Value};
@@ -334,6 +335,47 @@ impl AuthRequest {
     }
 }
 
+/// The consent step tells the user which address the application will receive.
+#[kanidmd_testkit::test(role = ServerRole::WriteReplica)]
+async fn test_authorise_consent_email(rsclient: &KanidmClient) {
+    setup(rsclient).await;
+    rsclient
+        .idm_oauth2_rs_update_scope_map(
+            TEST_INTEGRATION_RS_ID,
+            TEST_INTEGRATION_RS_GROUP_ALL,
+            vec!["openid", "email"],
+        )
+        .await
+        .expect("Failed to allow the email scope");
+    let browser = Browser::new(rsclient);
+    let mut window = Window::with_person(&browser).await;
+    let request = AuthRequest::new().set("scope", "openid email");
+
+    // There is no address.
+    let tx = window.begin(&request).await;
+    let step = window.next(tx).await;
+    assert_eq!(step["step"], "consent", "{step}");
+    assert_eq!(step["pii_scopes"], json!(["email", "email_verified"]));
+    assert_eq!(step["email"], Value::Null);
+
+    // The first address is the primary one.
+    rsclient
+        .idm_person_account_set_attr(
+            NOT_ADMIN_TEST_USERNAME,
+            "mail",
+            &[NOT_ADMIN_TEST_EMAIL, "alias@example.com"],
+        )
+        .await
+        .expect("Failed to set mail");
+    assert_eq!(window.next(tx).await["email"], NOT_ADMIN_TEST_EMAIL);
+
+    // An application that doesn't ask for the address doesn't receive it.
+    let tx = window.begin(&AuthRequest::new()).await;
+    let step = window.next(tx).await;
+    assert_eq!(step["step"], "consent", "{step}");
+    assert_eq!(step["email"], Value::Null);
+}
+
 #[kanidmd_testkit::test(role = ServerRole::WriteReplica)]
 async fn test_authorise_permit(rsclient: &KanidmClient) {
     let browser = Browser::new(rsclient);
@@ -385,6 +427,7 @@ async fn test_authorise_permit(rsclient: &KanidmClient) {
             "account": window.account().await,
             "scopes": ["openid"],
             "pii_scopes": [],
+            "email": null,
             "consent_token": consent_token,
         })
     );

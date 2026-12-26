@@ -1,11 +1,14 @@
+use crate::testkit::session::{create_person, recorded_sessions, Browser, SAME_ORIGIN};
 use kanidm_client::{ClientError, KanidmClient, StatusCode};
 use kanidm_proto::constants::ATTR_MAIL;
 use kanidm_proto::internal::Filter;
 use kanidm_proto::v1::Entry;
 use kanidmd_testkit::{
-    create_user, ADMIN_TEST_PASSWORD, ADMIN_TEST_USER, IDM_ADMIN_TEST_PASSWORD, IDM_ADMIN_TEST_USER,
+    create_user, ADMIN_TEST_PASSWORD, ADMIN_TEST_USER, IDM_ADMIN_TEST_PASSWORD,
+    IDM_ADMIN_TEST_USER, NOT_ADMIN_TEST_PASSWORD, NOT_ADMIN_TEST_USERNAME,
 };
-use serde_json::Value;
+use reqwest::Method;
+use serde_json::{json, Value};
 
 #[kanidmd_testkit::test]
 async fn test_person_schema_manifest_api(rsclient: &KanidmClient) {
@@ -195,6 +198,145 @@ async fn test_person_schema_manifest_api(rsclient: &KanidmClient) {
         .unwrap()
         .is_none());
     assert!(rsclient.search(eye_colour_filter).await.unwrap().is_empty());
+}
+
+/// What the profile page does. The person can change one field, only read another, and doesn't
+/// learn that the third exists.
+#[kanidmd_testkit::test]
+async fn test_person_own_schema_fields(rsclient: &KanidmClient) {
+    create_person(rsclient).await;
+    rsclient
+        .auth_simple_password(ADMIN_TEST_USER, ADMIN_TEST_PASSWORD)
+        .await
+        .unwrap();
+    rsclient
+        .idm_domain_apply_schema_manifest(include_str!(
+            "../../../../examples/person-schema-manifest.json"
+        ))
+        .await
+        .unwrap();
+    let (changeable, readable, hidden) = ("ext_eyecolour", "ext_dogsname", "ext_favouritedessert");
+    let profile = |name: &str, group: &str, target: Filter, search: &[&str], modify: &[&str]| {
+        serde_json::from_value::<Entry>(json!({
+            "attrs": {
+                "class": [
+                    "access_control_profile", "access_control_search", "access_control_modify",
+                    "access_control_receiver_group", "access_control_target_scope"
+                ],
+                "name": [name],
+                "description": ["Access to custom fields"],
+                "acp_receiver_group": [group],
+                "acp_targetscope": [serde_json::to_string(&target).unwrap()],
+                "acp_search_attr": search,
+                "acp_modify_presentattr": modify,
+                "acp_modify_removedattr": modify
+            }
+        }))
+        .unwrap()
+    };
+    let all = [changeable, readable, hidden];
+    let people = Filter::Eq("class".into(), "person".into());
+    rsclient
+        .create(vec![
+            profile(
+                "fields_self",
+                "idm_all_persons",
+                Filter::SelfUuid,
+                &[changeable, readable],
+                &[changeable],
+            ),
+            profile("fields_admin", "idm_people_admins", people, &all, &all),
+        ])
+        .await
+        .unwrap();
+    rsclient
+        .auth_simple_password(IDM_ADMIN_TEST_USER, IDM_ADMIN_TEST_PASSWORD)
+        .await
+        .unwrap();
+    for (field, value) in all.into_iter().zip(["green", "Scout", "Custard"]) {
+        rsclient
+            .idm_person_account_set_attr(NOT_ADMIN_TEST_USERNAME, field, &[value])
+            .await
+            .unwrap();
+    }
+
+    let browser = Browser::new(rsclient);
+    let bearer = browser
+        .cookie_login(NOT_ADMIN_TEST_USERNAME, NOT_ADMIN_TEST_PASSWORD)
+        .await;
+    recorded_sessions(&browser, &bearer, 1).await;
+    let uuid = browser.session(Some(&bearer)).await["uuid"].clone();
+    let path = format!(
+        "/scim/v1/Person/{}?extAccessCheck=true",
+        uuid.as_str().unwrap()
+    );
+    let read = |bearer: String| {
+        let (browser, path) = (&browser, &path);
+        async move {
+            let response = browser.send(Method::GET, path, Some(&bearer)).await;
+            assert_eq!(response.status(), StatusCode::OK);
+            response.json::<Value>().await.unwrap()
+        }
+    };
+    let write = |bearer: String, field: &str, value: Value| {
+        let request = browser
+            .bare(Method::PUT, "/scim/v1/Entry", Some(&bearer))
+            .header(SAME_ORIGIN.0, SAME_ORIGIN.1)
+            .json(&json!({ "id": uuid, field: value }));
+        async move { request.send().await.unwrap().status() }
+    };
+
+    // Changing anything needs an elevated session.
+    assert_eq!(
+        write(bearer.clone(), changeable, json!("blue")).await,
+        StatusCode::FORBIDDEN
+    );
+    let bearer = browser
+        .cookie_reauth(&bearer, NOT_ADMIN_TEST_PASSWORD)
+        .await;
+
+    let entry = read(bearer.clone()).await;
+    assert_eq!(entry[changeable], "green");
+    assert_eq!(entry[readable], "Scout");
+    assert!(entry.get(hidden).is_none());
+    let access = &entry["extAccessCheck"];
+    let allowed = |access: &Value| access["Allow"].as_array().unwrap().clone();
+    assert!(allowed(&access["search"]).contains(&json!(readable)));
+    assert!(!access.to_string().contains(hidden));
+    for changes in [&access["modifyPresent"], &access["modifyRemove"]] {
+        assert!(allowed(changes).contains(&json!(changeable)));
+        assert!(!allowed(changes).contains(&json!(readable)));
+    }
+
+    assert_eq!(
+        write(bearer.clone(), changeable, json!("blue")).await,
+        StatusCode::OK
+    );
+    for field in [readable, hidden] {
+        for value in [json!("changed"), Value::Null] {
+            assert_eq!(
+                write(bearer.clone(), field, value).await,
+                StatusCode::FORBIDDEN
+            );
+        }
+    }
+    let entry = read(bearer.clone()).await;
+    assert_eq!(entry[changeable], "blue");
+    assert_eq!(entry[readable], "Scout");
+    assert_eq!(
+        rsclient
+            .idm_person_account_get_attr(NOT_ADMIN_TEST_USERNAME, hidden)
+            .await
+            .unwrap(),
+        Some(vec!["Custard".to_string()])
+    );
+
+    // Null removes the value.
+    assert_eq!(
+        write(bearer.clone(), changeable, Value::Null).await,
+        StatusCode::OK
+    );
+    assert!(read(bearer).await.get(changeable).is_none());
 }
 
 #[kanidmd_testkit::test]

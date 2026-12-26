@@ -1268,6 +1268,12 @@ impl IdmServerProxyWriteTransaction<'_> {
             })
             .collect::<Vec<_>>();
 
+        // Don't report success. Somebody who revokes a link after it was used needs to know this.
+        if batch_mod.is_empty() {
+            security_info!("Unable to revoke an intent that is unknown, or was already consumed");
+            return Err(OperationError::NoMatchingEntries);
+        }
+
         self.qs_write.internal_batch_modify(batch_mod.into_iter())
     }
 
@@ -3087,6 +3093,16 @@ mod tests {
         idms_prox_write
             .revoke_credential_update_intent(intent_tok.clone().into(), ct)
             .expect("Failed to revoke intent");
+
+        // Revoking it again, or one that never existed, must not look like a success.
+        let mut unknown = intent_tok.clone();
+        unknown.intent_id = "unknown".to_string();
+        for token in [intent_tok.clone(), unknown] {
+            assert_eq!(
+                idms_prox_write.revoke_credential_update_intent(token.into(), ct),
+                Err(OperationError::NoMatchingEntries)
+            );
+        }
 
         // Can't exchange, token ded.
         let cur = idms_prox_write.exchange_intent_credential_update(

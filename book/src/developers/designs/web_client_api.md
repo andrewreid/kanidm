@@ -86,11 +86,11 @@ documentation are updated to match. Old addresses are not redirected.
 
 | Need                                           | API                                            |
 | ---------------------------------------------- | ---------------------------------------------- |
-| List, search, view and edit entries            | SCIM, with `ext_access_check` for permissions  |
+| List, search, view and edit entries            | SCIM, with `extAccessCheck` for permissions    |
 | Specific actions, such as resetting a secret   | Existing `/v1` action endpoints                |
 | Session, login, site information, OAuth2 steps | Existing `/v1` endpoints plus those added here |
 
-`ext_access_check` returns the caller's effective access to each entry. The client uses it to decide which controls to
+`extAccessCheck` returns the caller's effective access to each entry. The client uses it to decide which controls to
 show. It must not infer permissions from membership of built-in groups, because deployments can delegate access in other
 ways.
 
@@ -671,6 +671,7 @@ request.
 - When a page opens with a token in its URL, the client reads it and immediately removes it from the address bar.
 
 None of the endpoints for account requests, nor `_revoke_intent`, needs a session. Their responses must not be cached.
+The endpoints for account requests are not served with the `WriteReplicaNoUI` role, as today.
 
 ### Requesting an account or a recovery email
 
@@ -713,8 +714,8 @@ The request body of `_verify_info`, `_verify` and `_revoke_intent` is the token 
 
 - `_verify_info` returns `{"username": "…", "display_name": "…"}` and changes nothing.
 - `_verify` creates the account and returns the existing `CUIntentToken`, which the client exchanges to let the user set
-  their credentials. `409` means that somebody else now has the username or email address, and the request stays as it
-  was.
+  their credentials. The request has reserved the username and email address until then, so nobody else can have taken
+  them.
 - `_revoke_intent` returns `null`. It is refused if the link was used or revoked before, because reporting success would
   tell somebody whose link was misused that nothing happened.
 
@@ -743,7 +744,7 @@ These errors currently return `500`. Their JSON form does not change:
 | Error                                                                            | New status | Meaning                                                  |
 | -------------------------------------------------------------------------------- | ---------- | -------------------------------------------------------- |
 | `wait`                                                                           | `404`      | The reset link is unknown to this server, or new         |
-| `invalidstate`, `invalidrequeststate` from `/v1/credential/*`                    | `409`      | The credential session has ended, or is not at that step |
+| `invalidstate`, `invalidrequeststate` for a credential session                   | `409`      | The credential session has ended, or is not at that step |
 | `cu0004sessioninconsistent`                                                      | `409`      | The credentials don't satisfy the account policy         |
 | `cu0005intenttokenconflict`, `cu0006intenttokeninvalidated`                      | `409`      | The link was opened again, or revoked                    |
 | `duplicatelabel`, `duplicatekey`                                                 | `409`      | The name or SSH key is already in use                    |

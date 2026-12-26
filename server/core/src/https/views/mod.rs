@@ -22,7 +22,7 @@ mod admin;
 mod apps;
 pub(crate) mod constants;
 pub(crate) mod cookies;
-mod csrf;
+pub(crate) mod csrf;
 mod enrol;
 mod errors;
 mod login;

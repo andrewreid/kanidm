@@ -1400,6 +1400,17 @@ pub async fn credential_update_exchange_intent(
         .map_err(WebError::from)
 }
 
+/// These mean that the credential update session has ended, or is not at the step that the request
+/// belongs to. The user has to begin again.
+fn credential_session_error(err: OperationError) -> WebError {
+    match err {
+        OperationError::InvalidState | OperationError::InvalidRequestState => {
+            WebError::Conflict(err)
+        }
+        err => WebError::from(err),
+    }
+}
+
 #[utoipa::path(
     post,
     path = "/v1/credential/_status",
@@ -1420,7 +1431,7 @@ pub async fn credential_update_status(
         .handle_idmcredentialupdatestatus(session_token, kopid.eventid)
         .await
         .map(Json::from)
-        .map_err(WebError::from)
+        .map_err(credential_session_error)
 }
 
 #[utoipa::path(
@@ -1473,7 +1484,7 @@ pub async fn credential_update_update(
         .handle_idmcredentialupdate(session_token, scr, kopid.eventid)
         .await
         .map(Json::from)
-        .map_err(WebError::from)
+        .map_err(credential_session_error)
 }
 
 #[utoipa::path(
@@ -1495,7 +1506,7 @@ pub async fn credential_update_commit(
         .handle_idmcredentialupdatecommit(session_token, kopid.eventid)
         .await
         .map(Json::from)
-        .map_err(WebError::from)
+        .map_err(credential_session_error)
 }
 
 #[utoipa::path(
@@ -1516,6 +1527,31 @@ pub async fn credential_update_cancel(
     state
         .qe_w_ref
         .handle_idmcredentialupdatecancel(session_token, kopid.eventid)
+        .await
+        .map(Json::from)
+        .map_err(credential_session_error)
+}
+
+#[utoipa::path(
+    post,
+    path = "/v1/credential/_revoke_intent",
+    request_body = String,
+    responses(
+        DefaultApiResponse,
+        (status = 404, description = "The token is not known, or was used or revoked before"),
+    ),
+    tag = "credential",
+)]
+/// Revoke a credential reset link. The body is the token of the link, which is sufficient to do
+/// this.
+pub async fn credential_update_revoke_intent(
+    State(state): State<ServerState>,
+    Extension(kopid): Extension<KOpId>,
+    Json(intent_token): Json<String>,
+) -> Result<Json<()>, WebError> {
+    state
+        .qe_w_ref
+        .handle_idm_credential_revoke_intent(intent_token, kopid.eventid)
         .await
         .map(Json::from)
         .map_err(WebError::from)
@@ -3262,7 +3298,8 @@ pub(crate) fn route_setup(state: ServerState) -> Router<ServerState> {
         )
         .route(
             "/v1/oauth2/{rs_name}/_image",
-            post(super::v1_oauth2::oauth2_id_image_post)
+            get(super::v1_oauth2::oauth2_id_image_get)
+                .post(super::v1_oauth2::oauth2_id_image_post)
                 .delete(super::v1_oauth2::oauth2_id_image_delete),
         )
         .route(
@@ -3490,6 +3527,10 @@ pub(crate) fn route_setup(state: ServerState) -> Router<ServerState> {
         .route(
             "/v1/credential/_exchange_intent",
             post(credential_update_exchange_intent),
+        )
+        .route(
+            "/v1/credential/_revoke_intent",
+            post(credential_update_revoke_intent),
         )
         .route("/v1/credential/_status", post(credential_update_status))
         .route("/v1/credential/_update", post(credential_update_update))
