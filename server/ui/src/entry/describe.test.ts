@@ -18,6 +18,7 @@ function person(texts: Entry["texts"], hidden: string[] = []): Entry {
     groups: [],
     customFields: [],
     client: NO_CLIENT,
+    tokens: [],
     canSee: (attribute) => !hidden.includes(attribute),
     canChange: () => false,
     canSet: () => false,

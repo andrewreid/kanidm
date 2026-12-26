@@ -7,6 +7,7 @@ use kanidmd_testkit::{
 };
 use reqwest::Method;
 use serde_json::{json, Value};
+use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 
 /// The browser of the test person, who is a member of some of the built-in groups.
 struct Administrator<'a> {
@@ -84,6 +85,10 @@ impl<'a> Administrator<'a> {
         self.send(Method::PUT, "/scim/v1/Entry", Some(body)).await
     }
 
+    async fn delete(&self, path: &str) -> (StatusCode, Value) {
+        self.send(Method::DELETE, path, None).await
+    }
+
     /// The names of the entries in the list, sorted.
     async fn list(&self, path: &str, filter: &str) -> Vec<String> {
         let mut url = self.rsclient.make_url(path);
@@ -111,12 +116,28 @@ impl<'a> Administrator<'a> {
 const NO_ACCESS: (bool, bool) = (false, false);
 const ALL_ACCESS: (bool, bool) = (true, true);
 
-fn access(person: (bool, bool), group: (bool, bool), oauth2_client: (bool, bool)) -> Value {
+fn access(
+    person: (bool, bool),
+    group: (bool, bool),
+    oauth2_client: (bool, bool),
+    service_account: (bool, bool),
+) -> Value {
     json!({
         "person": { "view": person.0, "create": person.1 },
         "group": { "view": group.0, "create": group.1 },
-        "oauth2_client": { "view": oauth2_client.0, "create": oauth2_client.1 }
+        "oauth2_client": { "view": oauth2_client.0, "create": oauth2_client.1 },
+        "service_account": { "view": service_account.0, "create": service_account.1 }
     })
+}
+
+const SERVICE_ACCOUNTS: &str = "/scim/v1/ServiceAccount";
+
+fn backup(manager: &str) -> Value {
+    json!({ "name": "backup", "displayname": "Nightly Backup", "entry_managed_by": manager })
+}
+
+fn token(label: &str) -> Value {
+    json!({ "label": label, "expiry": null, "read_write": false, "compact": false })
 }
 
 fn wiki() -> Value {
@@ -130,9 +151,15 @@ fn wiki() -> Value {
 #[kanidmd_testkit::test]
 async fn test_administration_of_nothing(rsclient: &KanidmClient) {
     let mut user = Administrator::new(rsclient, &[]).await;
-    assert_eq!(user.access().await, access(NO_ACCESS, NO_ACCESS, NO_ACCESS));
+    assert_eq!(
+        user.access().await,
+        access(NO_ACCESS, NO_ACCESS, NO_ACCESS, NO_ACCESS)
+    );
     user.unlock().await;
-    assert_eq!(user.access().await, access(NO_ACCESS, NO_ACCESS, NO_ACCESS));
+    assert_eq!(
+        user.access().await,
+        access(NO_ACCESS, NO_ACCESS, NO_ACCESS, NO_ACCESS)
+    );
 
     // The user sees only themself.
     assert_eq!(
@@ -147,11 +174,44 @@ async fn test_administration_of_nothing(rsclient: &KanidmClient) {
         ("/scim/v1/Group", json!({ "name": "team" })),
         ("/scim/v1/OAuth2Service/_basic", wiki()),
         ("/scim/v1/OAuth2Service/_public", wiki()),
+        (SERVICE_ACCOUNTS, backup(NOT_ADMIN_TEST_USERNAME)),
     ] {
         let (status, body) = user.post(path, body).await;
         assert_eq!(status, StatusCode::FORBIDDEN);
         assert_eq!(body, "accessdenied");
     }
+
+    // Other people's service accounts don't exist for the user.
+    rsclient
+        .idm_service_account_create("backup", "Nightly Backup", "idm_admins")
+        .await
+        .expect("Failed to create the service account");
+    let account = || async {
+        rsclient
+            .idm_service_account_get("backup")
+            .await
+            .expect("Failed to read the service account")
+            .expect("No service account")
+    };
+    let before = account().await;
+    let id = &before.attrs["uuid"][0];
+    assert_eq!(
+        user.list(SERVICE_ACCOUNTS, "name pr").await,
+        Vec::<String>::new()
+    );
+    for (status, _) in [
+        user.get(&format!("{SERVICE_ACCOUNTS}/{id}")).await,
+        user.put(json!({ "id": id, "displayname": "Mine" })).await,
+        user.delete(&format!("/scim/v1/Entry/{id}")).await,
+        user.post(
+            &format!("/v1/service_account/{id}/_api_token"),
+            token("mine"),
+        )
+        .await,
+    ] {
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+    assert_eq!(account().await, before);
 
     // Nobody can use these without an account.
     for path in [
@@ -161,6 +221,8 @@ async fn test_administration_of_nothing(rsclient: &KanidmClient) {
         "/scim/v1/Group/idm_admins",
         "/scim/v1/OAuth2Service",
         "/scim/v1/OAuth2Service/wiki",
+        SERVICE_ACCOUNTS,
+        "/scim/v1/ServiceAccount/anonymous",
     ] {
         let response = user.browser.send(Method::GET, path, None).await;
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{path}");
@@ -195,7 +257,7 @@ async fn test_administration_of_people(rsclient: &KanidmClient) {
     );
     assert_eq!(
         user.access().await,
-        access(ALL_ACCESS, NO_ACCESS, NO_ACCESS)
+        access(ALL_ACCESS, NO_ACCESS, NO_ACCESS, NO_ACCESS)
     );
 
     let path = format!("/scim/v1/Person/{}", created["id"].as_str().expect("No id"));
@@ -259,11 +321,7 @@ async fn test_administration_of_people(rsclient: &KanidmClient) {
 
     // A deleted person is gone from the list.
     let (status, _) = user
-        .send(
-            Method::DELETE,
-            &format!("/scim/v1/Entry/{}", id.as_str().expect("No id")),
-            None,
-        )
+        .delete(&format!("/scim/v1/Entry/{}", id.as_str().expect("No id")))
         .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(user.get(&path).await.0, StatusCode::NOT_FOUND);
@@ -278,7 +336,7 @@ async fn test_administration_of_groups(rsclient: &KanidmClient) {
     let mut user = Administrator::new(rsclient, &["idm_group_admins"]).await;
     assert_eq!(
         user.access().await,
-        access(NO_ACCESS, ALL_ACCESS, NO_ACCESS)
+        access(NO_ACCESS, ALL_ACCESS, NO_ACCESS, NO_ACCESS)
     );
 
     let ops = json!({ "name": "operations", "description": "Runs the Servers" });
@@ -357,7 +415,7 @@ async fn test_administration_credential_reset(rsclient: &KanidmClient) {
         .expect("Failed to create the person");
     assert_eq!(
         user.access().await,
-        access((true, false), NO_ACCESS, NO_ACCESS)
+        access((true, false), NO_ACCESS, NO_ACCESS, NO_ACCESS)
     );
 
     let reset = "/v1/person/lena/_credential/_update_intent/3600";
@@ -386,7 +444,7 @@ async fn test_administration_of_oauth2_clients(rsclient: &KanidmClient) {
     // There are none yet.
     assert_eq!(
         user.access().await,
-        access(NO_ACCESS, NO_ACCESS, (false, true))
+        access(NO_ACCESS, NO_ACCESS, (false, true), NO_ACCESS)
     );
     let create = "/scim/v1/OAuth2Service/_basic";
     assert_eq!(
@@ -423,7 +481,7 @@ async fn test_administration_of_oauth2_clients(rsclient: &KanidmClient) {
     assert!(has_class(&app, "oauth2_resource_server_public"));
     assert_eq!(
         user.access().await,
-        access(NO_ACCESS, NO_ACCESS, ALL_ACCESS)
+        access(NO_ACCESS, NO_ACCESS, ALL_ACCESS, NO_ACCESS)
     );
     assert_eq!(
         user.list(
@@ -581,9 +639,7 @@ async fn test_administration_of_oauth2_clients(rsclient: &KanidmClient) {
         assert_eq!(status, StatusCode::FORBIDDEN);
     }
     user.bearer = unlocked;
-    ok(user
-        .send(Method::DELETE, &format!("{api}/_scopemap/{group}"), None)
-        .await);
+    ok(user.delete(&format!("{api}/_scopemap/{group}")).await);
     assert!(user.get(&path).await.1.get("oauth2_rs_scope_map").is_none());
 
     // The secret.
@@ -592,11 +648,7 @@ async fn test_administration_of_oauth2_clients(rsclient: &KanidmClient) {
     assert_eq!(status, StatusCode::OK);
     assert!(before.is_string());
     ok(user
-        .send(
-            Method::DELETE,
-            &format!("{api}/_attr/oauth2_rs_basic_secret"),
-            None,
-        )
+        .delete(&format!("{api}/_attr/oauth2_rs_basic_secret"))
         .await);
     let (_, after) = user.get(&secret).await;
     assert!(after.is_string());
@@ -648,8 +700,259 @@ async fn test_administration_of_oauth2_clients(rsclient: &KanidmClient) {
     let body: Value = response.json().await.expect("Not JSON");
     assert_eq!(body, json!({ "invalidattribute": "image" }));
 
-    ok(user
-        .send(Method::DELETE, &format!("/scim/v1/Entry/{id}"), None)
-        .await);
+    ok(user.delete(&format!("/scim/v1/Entry/{id}")).await);
     assert_eq!(user.get(&path).await.0, StatusCode::NOT_FOUND);
+}
+
+#[kanidmd_testkit::test]
+async fn test_administration_of_service_accounts(rsclient: &KanidmClient) {
+    let mut user = Administrator::new(rsclient, &["idm_service_account_admins"]).await;
+    // One came with the server. The accounts of the administrators can't be seen.
+    let expected = access(NO_ACCESS, NO_ACCESS, NO_ACCESS, ALL_ACCESS);
+    assert_eq!(user.access().await, expected);
+    let (status, _) = user.post(SERVICE_ACCOUNTS, backup("idm_admins")).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "Editing is locked");
+    assert_eq!(user.list(SERVICE_ACCOUNTS, "name pr").await, ["anonymous"]);
+
+    user.unlock().await;
+    assert_eq!(user.access().await, expected);
+    let (status, body) = user
+        .post(SERVICE_ACCOUNTS, backup("nobody_has_this_name"))
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(body["plugin"]["referentialintegrity"].is_string(), "{body}");
+
+    // The classes can't be chosen.
+    let mut body = backup("idm_admins");
+    body["class"] = json!(["person"]);
+    let (status, created) = user.post(SERVICE_ACCOUNTS, body).await;
+    assert_eq!(status, StatusCode::OK, "{created}");
+    assert_eq!(created["displayname"], "Nightly Backup");
+    assert_eq!(created["entry_managed_by"]["value"], "idm_admins@localhost");
+    assert_eq!(
+        created["class"],
+        json!(["account", "memberof", "object", "service_account"])
+    );
+    let (status, body) = user.post(SERVICE_ACCOUNTS, backup("idm_admins")).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(body["conflicting_attributes"]
+        .as_array()
+        .expect("No attributes")
+        .contains(&json!("name")));
+
+    let id = created["id"].as_str().expect("No id");
+    for name in [id, "backup", "backup@localhost"] {
+        let (status, account) = user.get(&format!("{SERVICE_ACCOUNTS}/{name}")).await;
+        assert_eq!(status, StatusCode::OK, "{name}");
+        assert_eq!(account["id"], id);
+    }
+    // A person is not a service account.
+    for path in [
+        format!("{SERVICE_ACCOUNTS}/{NOT_ADMIN_TEST_USERNAME}"),
+        format!("/scim/v1/Person/{id}"),
+        format!("{SERVICE_ACCOUNTS}/idm_admin"),
+    ] {
+        assert_eq!(user.get(&path).await.0, StatusCode::NOT_FOUND, "{path}");
+    }
+
+    // Tokens and validity are up to the manager, but an administrator can revoke a token.
+    let path = format!("{SERVICE_ACCOUNTS}/{id}");
+    let tokens = format!("/v1/service_account/{id}/_api_token");
+    let expire = json!({ "id": id, "account_expire": "2099-01-01T00:00:00Z" });
+    for (status, body) in [
+        user.post(&tokens, token("mine")).await,
+        user.put(expire).await,
+    ] {
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(body, "accessdenied");
+    }
+    assert!(user.get(&path).await.1.get("api_token_session").is_none());
+    rsclient
+        .idm_service_account_generate_api_token(id, "nas", None, false, false)
+        .await
+        .expect("Failed to create the token");
+    let (_, account) = user.get(&path).await;
+    let session = &account["api_token_session"][0];
+    assert_eq!(session["label"], "nas");
+    let token_id = session["id"].as_str().expect("No id");
+    let (status, body) = user.delete(&format!("{tokens}/{token_id}")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(user.get(&path).await.1.get("api_token_session").is_none());
+
+    // The user becomes the manager.
+    let (status, account) = user
+        .put(json!({ "id": id, "name": "archive", "entry_managed_by": "test_group" }))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{account}");
+    assert_eq!(account["name"], "archive");
+    assert_eq!(account["entry_managed_by"]["value"], "test_group@localhost");
+    let (status, _) = user.post(&tokens, token("mine")).await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, _) = user.delete(&format!("/scim/v1/Entry/{id}")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(user.get(&path).await.0, StatusCode::NOT_FOUND);
+}
+
+/// The status of a request that software sends with its token.
+async fn token_status(user: &Administrator<'_>, token: &str) -> StatusCode {
+    user.browser
+        .bare(Method::GET, "/v1/self", None)
+        .bearer_auth(token)
+        .send()
+        .await
+        .expect("Failed to send request")
+        .status()
+}
+
+#[kanidmd_testkit::test]
+async fn test_administration_of_api_tokens(rsclient: &KanidmClient) {
+    let mut user = Administrator::new(rsclient, &[]).await;
+    rsclient
+        .idm_service_account_create("backup", "Nightly Backup", "test_group")
+        .await
+        .expect("Failed to create the service account");
+    assert_eq!(
+        user.access().await,
+        access(NO_ACCESS, NO_ACCESS, NO_ACCESS, (true, false))
+    );
+    assert_eq!(user.list(SERVICE_ACCOUNTS, "name pr").await, ["backup"]);
+    let (_, account) = user.get("/scim/v1/ServiceAccount/backup").await;
+    let id = account["id"].as_str().expect("No id");
+    let path = format!("{SERVICE_ACCOUNTS}/{id}");
+    let tokens = format!("/v1/service_account/{id}/_api_token");
+
+    let (status, _) = user.post(&tokens, token("nas")).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "Editing is locked");
+    assert!(user.get(&path).await.1.get("api_token_session").is_none());
+
+    user.unlock().await;
+    let mut read_only = token("nas");
+    read_only["expiry"] = json!(4070908800_u32);
+    let read_write =
+        json!({ "label": "printer", "expiry": null, "read_write": true, "compact": true });
+    let mut created = Vec::new();
+    for body in [read_only, read_write] {
+        let (status, token) = user.post(&tokens, body).await;
+        assert_eq!(status, StatusCode::OK, "{token}");
+        created.push(token.as_str().expect("Not a string").to_string());
+    }
+    let [standard, compact] = &created[..] else {
+        panic!("Not two tokens");
+    };
+    assert!(compact.len() <= 128);
+    for token in &created {
+        assert_eq!(token_status(&user, token).await, StatusCode::OK);
+    }
+
+    // The summary has nothing else.
+    let (_, account) = user.get(&path).await;
+    let sessions = account["api_token_session"].as_array().expect("No tokens");
+    assert_eq!(sessions.len(), 2);
+    let session = |label: &str| {
+        sessions
+            .iter()
+            .find(|session| session["label"] == label)
+            .expect("The token is missing")
+    };
+    let (_, person) = user
+        .get(&format!("/scim/v1/Person/{NOT_ADMIN_TEST_USERNAME}"))
+        .await;
+    for (label, scope, expires) in [
+        ("nas", "read_only", Some("2099-01-01T00:00:00Z")),
+        ("printer", "read_write", None),
+    ] {
+        let session = session(label);
+        let mut expected = json!({
+            "id": session["id"],
+            "label": label,
+            "issuedBy": person["id"],
+            "issuedAt": session["issuedAt"],
+            "scope": scope
+        });
+        if let Some(expires) = expires {
+            expected["expires"] = json!(expires);
+        }
+        assert_eq!(session, &expected);
+        let issued_at = session["issuedAt"].as_str().expect("Not a string");
+        assert!(OffsetDateTime::parse(issued_at, &Rfc3339).is_ok());
+    }
+    for token in &created {
+        assert!(!account.to_string().contains(token));
+    }
+
+    // Only a compact token stops at once. For the first five minutes after it was created, a
+    // server accepts a standard token that it has no record of.
+    let revoke = format!(
+        "{tokens}/{}",
+        session("printer")["id"].as_str().expect("No id")
+    );
+    let (status, body) = user.delete(&revoke).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(user.delete(&revoke).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(token_status(&user, compact).await, StatusCode::UNAUTHORIZED);
+    let (_, account) = user.get(&path).await;
+    assert_eq!(account["api_token_session"], json!([session("nas")]));
+
+    // No token works outside of the time in which the account is valid.
+    for (expire, expected) in [
+        (json!("2001-01-01T00:00:00Z"), StatusCode::UNAUTHORIZED),
+        (Value::Null, StatusCode::OK),
+    ] {
+        let (status, account) = user
+            .put(json!({ "id": id, "account_valid_from": "2000-01-01T00:00:00Z", "account_expire": expire }))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{account}");
+        assert_eq!(account["account_valid_from"], "2000-01-01T00:00:00Z");
+        assert_eq!(
+            account.get("account_expire").unwrap_or(&Value::Null),
+            &expire
+        );
+        assert_eq!(token_status(&user, standard).await, expected);
+    }
+
+    // The rest is up to an administrator.
+    let (_, before) = user.get(&path).await;
+    for (status, body) in [
+        user.put(json!({ "id": id, "name": "archive" })).await,
+        user.put(json!({ "id": id, "entry_managed_by": NOT_ADMIN_TEST_USERNAME }))
+            .await,
+        user.delete(&format!("/scim/v1/Entry/{id}")).await,
+    ] {
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(body, "accessdenied");
+    }
+    assert_eq!(user.get(&path).await.1, before);
+}
+
+#[kanidmd_testkit::test]
+async fn test_administration_of_anonymous(rsclient: &KanidmClient) {
+    // The members of this group manage the account, and administer service accounts.
+    let mut user = Administrator::new(rsclient, &["idm_admins"]).await;
+    user.unlock().await;
+    let path = format!("{SERVICE_ACCOUNTS}/anonymous");
+    let (_, before) = user.get(&path).await;
+    assert_eq!(before["entry_managed_by"]["value"], "idm_admins@localhost");
+    let id = before["id"].as_str().expect("No id");
+    for (status, body) in [
+        user.put(json!({ "id": id, "name": "nobody" })).await,
+        user.put(json!({ "id": id, "displayname": "Nobody" })).await,
+        user.put(json!({ "id": id, "entry_managed_by": "test_group" }))
+            .await,
+        user.delete(&format!("/scim/v1/Entry/{id}")).await,
+    ] {
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(body, "accessdenied");
+    }
+    assert_eq!(user.get(&path).await.1, before);
+
+    let (status, token) = user
+        .post(
+            &format!("/v1/service_account/{id}/_api_token"),
+            token("nas"),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{token}");
+    let token = token.as_str().expect("Not a string");
+    assert_eq!(token_status(&user, token).await, StatusCode::OK);
 }

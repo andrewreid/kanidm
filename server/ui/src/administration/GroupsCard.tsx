@@ -21,8 +21,21 @@ async function addToGroup(name: string, member: string) {
   await addMember(group.uuid, member);
 }
 
-/** The groups that a person was added to. Changing them is up to who can change each group. */
-export function GroupsCard({ person, title }: { person: Entry; title: string }) {
+/** The groups that an entry was added to. Changing them is up to who can change each group. */
+export function GroupsCard({
+  entry: member,
+  title,
+  texts,
+}: {
+  entry: Entry;
+  title: string;
+  texts: {
+    description: string;
+    /** Shown if the user can't see the groups. */
+    denied: string;
+    removeText: string;
+  };
+}) {
   const { t } = useTranslation();
   const say = useSay();
   const session = useSession();
@@ -31,7 +44,7 @@ export function GroupsCard({ person, title }: { person: Entry; title: string }) 
   const query = useQuery({
     ...listQuery(
       "group",
-      { filter: `member eq "${person.uuid}" or dynmember eq "${person.uuid}"` },
+      { filter: `member eq "${member.uuid}" or dynmember eq "${member.uuid}"` },
       session,
     ),
     enabled: canSeeGroups,
@@ -40,9 +53,9 @@ export function GroupsCard({ person, title }: { person: Entry; title: string }) 
   const isCurrent = !query.isPlaceholderData && !query.isPending;
   const isKnown = session.privilege.state === "active" && isCurrent;
   const visible = new Map((query.data?.entries ?? []).map((group) => [group.uuid, group]));
-  const references = new Map(person.groups.map((group) => [group.uuid, group]));
-  for (const { uuid, texts } of visible.values()) {
-    references.set(uuid, { uuid, value: texts.spn ?? texts.name ?? uuid });
+  const references = new Map(member.groups.map((group) => [group.uuid, group]));
+  for (const { uuid, texts: names } of visible.values()) {
+    references.set(uuid, { uuid, value: names.spn ?? names.name ?? uuid });
   }
   const links = [...references.values()].map((reference): LinkedEntry => {
     const entry = visible.get(reference.uuid) ?? null;
@@ -68,24 +81,23 @@ export function GroupsCard({ person, title }: { person: Entry; title: string }) 
     return error ? <LoadError error={error} onRetry={() => void refetch()} /> : <LoadingCard />;
   }
 
-  const description = t("groups.ofPerson", { name: title });
   const close = () => setDialog(null);
   return (
     <>
       <LinksCard
         title={t("groups.title")}
-        description={canSeeGroups ? description : `${description} ${t("groups.ofPersonFixed")}`}
+        description={
+          canSeeGroups ? texts.description : `${texts.description} ${t("groups.ofEntryFixed")}`
+        }
         addButton={
           canSeeGroups && <AddButton onClick={() => ask("add")}>{t("groups.addTo")}</AddButton>
         }
         links={links}
-        subtitle={({ texts }) => texts.description}
-        searchLabel={t("groups.searchOfPerson")}
+        subtitle={(group) => group.texts.description}
+        searchLabel={t("groups.searchOfEntry")}
         noMatches={(text) => t("groups.noMatches", { text })}
         none={
-          canSeeGroups || person.canSee("directmemberof")
-            ? t("groups.noneOfPerson")
-            : t("groups.ofPersonDenied")
+          canSeeGroups || member.canSee("directmemberof") ? t("groups.noneOfEntry") : texts.denied
         }
         onRemove={({ reference }) => ask(reference.uuid)}
       />
@@ -97,14 +109,15 @@ export function GroupsCard({ person, title }: { person: Entry; title: string }) 
           type="group"
           unknown={t("groups.unknown")}
           exclude={links.map(({ reference }) => reference)}
-          add={(name) => addToGroup(name, person.uuid)}
+          add={(name) => addToGroup(name, member.uuid)}
           onClose={close}
         />
       )}
       {dialog !== null && dialog !== "add" && (
         <RemoveMembershipDialog
           group={{ uuid: dialog.reference.uuid, title: linkTitle(dialog) }}
-          member={{ uuid: person.uuid, title }}
+          member={{ uuid: member.uuid, title }}
+          text={texts.removeText}
           onClose={close}
         />
       )}

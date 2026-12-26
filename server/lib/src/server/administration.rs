@@ -11,6 +11,9 @@ use kanidm_proto::internal::{AdministrationAccess, EntryTypeAccess};
 pub const PERSON_CREATE_CLASSES: &[EntryClass] = &[EntryClass::Account, EntryClass::Person];
 /// The classes of a group that a client creates.
 pub const GROUP_CREATE_CLASSES: &[EntryClass] = &[EntryClass::Group];
+/// The classes of a service account that a client creates.
+pub const SERVICE_ACCOUNT_CREATE_CLASSES: &[EntryClass] =
+    &[EntryClass::Account, EntryClass::ServiceAccount];
 /// The classes of an OAuth2 client that can keep a secret.
 pub const OAUTH2_BASIC_CREATE_CLASSES: &[EntryClass] = &[
     EntryClass::Account,
@@ -70,6 +73,18 @@ impl QueryServerReadTransaction<'_> {
                 create: [OAUTH2_BASIC_CREATE_CLASSES, OAUTH2_PUBLIC_CREATE_CLASSES]
                     .into_iter()
                     .any(|classes| self.can_create(ident, classes, &oauth2_client)),
+            },
+            service_account: EntryTypeAccess {
+                view: self.can_view_others(ident, EntryClass::ServiceAccount)?,
+                create: self.can_create(
+                    ident,
+                    SERVICE_ACCOUNT_CREATE_CLASSES,
+                    &[
+                        (Attribute::Name, Value::new_iname("access_check")),
+                        (Attribute::DisplayName, Value::new_utf8s("access_check")),
+                        (Attribute::EntryManagedBy, Value::Refer(ident.get_uuid())),
+                    ],
+                ),
             },
         })
     }
@@ -181,6 +196,7 @@ mod tests {
     const UUID_OTHER_PERSON: Uuid = uuid!("a0a1c1a3-3a0c-4b46-9d2a-8f0f8c1d0002");
     const UUID_TEAM: Uuid = uuid!("a0a1c1a3-3a0c-4b46-9d2a-8f0f8c1d0003");
     const UUID_CLIENT: Uuid = uuid!("a0a1c1a3-3a0c-4b46-9d2a-8f0f8c1d0004");
+    const UUID_SERVICE_ACCOUNT: Uuid = uuid!("a0a1c1a3-3a0c-4b46-9d2a-8f0f8c1d0005");
 
     const NOTHING: EntryTypeAccess = EntryTypeAccess {
         view: false,
@@ -215,6 +231,7 @@ mod tests {
             UUID_IDM_SERVICE_DESK,
             UUID_IDM_GROUP_ADMINS,
             UUID_IDM_OAUTH2_ADMINS,
+            UUID_IDM_SERVICE_ACCOUNT_ADMINS,
         ] {
             let modlist = if groups.contains(&group) {
                 ModifyList::new_append(Attribute::Member, Value::ReferN(UUID_PERSON))
@@ -287,26 +304,67 @@ mod tests {
                         Value::Url(URL_SERVICE_DOCUMENTATION.clone())
                     )
                 ),
+                entry_init!(
+                    (Attribute::Class, EntryClass::Object.to_value()),
+                    (Attribute::Class, EntryClass::Account.to_value()),
+                    (Attribute::Class, EntryClass::ServiceAccount.to_value()),
+                    (Attribute::Name, Value::new_iname("backup")),
+                    (Attribute::DisplayName, Value::new_utf8s("Backup")),
+                    (Attribute::Uuid, Value::Uuid(UUID_SERVICE_ACCOUNT))
+                ),
             ])
             .unwrap();
         write.commit().unwrap();
 
-        for (groups, person, group, oauth2_client) in [
-            (&[][..], NOTHING, NOTHING, NOTHING),
-            (&[UUID_IDM_PEOPLE_ADMINS][..], EVERYTHING, NOTHING, NOTHING),
+        for (groups, person, group, oauth2_client, service_account) in [
+            (&[][..], NOTHING, NOTHING, NOTHING, NOTHING),
+            (
+                &[UUID_IDM_PEOPLE_ADMINS][..],
+                EVERYTHING,
+                NOTHING,
+                NOTHING,
+                NOTHING,
+            ),
             (
                 &[UUID_IDM_PEOPLE_ON_BOARDING][..],
                 EVERYTHING,
                 NOTHING,
                 NOTHING,
+                NOTHING,
             ),
-            (&[UUID_IDM_SERVICE_DESK][..], VIEW, NOTHING, NOTHING),
-            (&[UUID_IDM_GROUP_ADMINS][..], NOTHING, EVERYTHING, NOTHING),
-            (&[UUID_IDM_OAUTH2_ADMINS][..], NOTHING, NOTHING, EVERYTHING),
+            (
+                &[UUID_IDM_SERVICE_DESK][..],
+                VIEW,
+                NOTHING,
+                NOTHING,
+                NOTHING,
+            ),
+            (
+                &[UUID_IDM_GROUP_ADMINS][..],
+                NOTHING,
+                EVERYTHING,
+                NOTHING,
+                NOTHING,
+            ),
+            (
+                &[UUID_IDM_OAUTH2_ADMINS][..],
+                NOTHING,
+                NOTHING,
+                EVERYTHING,
+                NOTHING,
+            ),
+            (
+                &[UUID_IDM_SERVICE_ACCOUNT_ADMINS][..],
+                NOTHING,
+                NOTHING,
+                NOTHING,
+                EVERYTHING,
+            ),
             (
                 &[UUID_IDM_PEOPLE_ADMINS, UUID_IDM_GROUP_ADMINS][..],
                 EVERYTHING,
                 EVERYTHING,
+                NOTHING,
                 NOTHING,
             ),
         ] {
@@ -315,25 +373,28 @@ mod tests {
                 AdministrationAccess {
                     person,
                     group,
-                    oauth2_client
+                    oauth2_client,
+                    service_account
                 },
                 "{groups:?}"
             );
         }
 
-        // Someone who manages a group sees that one, whether they do so in person or as the
-        // member of a group.
+        // Someone who manages a group or a service account sees that one, whether they do so in
+        // person or as the member of a group.
         for manager in [UUID_PERSON, UUID_IDM_ALL_PERSONS, UUID_OTHER_PERSON] {
             let mut write = server.write(duration_from_epoch_now()).await.unwrap();
-            write
-                .internal_modify_uuid(
-                    UUID_TEAM,
-                    &ModifyList::new_purge_and_set(
-                        Attribute::EntryManagedBy,
-                        Value::Refer(manager),
-                    ),
-                )
-                .unwrap();
+            for managed in [UUID_TEAM, UUID_SERVICE_ACCOUNT] {
+                write
+                    .internal_modify_uuid(
+                        managed,
+                        &ModifyList::new_purge_and_set(
+                            Attribute::EntryManagedBy,
+                            Value::Refer(manager),
+                        ),
+                    )
+                    .unwrap();
+            }
             write.commit().unwrap();
 
             let expected = if manager == UUID_OTHER_PERSON {
@@ -346,7 +407,8 @@ mod tests {
                 AdministrationAccess {
                     person: NOTHING,
                     group: expected,
-                    oauth2_client: NOTHING
+                    oauth2_client: NOTHING,
+                    service_account: expected
                 },
                 "{manager}"
             );

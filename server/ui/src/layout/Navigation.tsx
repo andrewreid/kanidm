@@ -1,6 +1,7 @@
 import { Link } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import {
+  BotIcon,
   KeyIcon,
   LayersIcon,
   LayoutGridIcon,
@@ -50,6 +51,12 @@ export function Navigation({ session, onNavigate }: Props) {
       label: t("clients.title"),
       icon: MonitorIcon,
       visible: isOffered(data?.oauth2_client),
+    },
+    {
+      to: "/service-accounts",
+      label: t("accounts.title"),
+      icon: BotIcon,
+      visible: isOffered(data?.service_account),
     },
   ] as const;
   const listOf = (items: typeof own | typeof administration) => (

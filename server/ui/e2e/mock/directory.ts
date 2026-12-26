@@ -1,6 +1,7 @@
 import type { Request, Route } from "@playwright/test";
 import * as v from "valibot";
 import { CLIENT_ATTRIBUTES, changeClient } from "./clients.ts";
+import { createToken, revokeToken } from "./tokens.ts";
 
 type Handler = (route: Route) => Promise<void>;
 type Json = (body: unknown, status?: number) => Handler;
@@ -50,12 +51,37 @@ export const EVERYBODY = group(13, "idm_all_persons", {
   class: ["builtin", "dyngroup", "group", "object"],
   dynmember: [CAROL.id, DAVE.id],
 });
-export const ROBOT: MockEntry = {
-  id: id(21),
+
+export const serviceAccount = (number: number, name: string, displayname: string, more = {}) => ({
+  id: id(number),
   class: ["account", "object", "service_account"],
-  name: "robot",
-  displayname: "Robot",
-};
+  name,
+  displayname,
+  ...more,
+});
+const apiToken = (number: number, label: string, issuedAt: string, more = {}) => ({
+  id: id(number),
+  label,
+  issuedBy: CAROL.id,
+  issuedAt,
+  scope: "read_only",
+  ...more,
+});
+export const BACKUP = apiToken(41, "Backup", "2024-01-02T10:00:00Z");
+export const DEPLOY = apiToken(42, "Deploy", "2024-03-01T10:00:00.123456789Z", {
+  scope: "read_write",
+  expires: "2090-02-01T12:00:00Z",
+});
+export const OLD_SCRIPT = apiToken(43, "Old script", "2019-01-02T10:00:00Z", {
+  expires: "2020-01-02T10:00:00Z",
+});
+export const ROBOT = serviceAccount(21, "robot", "Robot", {
+  entry_managed_by: STAFF.id,
+  api_token_session: [BACKUP, DEPLOY, OLD_SCRIPT],
+});
+export const ANONYMOUS = serviceAccount(22, "anonymous", "Anonymous", {
+  class: ["account", "builtin", "object", "service_account"],
+});
 
 const clientKey = (keyId: string, usage: string, more = {}) => ({
   keyId,
@@ -89,6 +115,7 @@ const READABLE = [
   ...CLIENT_ATTRIBUTES,
   "account_expire",
   "account_valid_from",
+  "api_token_session",
   "class",
   "description",
   "directmemberof",
@@ -107,16 +134,25 @@ const REFERENCES = ["member", "dynmember", "directmemberof"];
 /** These have a group in every value. */
 const GROUP_MAPS = ["oauth2_rs_scope_map", "oauth2_rs_sup_scope_map", "oauth2_rs_claim_map"];
 const GROUP_MAP = v.array(v.looseObject({ group: v.string() }));
-const TYPES = { person: "person", group: "group", oauth2service: "oauth2_resource_server" };
+const TYPES = {
+  person: "person",
+  group: "group",
+  oauth2service: "oauth2_resource_server",
+  serviceaccount: "service_account",
+};
+/** What can change of an entry that is built in, if the user can change it at all. */
+const BUILT_IN_GROUP = ["member"];
+const BUILT_IN_ACCOUNT = ["account_expire", "account_valid_from", "api_token_session", "mail"];
 const NAMES = v.array(v.string());
 const ATTRIBUTES = v.looseObject({});
 
-/** People, groups and OAuth2 clients as kanidmd answers them, for the filters that the client uses. */
+/** People, groups, OAuth2 clients and service accounts as kanidmd answers them, for the filters that the client uses. */
 export class MockDirectory {
   administration = {
     person: { view: false, create: false },
     group: { view: false, create: false },
     oauth2_client: { view: false, create: false },
+    service_account: { view: false, create: false },
   };
   entries: MockEntry[] = structuredClone([
     CAROL,
@@ -125,6 +161,7 @@ export class MockDirectory {
     ADMINS,
     EVERYBODY,
     ROBOT,
+    ANONYMOUS,
     WIKI,
     NOTES,
   ]);
@@ -132,6 +169,8 @@ export class MockDirectory {
   readable = READABLE;
   /** What the user can change once editing is unlocked, for an entry that isn't built in. */
   changeable = [...READABLE, "key_action_rotate", "key_action_revoke"];
+  /** The same for what the user can remove but not add. */
+  removable: string[] = [];
   canDelete = true;
   /** The method, path and body of every request for a change, in order. */
   readonly changes: [string, string, unknown][] = [];
@@ -144,6 +183,7 @@ export class MockDirectory {
   /** This answers every request for the secret of an OAuth2 client. */
   secret: Handler | null = null;
   readonly #json: Json;
+  #tokens = 0;
 
   constructor(json: Json) {
     this.#json = json;
@@ -152,7 +192,7 @@ export class MockDirectory {
   /** Let the user see and create every type of entry. */
   administer(): void {
     const all = { view: true, create: true };
-    this.administration = { person: all, group: all, oauth2_client: all };
+    this.administration = { person: all, group: all, oauth2_client: all, service_account: all };
   }
 
   /** Answers a request that is about these entries. Null if this one is not. */
@@ -164,13 +204,17 @@ export class MockDirectory {
       return this.#json(this.administration);
     }
     const [, type, key] =
-      /^\/scim\/v1\/(Person|Group|OAuth2Service|Entry)(?:\/([^/]+))?$/.exec(pathname) ?? [];
+      /^\/scim\/v1\/(Person|Group|OAuth2Service|ServiceAccount|Entry)(?:\/([^/]+))?$/.exec(
+        pathname,
+      ) ?? [];
     const [, application, path] =
       /^\/v1\/oauth2\/(33333333-[^/]+)\/(.+)$/.exec(pathname)?.map(decodeURIComponent) ?? [];
     const [, target] = /^\/v1\/group\/([^/]+)\/_attr\/member$/.exec(pathname) ?? [];
     const [, account] =
       /^\/v1\/person\/([^/]+)\/_credential\/_update_intent\//.exec(pathname) ?? [];
-    if (!type && !target && !account && !application) {
+    const [, owner, token] =
+      /^\/v1\/service_account\/([^/]+)\/_api_token(?:\/([^/]+))?$/.exec(pathname) ?? [];
+    if (!type && !target && !account && !application && !owner) {
       return null;
     }
     if (method === "GET" && application) {
@@ -198,6 +242,9 @@ export class MockDirectory {
     if (application && path) {
       return this.#changeClient(application, method, path, body);
     }
+    if (owner) {
+      return this.#changeTokens(method, owner, token, body);
+    }
     if (target) {
       return this.#changeMembers(method, target, v.parse(NAMES, body));
     }
@@ -207,6 +254,8 @@ export class MockDirectory {
         return this.#create(["account", "object", "person"], attributes, isUnlocked);
       case "POST Group":
         return this.#create(["group", "object"], attributes, isUnlocked);
+      case "POST ServiceAccount":
+        return this.#create(["account", "object", "service_account"], attributes, isUnlocked);
       case "POST OAuth2Service":
         return this.#create(
           key === "_public" ? NOTES.class : WIKI.class,
@@ -287,9 +336,11 @@ export class MockDirectory {
       }
     }
     const isBuiltIn = entry.class.includes("builtin");
-    const access = isUnlocked
-      ? { Allow: isBuiltIn ? this.changeable.filter((name) => name === "member") : this.changeable }
-      : "Deny";
+    const builtIn = entry.class.includes("group") ? BUILT_IN_GROUP : BUILT_IN_ACCOUNT;
+    const access = (names: string[]) =>
+      isUnlocked
+        ? { Allow: isBuiltIn ? names.filter((name) => builtIn.includes(name)) : names }
+        : "Deny";
     return {
       ...shown,
       id: entry.id,
@@ -298,38 +349,38 @@ export class MockDirectory {
         ident: entry.id,
         delete: isUnlocked && this.canDelete && !isBuiltIn,
         search: { Allow: this.readable },
-        modifyPresent: access,
-        modifyRemove: access,
+        modifyPresent: access(this.changeable),
+        modifyRemove: access([...this.changeable, ...this.removable]),
       },
     };
   }
 
-  #create(classes: string[], attributes: object, isUnlocked: boolean): Handler {
+  #create(classes: string[], attributes: MockAttributes, isUnlocked: boolean): Handler {
     const { name } = v.parse(v.looseObject({ name: v.string() }), attributes);
     if (this.#find(name)) {
       return this.#taken("name");
     }
-    const entry = { ...attributes, id: id(100 + this.entries.length), name, class: classes };
+    const known = this.#withManager(attributes);
+    if (!known) {
+      return this.#unknown();
+    }
+    const entry = { ...known, id: id(100 + this.entries.length), name, class: classes };
     this.entries.push(entry);
     return this.#json(this.#show(entry, isUnlocked));
   }
 
-  #update({ id: key, extAccessCheck: _check, ...changes }: MockAttributes, isUnlocked: boolean) {
+  #update({ id: key, extAccessCheck: _check, ...attributes }: MockAttributes, isUnlocked: boolean) {
     const entry = this.#find(key);
     if (!entry) {
       return this.#json("nomatchingentries", 404);
     }
-    const other = this.#find(changes["name"]);
+    const other = this.#find(attributes["name"]);
     if (other && other !== entry) {
       return this.#taken("name");
     }
-    const manager = changes["entry_managed_by"];
-    if (manager) {
-      const found = this.#find(manager);
-      if (!found) {
-        return this.#unknown();
-      }
-      changes["entry_managed_by"] = found.id;
+    const changes = this.#withManager(attributes);
+    if (!changes) {
+      return this.#unknown();
     }
     Object.assign(entry, changes);
     for (const [name, value] of Object.entries(changes)) {
@@ -338,6 +389,29 @@ export class MockDirectory {
       }
     }
     return this.#json(this.#show(entry, isUnlocked));
+  }
+
+  /** The user can send a name, but the entry has the ID. Null if there is nothing with this name. */
+  #withManager(attributes: MockAttributes): MockAttributes | null {
+    const manager = attributes["entry_managed_by"];
+    if (!manager) {
+      return attributes;
+    }
+    const found = this.#find(manager);
+    return found ? { ...attributes, entry_managed_by: found.id } : null;
+  }
+
+  #changeTokens(method: string, key: string, token: string | undefined, body: unknown): Handler {
+    const entry = this.#find(key);
+    if (!entry) {
+      return this.#json("nomatchingentries", 404);
+    }
+    if (method === "POST") {
+      this.#tokens += 1;
+      const session = { id: id(200 + this.#tokens), issuedBy: CAROL.id };
+      return this.#json(createToken(entry, body, session));
+    }
+    return revokeToken(entry, token) ? this.#json(null) : this.#json("nomatchingentries", 404);
   }
 
   #changeClient(key: string, method: string, path: string, body: unknown): Handler {
