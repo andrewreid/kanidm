@@ -166,6 +166,31 @@ fn source_access<'a>(
     Ok(access)
 }
 
+/// Only an authoritative lookup distinguishes a removed source from a live
+/// entry hidden by ACPs. This proof authorises repair, never export.
+fn source_removed<'a>(tx: &mut impl QueryServerTransaction<'a>, source: Source) -> Result<bool> {
+    let id = match source {
+        Source::Person(id) | Source::Group(id) => id,
+    };
+    let entries = tx.internal_search(filter_all!(f_eq(Attribute::Uuid, PartialValue::Uuid(id))))?;
+    Ok(entries.iter().all(|entry| {
+        entry.has_class(&EntryClass::Recycled) || entry.has_class(&EntryClass::Tombstone)
+    }))
+}
+
+fn source_right(source: Source) -> &'static str {
+    match source {
+        Source::Person(_) => ASSIGN,
+        Source::Group(_) => GROUP,
+    }
+}
+
+impl Target {
+    fn can_repair_source(&self, source: Source) -> bool {
+        self.can(source_right(source)) && (matches!(source, Source::Person(_)) || self.can(RULES))
+    }
+}
+
 pub(crate) fn alias_restrictions<'a>(
     tx: &impl QueryServerTransaction<'a>,
     person: &Arc<EntrySealedCommitted>,
@@ -278,8 +303,9 @@ impl Dispatch {
                 require(target.can(CONFIGURE) && target.visible(RULES))?;
                 let records = Config::assignments(tx, self.destination)?;
                 require(
-                    target.rule_visibility(tx, ident, Some(&records))
-                        != view::RuleVisibility::Hidden,
+                    target
+                        .rule_visibility(tx, ident, Some(&records))
+                        .can_enable(),
                 )?;
                 let generation = match &self.operation {
                     Operation::ReviewRecovery { generation } => *generation,
@@ -384,6 +410,17 @@ pub fn mutate(
             )?;
             return Ok(applied(&next));
         }
+        Command::Reapprove { revision, rule } => {
+            target.revision(revision)?;
+            target.reapprove(tx, ident, rule, tx.get_curtime())?;
+            security_info!(actor = %ident.get_uuid(), destination = %id, %rule,
+                           "Outbound SCIM rule explicitly reapproved");
+            return Ok(applied(&target.config.reapprove(
+                tx,
+                ident.get_uuid(),
+                rule,
+            )?));
+        }
         Command::Endpoint { revision, endpoint } => {
             // An endpoint change also drops the credential and writer.
             require(target.can(CONFIGURE) && target.can(CREDENTIAL) && target.can(DESIGNATE))?;
@@ -414,7 +451,9 @@ pub fn mutate(
             require(target.can(CONFIGURE) && target.visible(RULES))?;
             let records = Config::assignments(tx, id)?;
             require(
-                target.rule_visibility(tx, ident, Some(&records)) != view::RuleVisibility::Hidden,
+                target
+                    .rule_visibility(tx, ident, Some(&records))
+                    .can_enable(),
             )?;
             target.revision(revision)?;
             let designation = Designation {

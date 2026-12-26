@@ -15,10 +15,33 @@ interface Props {
   save: (command: Save) => void;
 }
 
+function selectorSources(rule: Rule) {
+  return [
+    ...rule.sources,
+    ...Object.values(rule.aliases ?? {}).flatMap((alias) => alias.sources ?? []),
+  ];
+}
+
 function proposal(status: Status, data: FormData, rules: Record<string, Rule>): Proposal {
   const changes: Record<string, Rule> = {};
   for (const [id, rule] of Object.entries(rules)) {
-    if (rule.retired) continue;
+    if (rule.retired) {
+      if (data.has(id + "clearSources"))
+        changes[id] = {
+          ...rule,
+          sources: [],
+          aliases: Object.fromEntries(
+            Object.entries(rule.aliases ?? {}).map(([aliasId, alias]) => [
+              aliasId,
+              {
+                ...alias,
+                sources: alias.sources === null ? null : [],
+              },
+            ]),
+          ),
+        };
+      continue;
+    }
     const next = readMappings(data, id, rule);
     next.sources = readSources(data, id, rule.sources);
     next.retired = data.has(id + "retire");
@@ -95,7 +118,7 @@ export function Rules({ status, active, save }: Props) {
                   key={id}
                   id={id}
                   rule={rule}
-                  access={editable && !rule.retired ? access : null}
+                  access={editable ? access : null}
                   isNew={id === newId}
                   stalwart={!!status.policy && status.policy !== "Generic"}
                 />
@@ -133,6 +156,43 @@ export function Rules({ status, active, save }: Props) {
               )}
             </fieldset>
           </form>
+          {active &&
+            access.rules &&
+            access.routing &&
+            access.display &&
+            Object.entries(rules).map(([id, rule]) => {
+              const sources = selectorSources(rule);
+              if (
+                rule.retired ||
+                !sources.every((source) => ("Person" in source ? access.assign : access.group))
+              )
+                return null;
+              return (
+                <form
+                  className="mt-4 grid min-w-0 justify-items-start gap-3 border-t pt-4"
+                  key={id}
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    save({ reapprove: { revision: status.revision, rule: id } });
+                  }}
+                >
+                  <fieldset
+                    disabled={impact.isPending || !!review}
+                    className="grid min-w-0 max-w-full gap-3"
+                  >
+                    <label className="[overflow-wrap:anywhere]">
+                      <input type="checkbox" required /> {t("scim.reapproveWarning", { id })}
+                    </label>
+                    <Button
+                      className="max-w-full whitespace-normal [overflow-wrap:anywhere]"
+                      type="submit"
+                    >
+                      {t("scim.reapprove", { id })}
+                    </Button>
+                  </fieldset>
+                </form>
+              );
+            })}
           {unchanged && <output>{t("scim.unchanged")}</output>}
           {impact.isPending && <output>{t("app.loading")}</output>}
           <div ref={result} tabIndex={-1} className="mt-4 empty:hidden">
@@ -215,9 +275,22 @@ function RuleEditor({
     <fieldset className="grid min-w-0 grid-cols-1 gap-3 rounded-lg border p-3">
       <legend className="max-w-full font-semibold">{t("scim.rule", { id })}</legend>
       {rule.retired && <p>{t("scim.retired")}</p>}
-      <Selectors id={id} sources={rule.sources} access={access} />
-      <Mappings id={id} rule={rule} access={access} stalwart={stalwart} />
-      {access?.rules && !isNew && (
+      <Selectors id={id} sources={rule.sources} access={rule.retired ? null : access} />
+      <Mappings id={id} rule={rule} access={rule.retired ? null : access} stalwart={stalwart} />
+      {rule.retired &&
+        access?.rules &&
+        selectorSources(rule).length > 0 &&
+        selectorSources(rule).every((source) =>
+          "Person" in source ? access.assign : access.group,
+        ) &&
+        (!Object.values(rule.aliases ?? {}).some((alias) => alias.sources?.length) ||
+          access.routing) && (
+          <label className="[overflow-wrap:anywhere]">
+            <input type="checkbox" name={id + "clearSources"} />{" "}
+            {t("scim.clearRetiredSources", { id })}
+          </label>
+        )}
+      {access?.rules && !isNew && !rule.retired && (
         <label>
           <input type="checkbox" name={id + "retire"} /> {t("scim.retire", { id })}
         </label>

@@ -50,14 +50,21 @@ fn observation(row: &Assignment) -> Observation<'_> {
 #[derive(PartialEq, Eq)]
 pub(super) enum RuleVisibility {
     Hidden,
+    RepairOnly,
     SavedOnly,
     Visible,
 }
 
+impl RuleVisibility {
+    pub(super) fn can_enable(&self) -> bool {
+        matches!(self, Self::Visible | Self::SavedOnly)
+    }
+}
+
 impl Target {
-    /// A configure operator can review a saved direct assignment after purge.
-    /// Only status and enable pass assignment history. Neither a filtered lookup
-    /// nor absence alone proves removal, and alias selectors still need access.
+    /// Saved UUIDs may be exposed for repair only with authoritative removal
+    /// proof and destination authority. They never reveal hidden live inputs.
+    /// Enable/recovery retain the narrower confirmed assignment-history proof.
     pub(super) fn rule_visibility<'a>(
         &self,
         tx: &mut impl QueryServerTransaction<'a>,
@@ -69,32 +76,43 @@ impl Target {
         }
         let mut visibility = RuleVisibility::Visible;
         for (rule, config) in &self.config.rules {
-            if !self.permissions.allows_rule(config)
-                || alias_sources(config).any(|source| source_access(tx, ident, *source).is_err())
-            {
+            if !self.permissions.allows_rule(config) {
                 return RuleVisibility::Hidden;
             }
-            for &source in &config.sources {
+            for &source in config.sources.iter().chain(alias_sources(config)) {
                 if source_access(tx, ident, source).is_ok() {
                     continue;
                 }
-                let Source::Person(person) = source else {
-                    return RuleVisibility::Hidden;
-                };
-                let id = assignment_id(self.config.id, person, *rule);
-                let removed = records
-                    .and_then(|rows| rows.get(&id))
-                    .is_some_and(Assignment::confirmed_removal);
-                // Include recycled entries and tombstones. An impersonated
-                // search alone cannot distinguish purge from a hidden person.
-                let any_state = filter_all!(f_eq(Attribute::Uuid, PartialValue::Uuid(person)));
-                if !self.can(CONFIGURE)
-                    || !removed
-                    || !matches!(tx.internal_exists(&any_state), Ok(false))
-                {
+                if !source_removed(tx, source).unwrap_or(false) {
                     return RuleVisibility::Hidden;
                 }
-                visibility = RuleVisibility::SavedOnly;
+                let saved = if let Source::Person(person) = source {
+                    config.sources.contains(&source)
+                        && !alias_sources(config).any(|alias| *alias == source)
+                        && self.can(CONFIGURE)
+                        && records
+                            .and_then(|rows| {
+                                rows.get(&assignment_id(self.config.id, person, *rule))
+                            })
+                            .is_some_and(Assignment::confirmed_removal)
+                        && matches!(
+                            tx.internal_exists(&filter_all!(f_eq(
+                                Attribute::Uuid,
+                                PartialValue::Uuid(person)
+                            ))),
+                            Ok(false)
+                        )
+                } else {
+                    false
+                };
+                if !self.can_repair_source(source) && !saved {
+                    return RuleVisibility::Hidden;
+                }
+                if !saved {
+                    visibility = RuleVisibility::RepairOnly;
+                } else if visibility == RuleVisibility::Visible {
+                    visibility = RuleVisibility::SavedOnly;
+                }
             }
         }
         visibility
@@ -108,17 +126,18 @@ impl Target {
         let records = Config::assignments(tx, self.config.id)?;
         let visibility = self.rule_visibility(tx, ident, Some(&records));
         let visible = visibility == RuleVisibility::Visible;
+        let editable = visibility != RuleVisibility::Hidden;
         let reviewable = visibility != RuleVisibility::Hidden;
         let access = EffectiveAccess {
-            configure: reviewable && self.can(CONFIGURE),
+            configure: self.can(CONFIGURE),
             endpoint: self.can(CONFIGURE) && self.can(CREDENTIAL) && self.can(DESIGNATE),
-            group: visible && self.can(RULES) && self.can(GROUP),
-            routing: visible && self.can(RULES) && self.can(ROUTING),
-            display: visible && self.can(RULES) && self.can(DISPLAY),
+            group: editable && self.can(RULES) && self.can(GROUP),
+            routing: editable && self.can(RULES) && self.can(ROUTING),
+            display: editable && self.can(RULES) && self.can(DISPLAY),
             designate: self.can(DESIGNATE),
             credential: self.can(CREDENTIAL),
-            rules: visible && self.can(RULES),
-            assign: visible && self.can(ASSIGN),
+            rules: editable && self.can(RULES),
+            assign: editable && self.can(ASSIGN),
             retry: visible && self.can(RETRY),
         };
         Ok(Reply::Status(Box::new(Status {
@@ -132,7 +151,7 @@ impl Target {
             configured: self.config.configured(),
             endpoint: (self.can(CONFIGURE) || self.can(CREDENTIAL))
                 .then(|| self.config.endpoint.clone()),
-            policy: visible.then(|| self.config.policy.clone()),
+            policy: reviewable.then(|| self.config.policy.clone()),
             designation: self.config.designation,
             loss_threshold: self.config.loss_threshold,
             pending_suspensions: records

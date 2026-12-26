@@ -430,9 +430,10 @@ async fn remove_during_outage(lab: &Lab) {
     );
 }
 
-async fn assert_enable_denied(lab: &Lab, actor: &Identity, enable: Command) {
+async fn assert_enable_denied(lab: &Lab, actor: &Identity, enable: Command, repair_visible: bool) {
     let status = lab.status(actor).await;
-    assert!(!status.access.configure && status.rules.is_none());
+    assert!(status.access.configure);
+    assert_eq!(status.rules.is_some(), repair_visible);
     assert!(matches!(
         lab.administer(actor, enable).await,
         Err(OperationError::AccessDenied)
@@ -457,14 +458,20 @@ async fn enable_after_purge_recovers_confirmed_suspensions(server: &QueryServer)
     assert_eq!(review.pending_suspensions, 2);
     assert!(review.access.configure);
     assert_eq!(review.rules, original.rules);
-    assert!(!review.access.rules && !review.access.assign && !review.access.retry);
+    assert!(review.access.rules && review.access.assign && !review.access.retry);
     assert_silent(&lab, Stopped::Disabled).await;
 
     let mut expected = Config::read(&mut server.read().await.unwrap(), DEST).unwrap();
     let refused = Command::Apply {
         proposal: Proposal {
             revision: review.revision,
-            rules: BTreeMap::from([(STAFF, rule([Source::Group(STAFF_GROUP)], "@example.org"))]),
+            rules: BTreeMap::from([(
+                STAFF,
+                RuleConfig {
+                    display_ownership: kanidm_proto::scim_outbound::DisplayOwnership::ReportOnly,
+                    ..review.rules.as_ref().unwrap()[&STAFF].clone()
+                },
+            )]),
             loss_threshold: None,
         },
         confirmation: None,
@@ -503,7 +510,7 @@ async fn enable_after_purge_needs_prior_removal(server: &QueryServer) {
     tx.commit().unwrap();
     purge_sam(server).await;
     let enable = replace_cleared_credential(&lab, &actor).await;
-    assert_enable_denied(&lab, &actor, enable).await;
+    assert_enable_denied(&lab, &actor, enable, true).await;
 }
 
 #[qs_test(domain_level = DOMAIN_LEVEL_1_14)]
@@ -523,7 +530,7 @@ async fn enable_after_removal_never_reveals_a_hidden_live_source(server: &QueryS
     remove_during_outage(&lab).await;
     let enable = replace_cleared_credential(&lab, &actor).await;
     let status = lab.status(&actor).await;
-    assert!(!status.access.configure && status.rules.is_none());
+    assert!(status.access.configure && status.rules.is_some());
     let mut tx = write(server).await;
     tx.internal_revive_uuid(SAM).unwrap();
     grant(&mut tx, "uuid scimoutboundstatus scimoutboundrules", WRITE);
@@ -531,7 +538,7 @@ async fn enable_after_removal_never_reveals_a_hidden_live_source(server: &QueryS
     for id in [STAFF_ID, CONSULTING_ID] {
         assert!(lab.row(id).await.unwrap().confirmed_removal());
     }
-    assert_enable_denied(&lab, &actor, enable).await;
+    assert_enable_denied(&lab, &actor, enable, false).await;
 }
 
 #[qs_test(domain_level = DOMAIN_LEVEL_1_14)]
@@ -553,7 +560,7 @@ async fn enable_after_purge_cannot_borrow_another_rules_removal(server: &QuerySe
     assert!(lab.row(CONSULTING_ID).await.is_none());
     purge_sam(server).await;
     let enable = replace_cleared_credential(&lab, &actor).await;
-    assert_enable_denied(&lab, &actor, enable).await;
+    assert_enable_denied(&lab, &actor, enable, true).await;
 }
 
 #[qs_test]

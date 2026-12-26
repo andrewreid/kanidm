@@ -317,6 +317,7 @@ type Command =
   | { pause: { revision: string } }
   | { resume: { revision: string } }
   | { apply: { proposal: Proposal; confirmation: Review } }
+  | { reapprove: { revision: string; rule: string } }
   | { endpoint: { revision: string; endpoint: string } }
   | { designate: { revision: string; replica: string } }
   | { set_credential: { revision: string; token: string } }

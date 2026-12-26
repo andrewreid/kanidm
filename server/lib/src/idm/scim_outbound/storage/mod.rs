@@ -336,6 +336,34 @@ impl Config {
         next.save_config(tx)
     }
 
+    /// Attribution changes only after explicit full-authority reapproval.
+    /// Rules and assignments retain their identities and qualification paths.
+    pub(super) fn reapprove(
+        &self,
+        tx: &mut QueryServerWriteTransaction,
+        actor: Uuid,
+        id: Uuid,
+    ) -> Result<Self> {
+        self.check_current(tx)?;
+        let rule = self
+            .rules
+            .get(&id)
+            .filter(|rule| !rule.retired)
+            .ok_or(OperationError::InvalidState)?;
+        let mut next = self.clone();
+        next.revision = Uuid::new_v4();
+        next.approvals.insert(
+            id,
+            Approvals {
+                sources: rule.sources.iter().map(|source| (*source, actor)).collect(),
+                aliases: rule.aliases.keys().map(|id| (*id, actor)).collect(),
+                primary: Some(actor),
+                display: Some(actor),
+            },
+        );
+        next.save_config(tx)
+    }
+
     fn save_config(self, tx: &mut QueryServerWriteTransaction) -> Result<Self> {
         tx.internal_modify_uuid(
             self.id,

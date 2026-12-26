@@ -27,6 +27,33 @@ fn display_changed(old: &RuleConfig, next: &RuleConfig) -> bool {
         || old.display_ownership != next.display_ownership
 }
 
+// Retirement remains irreversible. A later repair can only remove saved
+// selectors, preserving every mapping and its stable ID.
+fn retired_cleanup(old: &RuleConfig, next: &RuleConfig) -> bool {
+    next.retired
+        && old.primary == next.primary
+        && !display_changed(old, next)
+        && next.sources.is_subset(&old.sources)
+        && old.aliases.len() == next.aliases.len()
+        && old.aliases.iter().all(|(id, old)| {
+            next.aliases.get(id).is_some_and(|next| {
+                old.value == next.value
+                    && old.required == next.required
+                    && match (&old.sources, &next.sources) {
+                        (None, None) => true,
+                        (Some(old), Some(next)) => next.is_subset(old),
+                        _ => false,
+                    }
+            })
+        })
+}
+
+struct Validation<'a, 'b> {
+    policy: &'a Policy<'b>,
+    published: &'a mapping::Published,
+    reapprove: bool,
+}
+
 impl Target {
     fn validate_rule<'a>(
         &self,
@@ -34,21 +61,27 @@ impl Target {
         ident: &Identity,
         id: Uuid,
         next: &RuleConfig,
-        policy: &Policy,
-        published: &mapping::Published,
+        validation: &Validation<'_, '_>,
     ) -> Result<()> {
+        let Validation {
+            policy,
+            published,
+            reapprove,
+        } = *validation;
         require(self.can(ASSIGN) || self.can(RULES))?;
         let previous = self.config.rules.get(&id);
-        if previous.is_some_and(|old| old.retired || old == next)
-            || (next.retired && previous.is_none())
+        if previous.is_some_and(|old| {
+            (old.retired && (reapprove || !retired_cleanup(old, next)))
+                || (!reapprove && old == next)
+        }) || (next.retired && previous.is_none())
             || id.is_nil()
         {
             return Err(OperationError::InvalidState);
         }
         let empty = BTreeSet::new();
         let old_sources = previous.map_or(&empty, |r| &r.sources);
-        let routing = previous.is_none_or(|old| routing_changed(old, next));
-        let display = previous.is_none_or(|old| display_changed(old, next));
+        let routing = reapprove || previous.is_none_or(|old| routing_changed(old, next));
+        let display = reapprove || previous.is_none_or(|old| display_changed(old, next));
         if routing || display || next.retired {
             require(self.can(RULES))?;
         }
@@ -68,35 +101,59 @@ impl Target {
         // sides of each changed mapping, even for a retained source UUID.
         for config in previous.into_iter().chain([next]) {
             for (alias_id, alias) in &config.aliases {
-                let changed =
-                    previous.and_then(|p| p.aliases.get(alias_id)) != next.aliases.get(alias_id);
-                for source in alias.sources.iter().flatten() {
-                    let access = source_access(tx, ident, *source)?;
-                    if changed {
-                        match source {
-                            Source::Person(_) => {
-                                require(self.can(ASSIGN) && permits(&access, &ASSIGN.into()))?
-                            }
-                            Source::Group(_) => {
-                                require(self.can(GROUP) && permits(&access, &GROUP.into()))?
+                let changed = reapprove
+                    || next.retired
+                    || previous.and_then(|p| p.aliases.get(alias_id)) != next.aliases.get(alias_id);
+                for &source in alias.sources.iter().flatten() {
+                    let old = previous
+                        .and_then(|p| p.aliases.get(alias_id))
+                        .and_then(|alias| alias.sources.as_ref())
+                        .is_some_and(|sources| sources.contains(&source));
+                    let retained = next
+                        .aliases
+                        .get(alias_id)
+                        .and_then(|alias| alias.sources.as_ref())
+                        .is_some_and(|sources| sources.contains(&source));
+                    let removal = !reapprove && old && (!retained || next.retired);
+                    match source_access(tx, ident, source) {
+                        Ok(access) => {
+                            if changed {
+                                require(
+                                    self.can_repair_source(source)
+                                        && permits(&access, &source_right(source).into()),
+                                )?;
                             }
                         }
+                        Err(_) => require(
+                            removal
+                                && self.can_repair_source(source)
+                                && source_removed(tx, source)?,
+                        )?,
                     }
                 }
             }
         }
-        // A direct assignment delegate may preserve a template and group list,
-        // never alter them. Both additions and removals check the source target.
-        for source in old_sources.union(&next.sources) {
-            let access = source_access(tx, ident, *source)?;
-            if old_sources.contains(source) == next.sources.contains(source) {
-                continue;
-            }
-            match source {
-                Source::Person(_) => require(self.can(ASSIGN) && permits(&access, &ASSIGN.into()))?,
-                Source::Group(_) => {
-                    require(self.can(RULES) && self.can(GROUP) && permits(&access, &GROUP.into()))?
+        // Only existing, authoritatively deleted sources may bypass source ACPs
+        // for removal or retirement. Hidden live entries and additions fail.
+        for &source in old_sources.union(&next.sources) {
+            let changed = reapprove
+                || next.retired
+                || old_sources.contains(&source) != next.sources.contains(&source);
+            let removal = !reapprove
+                && old_sources.contains(&source)
+                && (!next.sources.contains(&source) || next.retired);
+            match source_access(tx, ident, source) {
+                Ok(access) => {
+                    if changed {
+                        require(
+                            self.can_repair_source(source)
+                                && permits(&access, &source_right(source).into()),
+                        )?;
+                    }
                 }
+                Err(_) => require(
+                    removal && self.can_repair_source(source) && source_removed(tx, source)?,
+                )?,
             }
         }
         Ok(())
@@ -108,6 +165,44 @@ impl Target {
         ident: &Identity,
         proposal: Proposal,
         now: Duration,
+    ) -> Result<Review> {
+        self.review_rules(tx, ident, proposal, now, false)
+    }
+
+    pub(super) fn reapprove<'a>(
+        &self,
+        tx: &mut impl QueryServerTransaction<'a>,
+        ident: &Identity,
+        rule: Uuid,
+        now: Duration,
+    ) -> Result<()> {
+        require(ident.access_scope() == AccessScope::ReadWrite && self.visible(RULES))?;
+        let config = self
+            .config
+            .rules
+            .get(&rule)
+            .ok_or(OperationError::NoMatchingEntries)?;
+        self.review_rules(
+            tx,
+            ident,
+            Proposal {
+                revision: self.config.revision,
+                rules: [(rule, config.clone())].into(),
+                loss_threshold: None,
+            },
+            now,
+            true,
+        )
+        .map(|_| ())
+    }
+
+    fn review_rules<'a>(
+        &self,
+        tx: &mut impl QueryServerTransaction<'a>,
+        ident: &Identity,
+        proposal: Proposal,
+        now: Duration,
+        reapprove: bool,
     ) -> Result<Review> {
         require(ident.access_scope() == AccessScope::ReadWrite && self.visible(RULES))?;
         self.revision(proposal.revision)?;
@@ -125,7 +220,17 @@ impl Target {
         };
         let published = mapping::published(tx);
         for (id, next) in &proposal.rules {
-            self.validate_rule(tx, ident, *id, next, &dest.policy, &published)?;
+            self.validate_rule(
+                tx,
+                ident,
+                *id,
+                next,
+                &Validation {
+                    policy: &dest.policy,
+                    published: &published,
+                    reapprove,
+                },
+            )?;
         }
 
         let mut losses = BTreeSet::new();
@@ -142,8 +247,10 @@ impl Target {
                         .transpose()?
                         .unwrap_or(false);
                     let after = qualify(&dest, &person, *id, next, now)?;
-                    let mapping_changed = previous
-                        .is_none_or(|old| routing_changed(old, next) || display_changed(old, next));
+                    let mapping_changed = reapprove
+                        || previous.is_none_or(|old| {
+                            routing_changed(old, next) || display_changed(old, next)
+                        });
                     if before == after && !(after && mapping_changed) {
                         continue;
                     }

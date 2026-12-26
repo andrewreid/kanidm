@@ -190,6 +190,12 @@ pub enum Command {
         proposal: Proposal,
         confirmation: Option<Review>,
     },
+    /// Renew all approvals for this exact saved rule under current authority.
+    /// Qualification paths and provider assignment identities stay unchanged.
+    Reapprove {
+        revision: Uuid,
+        rule: Uuid,
+    },
     Endpoint {
         revision: Uuid,
         endpoint: Url,

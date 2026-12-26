@@ -409,7 +409,7 @@ async fn recovery_review_after_purge_rejects_missing_removal_evidence(server: &Q
     designate_unreachable_writer(&lab).await;
     lab.designate_and_activate().await;
     let status = lab.status(&actor).await;
-    assert!(!status.access.configure && status.rules.is_none());
+    assert!(status.access.configure && status.rules.is_some());
     let before = health(&lab).await;
     let requests = lab.proxy.events().len();
     assert!(matches!(

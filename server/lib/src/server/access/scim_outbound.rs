@@ -783,3 +783,4 @@ async fn alias_source_permissions_and_template_validation_are_atomic(server: &Qu
 }
 
 mod extensions;
+mod repair;

@@ -152,6 +152,18 @@ Reject unauthorised rule changes before commit. Revalidate mapped inputs when th
 change, including after replication. Hold affected updates on uncertainty, preserve existing resources and report the
 reason within the viewer's authority. Continue independently confirmed removals and suspensions.
 
+An authorised replacement administrator can explicitly renew one saved rule with
+`{"reapprove":{"revision":"<current revision>","rule":"<rule UUID>"}}` through the existing outbound mutation API. The
+write transaction rechecks every current source, alias selector, mapping and affected person's readable inputs. It
+replaces that rule's approval attribution without changing its sources, assignment identities, provider IDs or
+qualification paths. An ordinary unchanged edit, enable or recovery does not renew approvals.
+
+Repair may remove a saved source or retire its rule when an authoritative any-state directory lookup proves the source
+recycled, tombstoned or absent. Destination assignment authority, or rule and group authority, still applies. A live
+hidden source cannot use this exception, and an unknown source cannot be added. A retired rule permits only removal of
+saved selectors, preserving mappings and retirement. Repair visibility alone does not satisfy enable or recovery checks.
+Configuration authority continues to expose Pause independently of rule visibility.
+
 **Enforcement.** Preserve the caller's identity, scope, target and attribute checks through the write actor and query
 transaction. Use `effective_permission_check` in `server/lib/src/server/access/mod.rs` to provide effective access
 through the API. Use `ext_access_check` for entry permissions in the browser. Enforce the same policy on the server for
