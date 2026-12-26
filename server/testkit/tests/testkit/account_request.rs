@@ -531,6 +531,39 @@ async fn test_credential_update_errors(rsclient: &KanidmClient) {
         let response = post(&browser, path, None, &json!(session)).await;
         assert_error(response, StatusCode::CONFLICT, "invalidstate").await;
     }
+
+    // Two pages that change the credentials at the same time. The second must not undo the first.
+    let open = || async {
+        let response = browser.send(Method::GET, &path, Some(&bearer)).await;
+        let (session, _): (CUSessionToken, CUStatus) =
+            response.json().await.expect("Invalid credential session");
+        session
+    };
+    let (first, second) = (open().await, open().await);
+    let save = |session: CUSessionToken, request: Value| {
+        let browser = &browser;
+        async move {
+            let body = json!([request, session]);
+            let response = post(browser, "/v1/credential/_update", None, &body).await;
+            assert_eq!(response.status(), StatusCode::OK);
+            post(browser, "/v1/credential/_commit", None, &json!(session)).await
+        }
+    };
+    let response = save(first, ssh_key("laptop", KEY)).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_error(
+        save(second, ssh_key("desktop", OTHER_KEY)).await,
+        StatusCode::CONFLICT,
+        "cu0011credentialschanged",
+    )
+    .await;
+    let (_, status): (CUSessionToken, CUStatus) = browser
+        .send(Method::GET, &path, Some(&bearer))
+        .await
+        .json()
+        .await
+        .expect("Invalid credential session");
+    assert_eq!(status.sshkeys.keys().collect::<Vec<_>>(), ["laptop"]);
 }
 
 #[kanidmd_testkit::test]

@@ -120,6 +120,7 @@ impl IntoResponse for WebError {
                     OperationError::CU0004SessionInconsistent
                     | OperationError::CU0005IntentTokenConflict
                     | OperationError::CU0006IntentTokenInvalidated
+                    | OperationError::CU0011CredentialsChanged
                     | OperationError::DuplicateLabel
                     | OperationError::DuplicateKey => (StatusCode::CONFLICT, None),
                     OperationError::PasswordQuality(_)

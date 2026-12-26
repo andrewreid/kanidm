@@ -1378,16 +1378,16 @@ pub async fn account_user_auth_token_delete(
 #[utoipa::path(
     post,
     path = "/v1/credential/_exchange_intent",
-    params(
-    ),
+    request_body(content = String, content_type = APPLICATION_JSON),
     responses(
-        (status=200), // TODO: define response
+        (status = 200, body = (CUSessionToken, CUStatus), content_type = APPLICATION_JSON),
         ApiResponseWithout200,
         (status = 404, description = "The token is not known to this server"),
     ),
-    security(("token_jwt" = [])),
     tag = "credential",
-)] // TODO: post body
+)]
+/// Begin a credential update session with the token of a credential reset link, which is sufficient
+/// to do this.
 pub async fn credential_update_exchange_intent(
     State(state): State<ServerState>,
     Extension(kopid): Extension<KOpId>,
@@ -1415,14 +1415,14 @@ fn credential_session_error(err: OperationError) -> WebError {
 #[utoipa::path(
     post,
     path = "/v1/credential/_status",
+    request_body = CUSessionToken,
     responses(
-        (status=200), // TODO: define response
+        (status = 200, body = CUStatus, content_type = APPLICATION_JSON),
         ApiResponseWithout200,
         (status = 409, description = "The credential update session has ended, or can't do this now"),
     ),
-    security(("token_jwt" = [])),
     tag = "credential",
-)] // TODO: post body
+)]
 pub async fn credential_update_status(
     State(state): State<ServerState>,
     Extension(kopid): Extension<KOpId>,
@@ -1493,13 +1493,13 @@ pub async fn credential_update_update(
 #[utoipa::path(
     post,
     path = "/v1/credential/_commit",
+    request_body = CUSessionToken,
     responses(
         DefaultApiResponse,
-        (status = 409, description = "The credential update session has ended, or can't do this now"),
+        (status = 409, description = "The credential update session has ended, or the credentials were changed elsewhere since it began"),
     ),
-    security(("token_jwt" = [])),
     tag = "credential",
-)] // TODO: post body
+)]
 pub async fn credential_update_commit(
     State(state): State<ServerState>,
     Extension(kopid): Extension<KOpId>,

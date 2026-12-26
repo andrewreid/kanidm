@@ -19,7 +19,7 @@ use hashbrown::HashSet;
 use kanidm_proto::{
     internal::{
         CUCredState, CUExtPortal, CURegState, CURegWarning, CUStatus, CredentialDetail,
-        PasskeyDetail, PasswordFeedback, TotpSecret,
+        CredentialDetailType, PasskeyDetail, PasswordFeedback, TotpSecret,
     },
     v1::OutboundMessage,
 };
@@ -210,6 +210,37 @@ impl fmt::Debug for CredentialUpdateSession {
             .field("mfaregstate", &self.mfaregstate)
             .finish()
     }
+}
+
+/// Whether an account still has the credentials that it had before. This ignores what changes when a
+/// credential is only used, such as the counter of a passkey, except for the use of a backup code.
+fn has_same_credentials(before: &Account, now: &Account) -> bool {
+    // A credential gets another uuid whenever it changes.
+    let primary = |account: &Account| {
+        account.primary.as_ref().map(|cred| {
+            let detail = CredentialDetail::from(cred);
+            let backup_codes = match detail.type_ {
+                CredentialDetailType::PasswordMfa(_, _, backup_codes) => backup_codes,
+                _ => 0,
+            };
+            (detail.uuid, backup_codes)
+        })
+    };
+    let unix = |account: &Account| {
+        account
+            .unix_extn()
+            .and_then(|unix| unix.ucred())
+            .map(|cred| cred.uuid)
+    };
+
+    primary(before) == primary(now)
+        && unix(before) == unix(now)
+        && before.sshkeys == now.sshkeys
+        && before.passkeys.keys().eq(now.passkeys.keys())
+        && before
+            .attested_passkeys
+            .keys()
+            .eq(now.attested_passkeys.keys())
 }
 
 impl CredentialUpdateSession {
@@ -1634,6 +1665,14 @@ impl IdmServerProxyWriteTransaction<'_> {
             ));
         };
 
+        // The mods below replace every credential with what this session has. If another session, a
+        // command line tool or the use of a backup code changed any since, that would undo it, and
+        // could bring back a credential that was removed because it was compromised.
+        if !has_same_credentials(&session.account, &account) {
+            security_info!("The credentials of the account have changed since this session began. Refusing to commit changes.");
+            return Err(OperationError::CU0011CredentialsChanged);
+        }
+
         let mut cred_changed: Option<OffsetDateTime> = None;
 
         match session.unixcred_state {
@@ -2913,16 +2952,20 @@ impl IdmServerCredUpdateTransaction<'_> {
 #[cfg(test)]
 mod tests {
     use super::{
-        CredentialState, CredentialUpdateAccountRecovery, CredentialUpdateSessionStatus,
-        CredentialUpdateSessionStatusWarnings, CredentialUpdateSessionToken,
-        InitCredentialUpdateEvent, InitCredentialUpdateIntentEvent,
+        has_same_credentials, CredentialState, CredentialUpdateAccountRecovery,
+        CredentialUpdateSessionStatus, CredentialUpdateSessionStatusWarnings,
+        CredentialUpdateSessionToken, InitCredentialUpdateEvent, InitCredentialUpdateIntentEvent,
         InitCredentialUpdateIntentSendEvent, MfaRegStateStatus, MAXIMUM_CRED_UPDATE_TTL,
         MAXIMUM_INTENT_TTL, MINIMUM_INTENT_TTL,
     };
     use crate::{
-        credential::totp::Totp,
+        credential::{
+            totp::{Totp, TOTP_DEFAULT_STEP},
+            BackupCodes, Credential,
+        },
         event::CreateEvent,
         idm::{
+            account::Account,
             audit::AuditEvent,
             authentication::AuthState,
             delayed::DelayedAction,
@@ -2958,6 +3001,52 @@ mod tests {
     const SSHKEY_VALID_1: &str = "sk-ecdsa-sha2-nistp256@openssh.com AAAAInNrLWVjZHNhLXNoYTItbmlzdHAyNTZAb3BlbnNzaC5jb20AAAAIbmlzdHAyNTYAAABBBENubZikrb8hu+HeVRdZ0pp/VAk2qv4JDbuJhvD0yNdWDL2e3cBbERiDeNPkWx58Q4rVnxkbV1fa8E2waRtT91wAAAAEc3NoOg== testuser@fidokey";
     const SSHKEY_VALID_2: &str = "sk-ecdsa-sha2-nistp256@openssh.com AAAAInNrLWVjZHNhLXNoYTItbmlzdHAyNTZAb3BlbnNzaC5jb20AAAAIbmlzdHAyNTYAAABBBIbkSsdGCRoW6v0nO/3vNYPhG20YhWU0wQPY7x52EOb4dmYhC4IJfzVDpEPg313BxWRKQglb5RQ1PPkou7JFyCUAAAAEc3NoOg== testuser@fidokey";
     const SSHKEY_INVALID: &str = "sk-ecrsa-sha9000-nistp@openssh.com AAAAInNrLWVjZHNhLXNoYTItbmlzdHAyNTZAb3BlbnNzaC5jb20AAAAIbmlzdHAyNTYAAABBBIbkSsdGCRoW6v0nO/3vNYPhG20YhWU0wQPY7x52EOb4dmYhC4IJfzVDpEPg313BxWRKQglb5RQ1PPkou7JFyCUAAAAEc3NoOg== badkey@rejectme";
+
+    #[test]
+    fn credentials_changed_since() {
+        let time = OffsetDateTime::UNIX_EPOCH;
+        let policy = kanidm_lib_crypto::CryptoPolicy::minimum();
+        let cred = Credential::new_password_only(&policy, "synthetic password", time)
+            .expect("Failed to create password")
+            .append_totp(
+                "phone".to_string(),
+                Totp::generate_secure(TOTP_DEFAULT_STEP),
+                time,
+            )
+            .update_backup_code(
+                BackupCodes::new(["one".to_string(), "two".to_string()].into()),
+                time,
+            )
+            .expect("Failed to add backup codes");
+        let account = |primary: Option<Credential>| {
+            let mut account = Account::default();
+            account.primary = primary;
+            account
+        };
+        let before = account(Some(cred.clone()));
+
+        assert!(has_same_credentials(&before, &before.clone()));
+        assert!(!has_same_credentials(&before, &account(None)));
+
+        // An upgraded hash is the same password.
+        let upgraded = cred
+            .upgrade_password(&policy, "synthetic password")
+            .expect("Failed to upgrade password");
+        assert!(has_same_credentials(&before, &account(upgraded)));
+
+        // This keeps its uuid, but must not make the code work again.
+        let used = cred
+            .clone()
+            .invalidate_backup_code("one")
+            .expect("Failed to use backup code");
+        assert_eq!(used.uuid, cred.uuid);
+        assert!(!has_same_credentials(&before, &account(Some(used))));
+
+        let changed = cred
+            .set_password(&policy, "another password", time)
+            .expect("Failed to change password");
+        assert!(!has_same_credentials(&before, &account(Some(changed))));
+    }
 
     #[idm_test]
     async fn credential_update_session_init(

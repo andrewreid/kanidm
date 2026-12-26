@@ -668,7 +668,9 @@ request.
 - Disabled features return `403`, and are still enforced on the server.
 - Tokens are sent in request bodies, not URLs.
 - Opening an emailed link must not verify an account or use a token. The user must confirm on the page.
-- When a page opens with a token in its URL, the client reads it and immediately removes it from the address bar.
+- When a page opens with a token in its URL, the client reads it and immediately removes it from the address bar. The
+  page has a referrer policy that keeps the URL out of all requests before that. Only the page itself keeps the token,
+  so leaving the page forgets it.
 
 None of the endpoints for account requests, nor `_revoke_intent`, needs a session. Their responses must not be cached.
 The endpoints for account requests are not served with the `WriteReplicaNoUI` role, as today.
@@ -716,7 +718,8 @@ The request body of `_verify_info`, `_verify` and `_revoke_intent` is the token 
 - `_verify_info` returns `{"username": "…", "display_name": "…"}` and changes nothing.
 - `_verify` creates the account and returns the existing `CUIntentToken`, which the client exchanges to let the user set
   their credentials. The request has reserved the username and email address until then, so nobody else can have taken
-  them.
+  them. It works once. If its response is lost, the client explains that the account can exist already, and that the
+  user can recover it.
 - `_revoke_intent` returns `null`. It is refused if the link was used or revoked before, because reporting success would
   tell somebody whose link was misused that nothing happened.
 
@@ -733,6 +736,11 @@ Both return a credential session, whose token is only kept in the memory of the 
 - The page asks before unsaved changes are lost, and cancels the credential session when the user leaves.
 - Nothing changes until the user saves. A credential session ends after 15 minutes, which the server enforces. It
   outlasts the elevation that began it, as it does today.
+- Saving is refused if the credentials of the account changed after the credential session began, for example in another
+  tab, with a command line tool or by using a backup code. Otherwise it would undo that change, and could restore a
+  credential that was removed because it was compromised. This applies to every client.
+- The user can only save changes that they have seen. If the answer to a change was lost, the client first asks the
+  server what was prepared, and shows it. New backup codes have to be shown before they can be saved.
 
 The client shows what the server reports in `CUStatus`, and never predicts policy. It creates QR codes and the
 fingerprints of SSH keys itself.
@@ -740,7 +748,8 @@ fingerprints of SSH keys itself.
 "Use another device" creates a reset link for the user's own account that is valid for 15 minutes, with
 `GET /v1/person/{id}/_credential/_update_intent/900`. The network password is the existing RADIUS secret.
 
-These errors currently return `500`. Their JSON form does not change:
+These errors currently return `500`, except for `cu0011credentialschanged`, which is new. Their JSON form does not
+change:
 
 | Error                                                                            | New status | Meaning                                                  |
 | -------------------------------------------------------------------------------- | ---------- | -------------------------------------------------------- |
@@ -748,14 +757,15 @@ These errors currently return `500`. Their JSON form does not change:
 | `invalidstate`, `invalidrequeststate` for a credential session                   | `409`      | The credential session has ended, or is not at that step |
 | `cu0004sessioninconsistent`                                                      | `409`      | The credentials don't satisfy the account policy         |
 | `cu0005intenttokenconflict`, `cu0006intenttokeninvalidated`                      | `409`      | The link was opened again, or revoked                    |
+| `cu0011credentialschanged`                                                       | `409`      | The credentials were changed since the session began     |
 | `duplicatelabel`, `duplicatekey`                                                 | `409`      | The name or SSH key is already in use                    |
 | `invalidlabel`                                                                   | `400`      | The name of an SSH key is not valid                      |
 | `cu0001webauthnattestationnottrusted`, `cu0002webauthnregistrationerror`         | `400`      | The passkey can't be accepted                            |
 | `sc0003mailsyntaxinvalid`, `sc0016inamesyntaxinvalid`, `sc0026utf8syntaxinvalid` | `400`      | A value of an entry is not valid                         |
 | `as0001featuredisabled` to `as0003featuredisabled`                               | `403`      | Signup is disabled                                       |
 
-`_exchange_intent` continues to return `401` for a link that has expired or was used. The client must not treat this as
-the end of the user's own session.
+`_exchange_intent` continues to return `401` for a link that has expired or was used, and so do the other endpoints
+after the 15 minutes of a credential session. The client must not treat this as the end of the user's own session.
 
 ### Profile and applications
 
