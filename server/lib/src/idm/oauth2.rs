@@ -60,6 +60,9 @@ use uri::{OAUTH2_TOKEN_INTROSPECT_ENDPOINT, OAUTH2_TOKEN_REVOKE_ENDPOINT};
 use url::{Host, Origin, Url};
 use utoipa::ToSchema;
 
+mod transaction;
+pub use transaction::{AuthoriseStep, AuthoriseTransaction, AUTHORISE_TRANSACTION_TIMEOUT};
+
 const TOKEN_EXCHANGE_SUBJECT_TOKEN_TYPE_ACCESS: &str = OAUTH2_TOKEN_TYPE_ACCESS_TOKEN;
 
 #[derive(Serialize, Deserialize, Debug, PartialEq, ToSchema)]
@@ -238,6 +241,9 @@ struct ConsentToken {
     pub nonce: Option<String>,
     /// The format the response should be returned to the application in.
     pub response_mode: SupportedResponseMode,
+    /// The [AuthoriseTransaction] that this belongs to. It can only be used with the same one.
+    #[serde(default)]
+    pub transaction: Option<Uuid>,
 }
 
 #[serde_as]
@@ -1447,6 +1453,16 @@ impl IdmServerProxyWriteTransaction<'_> {
         consent_token: &str,
         ct: Duration,
     ) -> Result<AuthorisePermitSuccess, OperationError> {
+        self.check_oauth2_authorise_permit_inner(ident, consent_token, None, ct)
+    }
+
+    fn check_oauth2_authorise_permit_inner(
+        &mut self,
+        ident: &Identity,
+        consent_token: &str,
+        transaction: Option<Uuid>,
+        ct: Duration,
+    ) -> Result<AuthorisePermitSuccess, OperationError> {
         let account_uuid = ident.get_uuid();
 
         let consent_token_jwe = JweCompact::from_str(consent_token).map_err(|err| {
@@ -1469,6 +1485,11 @@ impl IdmServerProxyWriteTransaction<'_> {
                     OperationError::SerdeJsonError
                 })
             })?;
+
+        if consent_req.transaction != transaction {
+            security_info!("consent request does not belong to this transaction.");
+            return Err(OperationError::InvalidSessionState);
+        }
 
         // Validate that the ident_id matches our current ident.
         if consent_req.ident_id != ident.get_event_origin_id() {
@@ -2370,10 +2391,22 @@ impl IdmServerProxyReadTransaction<'_> {
         auth_req_ctx: &AuthorisationRequestContext,
         ct: Duration,
     ) -> Result<AuthoriseResponse, Oauth2Error> {
+        self.check_oauth2_authorisation_inner(maybe_ident, auth_req, auth_req_ctx, None, ct)
+    }
+
+    fn check_oauth2_authorisation_inner(
+        &self,
+        maybe_ident: Option<&Identity>,
+        auth_req: &AuthorisationRequest,
+        auth_req_ctx: &AuthorisationRequestContext,
+        transaction: Option<Uuid>,
+        ct: Duration,
+    ) -> Result<AuthoriseResponse, Oauth2Error> {
         // due to identity processing we already know that:
         // * the session must be authenticated, and valid
         // * is within it's valid time window.
-        trace!(?auth_req, ?auth_req_ctx);
+        // The other parameters are not for the log, such as the state and nonce.
+        trace!(client_id = %auth_req.client_id, ?auth_req_ctx);
 
         if auth_req.response_type != ResponseType::Code {
             admin_warn!("Unsupported OAuth2 response_type (should be 'code')");
@@ -2796,6 +2829,7 @@ impl IdmServerProxyReadTransaction<'_> {
                 scopes: granted_scopes.iter().cloned().collect(),
                 nonce: auth_req.nonce.clone(),
                 response_mode,
+                transaction,
             };
 
             let consent_jwe = JweBuilder::into_json(&consent_req)
@@ -2832,6 +2866,16 @@ impl IdmServerProxyReadTransaction<'_> {
         consent_token: &str,
         ct: Duration,
     ) -> Result<AuthoriseReject, OperationError> {
+        self.check_oauth2_authorise_reject_inner(ident, consent_token, None, ct)
+    }
+
+    fn check_oauth2_authorise_reject_inner(
+        &self,
+        ident: &Identity,
+        consent_token: &str,
+        transaction: Option<Uuid>,
+        ct: Duration,
+    ) -> Result<AuthoriseReject, OperationError> {
         let jwe_compact = JweCompact::from_str(consent_token).map_err(|_| {
             error!("Failed to deserialise a valid JWE");
             OperationError::CryptographyError
@@ -2853,6 +2897,11 @@ impl IdmServerProxyReadTransaction<'_> {
                     OperationError::SerdeJsonError
                 })
             })?;
+
+        if consent_req.transaction != transaction {
+            security_info!("consent request does not belong to this transaction.");
+            return Err(OperationError::InvalidSessionState);
+        }
 
         // Validate that the ident_id matches our current ident.
         if consent_req.ident_id != ident.get_event_origin_id() {
@@ -3998,7 +4047,7 @@ mod tests {
     }
 
     // setup an OAuth2 instance.
-    async fn setup_oauth2_resource_server_basic(
+    pub(super) async fn setup_oauth2_resource_server_basic(
         idms: &IdmServer,
         ct: Duration,
         enable_pkce: bool,
@@ -8757,7 +8806,7 @@ mod tests {
         assert!(ident.get_oauth2_consent_scopes(o2rs_uuid).is_none());
     }
 
-    fn auth_req_with_prompt(
+    pub(super) fn auth_req_with_prompt(
         pkce_request: PkceRequest,
         prompt: Vec<Prompt>,
     ) -> AuthorisationRequest {
