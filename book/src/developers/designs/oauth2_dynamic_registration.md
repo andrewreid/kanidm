@@ -4,11 +4,11 @@
 Ordinary constructors cannot enable DCR: installation still requires an immutable synthetic fixture capability and the
 exact draft schema. No production domain level or migration installs it. The current code supports trusted interactive
 (no refresh) and DPoP background profiles, stateless registration, typed administrative actors, signed browser consent,
-replicated grants, an explicit authenticated relay and local restore containment. Browser consent uses `server/ui`;
-there is no DCR administration page in this component.
+replicated grants, an explicit authenticated relay and local restore containment. Browser consent and administration
+use `server/ui`. The administration tab appears on an OAuth2 client when the installation exposes the DCR API.
 
 **Separate release work.** Production installation/migration, independent host and load-balancer recovery rehearsals,
-real native/mail client compatibility, resource/audience policy, administration UI and maximum-observed last-use
+real native/mail client compatibility, resource/audience policy and maximum-observed last-use
 telemetry remain required follow-ups. Historical fixture evidence below is not production or client compatibility
 proof. Generic DCR requires no SCIM destination or mailbox. Mailbox selection, address ownership and reuse protection
 belong to the separate mail/provisioning program; registration cannot select an inbox or establish account ownership.
@@ -286,7 +286,7 @@ caller's permissions. Preserve stable identifiers across renames.
 | Action                                     | Effect                                                                                                                    |
 | ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------- |
 | User disconnects one grant                 | Revoke that OAuth2 session. Other grants for the registration survive.                                                    |
-| Administrator revokes associated grants    | Revoke the matching active grants in the operation's snapshot. The registration remains eligible for fresh authorisation. |
+| Administrator revokes associated grants    | Revoke the reviewed open grants, including blocked grants. The registration remains eligible for fresh authorisation.      |
 | Operator revokes a compromised signing key | Reject registrations and grants tied to that key. Other DCR keys remain usable.                                           |
 | Administrator disables DCR                 | Retire all dynamic access under that parent. Keep manual clients and other parents working.                               |
 
