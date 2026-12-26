@@ -54,6 +54,13 @@ impl ValueSetScimPut for ValueSetDateTime {
             OperationError::SC0010DateTimeSyntaxInvalid
         })?;
 
+        // Everything that reads a date expects it to be in UTC.
+        let date_time = date_time
+            .checked_to_offset(time::UtcOffset::UTC)
+            // Years that RFC 3339 can't represent, so they could not be stored.
+            .filter(|date_time| (0..=9999).contains(&date_time.year()))
+            .ok_or(OperationError::SC0010DateTimeSyntaxInvalid)?;
+
         let mut set = SmolSet::new();
         set.insert(date_time);
 
@@ -204,7 +211,11 @@ impl ValueSetT for ValueSetDateTime {
 #[cfg(test)]
 mod tests {
     use super::ValueSetDateTime;
-    use crate::prelude::ValueSet;
+    use crate::{
+        prelude::{OperationError, ValueSet},
+        valueset::{ValueSetResolveStatus, ValueSetScimPut},
+    };
+    use kanidm_proto::scim_v1::JsonValue;
     use std::time::Duration;
     use time::OffsetDateTime;
 
@@ -217,5 +228,43 @@ mod tests {
 
         // Test that we can parse json values into a valueset.
         crate::valueset::scim_json_put_reflexive::<ValueSetDateTime>(&vs, &[])
+    }
+
+    #[test]
+    fn test_scim_datetime_offset() {
+        let put = |value: &str| {
+            ValueSetDateTime::from_scim_json_put(JsonValue::String(value.to_string())).map(
+                |status| match status {
+                    ValueSetResolveStatus::Resolved(vs) => vs
+                        .to_proto_string_clone_iter()
+                        .collect::<Vec<_>>()
+                        .join(","),
+                    ValueSetResolveStatus::NeedsResolution(_) => unreachable!(),
+                },
+            )
+        };
+
+        // The same moment, whichever time zone the client used.
+        for value in [
+            "2026-03-01T00:30:00Z",
+            "2026-03-01T11:00:00+10:30",
+            "2026-02-28T19:30:00-05:00",
+        ] {
+            assert_eq!(put(value).as_deref(), Ok("2026-03-01T00:30:00Z"), "{value}");
+        }
+
+        for value in [
+            "",
+            "2026-03-01",
+            "2026-02-30T00:00:00Z",
+            "0000-01-01T00:00:00+01:00",
+            "9999-12-31T23:59:59-01:00",
+        ] {
+            assert_eq!(
+                put(value),
+                Err(OperationError::SC0010DateTimeSyntaxInvalid),
+                "{value}"
+            );
+        }
     }
 }

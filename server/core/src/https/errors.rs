@@ -12,7 +12,7 @@ use kanidm_proto::oauth2::ErrorResponse;
 use kanidmd_lib::idm::oauth2::Oauth2Error;
 use utoipa::ToSchema;
 
-use kanidm_proto::internal::OperationError;
+use kanidm_proto::internal::{OperationError, PluginError};
 
 /// The web app's top level error type, this takes an `OperationError` and converts it into a HTTP response.
 #[derive(Debug, ToSchema)]
@@ -108,6 +108,7 @@ impl IntoResponse for WebError {
                     }
                     OperationError::SystemProtectedObject
                     | OperationError::AccessDenied
+                    | OperationError::NotAuthorised
                     | OperationError::AS0001FeatureDisabled
                     | OperationError::AS0002FeatureDisabled
                     | OperationError::AS0003FeatureDisabled => (StatusCode::FORBIDDEN, None),
@@ -132,9 +133,14 @@ impl IntoResponse for WebError {
                     | OperationError::CU0001WebauthnAttestationNotTrusted
                     | OperationError::CU0002WebauthnRegistrationError
                     | OperationError::CU0003WebauthnUserNotVerified
+                    | OperationError::Plugin(PluginError::ReferentialIntegrity(_))
+                    | OperationError::ResourceLimit
                     | OperationError::SC0003MailSyntaxInvalid
+                    | OperationError::SC0010DateTimeSyntaxInvalid
                     | OperationError::SC0016InameSyntaxInvalid
                     | OperationError::SC0026Utf8SyntaxInvalid
+                    | OperationError::SC0027ClassSetInvalid
+                    | OperationError::SC0029PaginationOutOfBounds
                     | OperationError::VL0001ValueSshPublicKeyString => {
                         (StatusCode::BAD_REQUEST, None)
                     }

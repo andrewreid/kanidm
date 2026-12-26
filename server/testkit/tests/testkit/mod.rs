@@ -1,4 +1,5 @@
 mod account_request;
+mod administration;
 mod apidocs;
 mod authorise;
 mod domain;

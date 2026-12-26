@@ -59,6 +59,7 @@ use tokio::sync::{Semaphore, SemaphorePermit};
 use tracing::trace;
 
 pub(crate) mod access;
+pub mod administration;
 pub mod assert;
 pub mod batch_modify;
 pub mod create;
@@ -415,7 +416,11 @@ pub trait QueryServerTransactionPublic<'a> {
 
         let res = self.get_be_txn().search(lims, &vfr).map_err(|e| {
             admin_error!(?e, "backend failure");
-            OperationError::Backend
+            match e {
+                // The caller can resolve this, with a more specific search.
+                OperationError::ResourceLimit => e,
+                _ => OperationError::Backend,
+            }
         })?;
 
         // Apply ACP before we let the plugins "have at it".

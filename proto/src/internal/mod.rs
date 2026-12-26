@@ -48,6 +48,23 @@ pub enum AppLink {
     },
 }
 
+/// What a user can do with entries of one type.
+#[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Default, ToSchema)]
+pub struct EntryTypeAccess {
+    /// The user can see at least one entry of this type other than their own.
+    pub view: bool,
+    /// The user can create an entry of this type while their session has privileges.
+    pub create: bool,
+}
+
+/// Which types of entries a user can administer. This tells the web client what to offer, and
+/// permits nothing by itself.
+#[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Default, ToSchema)]
+pub struct AdministrationAccess {
+    pub person: EntryTypeAccess,
+    pub group: EntryTypeAccess,
+}
+
 #[derive(
     Debug, Serialize, Deserialize, Copy, Clone, Ord, PartialOrd, Eq, PartialEq, Hash, ToSchema,
 )]

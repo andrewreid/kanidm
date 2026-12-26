@@ -2,9 +2,9 @@ use compact_jwt::{JweCompact, Jwk};
 use kanidm_proto::{
     backup::BackupCompression,
     internal::{
-        ApiToken, AppLink, CURequest, CUSessionToken, CUStatus, CredentialStatus,
-        IdentifyUserRequest, IdentifyUserResponse, ImageValue, OperationError, RadiusAuthToken,
-        SearchRequest, SearchResponse,
+        AdministrationAccess, ApiToken, AppLink, CURequest, CUSessionToken, CUStatus,
+        CredentialStatus, IdentifyUserRequest, IdentifyUserResponse, ImageValue, OperationError,
+        RadiusAuthToken, SearchRequest, SearchResponse,
     },
     oauth2::OidcWebfingerResponse,
     v1::{
@@ -1532,6 +1532,27 @@ impl QueryServerReadV1 {
 
         // Nice and easy!
         idms_prox_read.list_applinks(&ident)
+    }
+
+    #[instrument(
+        level = "info",
+        skip_all,
+        fields(uuid = ?eventid)
+    )]
+    pub async fn handle_administration_access(
+        &self,
+        client_auth_info: ClientAuthInfo,
+        eventid: Uuid,
+    ) -> Result<AdministrationAccess, OperationError> {
+        let ct = duration_from_epoch_now();
+        let mut idms_prox_read = self.idms.proxy_read().await?;
+        let ident = idms_prox_read
+            .validate_client_auth_info_to_ident(client_auth_info, ct)
+            .inspect_err(|err| {
+                error!(?err, "Invalid identity");
+            })?;
+
+        idms_prox_read.qs_read.administration_access(&ident)
     }
 
     #[instrument(
