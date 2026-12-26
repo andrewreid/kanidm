@@ -135,11 +135,16 @@ async function run(): Promise<void> {
     const accounts = await Accounts.signIn(administrator);
     // These are the simplest to use in development. The default policy requires more.
     await accounts.allowPasswordsAlone();
+    await accounts.allowReadingMessages(administrator);
+    const domainAdministrator = await resetPassword("admin");
+    await (await Accounts.signIn(domainAdministrator)).enableAccountRequests();
     const logins: Logins = {
       administrator,
-      domainAdministrator: await resetPassword("admin"),
+      domainAdministrator,
       person: await accounts.createWithPassword("alice", "Alice"),
+      posixPerson: await accounts.createWithPassword("bob", "Bob"),
     };
+    await accounts.enablePosix(logins.posixPerson);
     await writeFile(LOGINS_FILE, JSON.stringify(logins, null, 2), { mode: 0o600 });
     console.log(`Ready. The names and passwords of the accounts are in ${LOGINS_FILE}`);
   } catch (error) {

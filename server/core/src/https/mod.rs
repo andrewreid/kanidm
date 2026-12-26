@@ -51,6 +51,7 @@ const HTTPS_CLIENT_CONN_TIMEOUT: Duration = Duration::from_secs(30);
 const HTTPS_CLIENT_IO_TIMEOUT: Duration = Duration::from_secs(60);
 const HTTPS_CLIENT_REQUEST_TIMEOUT: Duration = Duration::from_secs(300);
 
+mod api_account_request;
 mod api_authorise;
 mod api_login;
 mod apidocs;
@@ -327,6 +328,7 @@ pub async fn create_https_server(
                     get(api_login::oauth2_callback_get)
                         .layer(from_fn(middleware::caching::dont_cache_me)),
                 )
+                .merge(api_account_request::route_setup())
                 .merge(api_authorise::route_setup())
                 .route("/", get(|| async { Redirect::to("/ui") }))
                 .nest("/ui", views::view_router(state.clone()))

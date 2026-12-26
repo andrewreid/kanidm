@@ -200,7 +200,12 @@ function Consent({ flow, state, step }: StepProps<"consent">) {
         <p>{t("consent.seen", { app })}</p>
         <ul className="flex flex-col gap-2 rounded-md bg-secondary px-4 py-3.5">
           {step.seen.map((item) => (
-            <li key={item}>{names[item]}</li>
+            <li key={item}>
+              {names[item]}
+              {item === "email" && step.email && (
+                <span className="text-muted-foreground"> {step.email}</span>
+              )}
+            </li>
           ))}
         </ul>
         {step.other.length > 0 && (

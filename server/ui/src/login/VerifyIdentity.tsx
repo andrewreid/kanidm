@@ -1,13 +1,14 @@
 import { KeyIcon } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { useInitialFocus } from "@/components/useInitialFocus";
 import { Button } from "@/components/ui/button";
 import { Message } from "@/layout/Message";
 import { Note } from "@/layout/Note";
 import { FailureNote, blockedReason, blockedText } from "./FailureNote";
 import { LoginFlow, type LoginOptions, type LoginState } from "./LoginFlow";
 import { PasswordForm, SignInCard, WaitForKey } from "./SignIn";
-import { useInitialFocus, useLoginState } from "./useLogin";
+import { useLoginState } from "./useLogin";
 
 interface Props {
   title: string;

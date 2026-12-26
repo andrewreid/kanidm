@@ -1,5 +1,4 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { KeyIcon } from "lucide-react";
 import {
   createContext,
   use,
@@ -11,27 +10,31 @@ import {
 } from "react";
 import { useTranslation } from "react-i18next";
 import type { AuthenticatedSession } from "@/api/session";
+import { useInitialFocus } from "@/components/useInitialFocus";
 import { Button, buttonVariants } from "@/components/ui/button";
 import {
   Dialog,
+  DialogActions,
   DialogClose,
   DialogContent,
   DialogDescription,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { WaitForKey } from "@/components/WaitForKey";
 import { refreshSession } from "@/session/queries";
 import { CredentialForm } from "./CredentialForm";
 import { FailureNote } from "./FailureNote";
 import { LoginFlow } from "./LoginFlow";
-import { useInitialFocus, useLoginState, usePageRestore } from "./useLogin";
+import { useLoginState, usePageRestore } from "./useLogin";
 
-const UnlockContext = createContext<(() => void) | null>(null);
+type Unlock = (onUnlocked?: () => void) => void;
+const UnlockContext = createContext<Unlock | null>(null);
 
 /**
  * Ask the user to unlock editing. The page keeps its state, and must let the user confirm a change
- * again afterwards instead of repeating it.
+ * again afterwards instead of repeating it. `onUnlocked` can only show something, such as a form.
  */
-export function useUnlockEditing(): () => void {
+export function useUnlockEditing(): Unlock {
   const unlock = use(UnlockContext);
   if (!unlock) {
     throw new Error("There is no session");
@@ -57,6 +60,7 @@ export function UnlockEditing({
   const { uuid, privilege } = session;
   const [attempt, setAttempt] = useState<Attempt | null>(null);
   const [isOpen, setIsOpen] = useState(false);
+  const onUnlocked = useRef<() => void>(undefined);
   // Only a session in this state can be unlocked. The server decides this too.
   const canUnlock = privilege.state === "reauth_required";
   if (isOpen && !canUnlock) {
@@ -64,29 +68,42 @@ export function UnlockEditing({
     setIsOpen(false);
   }
 
-  const open = useCallback(() => {
-    if (!canUnlock || isOpen) {
-      return;
+  const open = useCallback(
+    (next?: () => void) => {
+      if (!canUnlock || isOpen) {
+        return;
+      }
+      const flow = new LoginFlow({
+        purpose: "unlock",
+        isSameAccount: async () => {
+          const current = await refreshSession(client);
+          return current.state === "authenticated" && current.uuid === uuid;
+        },
+        confirm: async () => {
+          const current = await refreshSession(client);
+          return (
+            current.state === "authenticated" &&
+            current.uuid === uuid &&
+            current.privilege.state === "active"
+          );
+        },
+      });
+      setAttempt({ flow, opener: document.activeElement });
+      onUnlocked.current = next;
+      setIsOpen(true);
+      void flow.open();
+    },
+    [canUnlock, isOpen, client, uuid],
+  );
+
+  useEffect(() => {
+    if (!isOpen) {
+      if (privilege.state === "active") {
+        onUnlocked.current?.();
+      }
+      onUnlocked.current = undefined;
     }
-    const flow = new LoginFlow({
-      purpose: "unlock",
-      isSameAccount: async () => {
-        const current = await refreshSession(client);
-        return current.state === "authenticated" && current.uuid === uuid;
-      },
-      confirm: async () => {
-        const current = await refreshSession(client);
-        return (
-          current.state === "authenticated" &&
-          current.uuid === uuid &&
-          current.privilege.state === "active"
-        );
-      },
-    });
-    setAttempt({ flow, opener: document.activeElement });
-    setIsOpen(true);
-    void flow.open();
-  }, [canUnlock, isOpen, client, uuid]);
+  }, [isOpen, privilege.state]);
 
   const changeOpen = (shouldOpen: boolean) => {
     const state = attempt?.flow.getState();
@@ -128,12 +145,21 @@ function UnlockDialog({ flow, opener, username }: DialogProps) {
       ref={popup}
       // The first step can have the focus already.
       initialFocus={() => !popup.current?.contains(document.activeElement) && popup.current}
-      // The button in the top bar is gone once editing is unlocked.
-      finalFocus={() =>
-        opener instanceof HTMLElement && opener.isConnected
+      finalFocus={() => {
+        const { activeElement } = document;
+        if (
+          activeElement &&
+          activeElement !== document.body &&
+          !popup.current?.contains(activeElement)
+        ) {
+          // What the user unlocked editing for is already there.
+          return false;
+        }
+        // The button in the top bar is gone once editing is unlocked.
+        return opener instanceof HTMLElement && opener.isConnected
           ? opener
-          : document.querySelector<HTMLElement>("#content h1")
-      }
+          : document.querySelector<HTMLElement>("#content h1");
+      }}
     >
       <DialogTitle>{t("unlock.title")}</DialogTitle>
       <UnlockStep flow={flow} username={username} />
@@ -159,12 +185,12 @@ function UnlockStep({ flow, username }: Omit<DialogProps, "opener">) {
         <>
           {!failure && <output className="text-muted-foreground">{t("app.loading")}</output>}
           {note}
-          <Actions>
+          <DialogActions>
             {cancel}
             {failure && (
               <FirstButton onClick={() => void flow.open()}>{t("actions.retry")}</FirstButton>
             )}
-          </Actions>
+          </DialogActions>
         </>
       );
     case "form": {
@@ -184,12 +210,12 @@ function UnlockStep({ flow, username }: Omit<DialogProps, "opener">) {
             username={username}
             onSubmit={(values) => void flow.submitForm(values)}
           >
-            <Actions>
+            <DialogActions>
               {cancel}
               <Button type="submit" focusableWhenDisabled disabled={isWaiting}>
                 {t("unlock.submit")}
               </Button>
-            </Actions>
+            </DialogActions>
           </CredentialForm>
         </>
       );
@@ -203,14 +229,14 @@ function UnlockStep({ flow, username }: Omit<DialogProps, "opener">) {
             <WaitForKey>
               {isPasskey ? t("unlock.waitForPasskey") : t("unlock.waitForSecurityKey")}
             </WaitForKey>
-            <Actions>
+            <DialogActions>
               <DialogClose
                 disabled={state.isSending}
                 className={buttonVariants({ variant: "outline" })}
               >
                 {t("actions.cancel")}
               </DialogClose>
-            </Actions>
+            </DialogActions>
           </>
         );
       }
@@ -220,12 +246,12 @@ function UnlockStep({ flow, username }: Omit<DialogProps, "opener">) {
             {isPasskey ? t("unlock.passkey") : t("unlock.securityKey")}
           </DialogDescription>
           {note}
-          <Actions>
+          <DialogActions>
             {cancel}
             <FirstButton onClick={() => void flow.submitKey()}>
               {isPasskey ? t("unlock.usePasskey") : t("unlock.useSecurityKey")}
             </FirstButton>
-          </Actions>
+          </DialogActions>
         </>
       );
     }
@@ -237,28 +263,11 @@ function UnlockStep({ flow, username }: Omit<DialogProps, "opener">) {
   }
 }
 
-function Actions({ children }: { children: ReactNode }) {
-  return <div className="flex flex-wrap justify-end gap-2.5">{children}</div>;
-}
-
 /** A button that has the focus when it appears. */
 function FirstButton({ onClick, children }: { onClick: () => void; children: string }) {
   return (
     <Button ref={useInitialFocus<HTMLButtonElement>()} onClick={onClick}>
       {children}
     </Button>
-  );
-}
-
-function WaitForKey({ children }: { children: string }) {
-  return (
-    <output
-      ref={useInitialFocus<HTMLOutputElement>()}
-      tabIndex={-1}
-      className="flex items-center gap-3 rounded-md bg-secondary p-3.5 outline-none"
-    >
-      <KeyIcon className="size-5.5" strokeWidth={1.8} aria-hidden />
-      {children}
-    </output>
   );
 }

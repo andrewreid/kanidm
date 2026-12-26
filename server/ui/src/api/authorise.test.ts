@@ -90,13 +90,26 @@ describe("requests", () => {
   it.each(["login", "verify", "consent", "denied"])(
     "does not accept %s as the answer to a decision",
     async (step) => {
-      respond({ step, client_name: "App", account: ACCOUNT, scopes: [], consent_token: "token" });
+      respond({
+        step,
+        client_name: "App",
+        account: ACCOUNT,
+        scopes: [],
+        email: null,
+        consent_token: "token",
+      });
       await expect(decide(TX, "permit", "token")).rejects.toBeInstanceOf(InvalidResponseError);
     },
   );
 
   it("keeps what it received out of errors", async () => {
-    const consent = { step: "consent", client_name: "App", account: ACCOUNT, scopes: [] };
+    const consent = {
+      step: "consent",
+      client_name: "App",
+      account: ACCOUNT,
+      scopes: [],
+      email: null,
+    };
     for (const body of [
       { ...consent, client_name: 1, consent_token: "secret-token" },
       { ...consent, account: undefined, consent_token: "secret-token" },

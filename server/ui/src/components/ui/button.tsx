@@ -10,6 +10,9 @@ const buttonVariants = cva(
         default: "border-primary bg-primary text-primary-foreground hover:opacity-90",
         outline: "bg-card hover:bg-muted",
         ghost: "border-transparent hover:bg-muted",
+        destructive: "border-destructive-solid bg-destructive-solid text-white hover:opacity-90",
+        /** For one of several things in a list. */
+        remove: "border-transparent text-destructive hover:bg-destructive-soft",
         link: "border-transparent text-link hover:underline",
       },
       size: {

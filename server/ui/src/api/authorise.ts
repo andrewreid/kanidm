@@ -1,5 +1,5 @@
 import * as v from "valibot";
-import { ApiError, InvalidResponseError, requestWithOperationId } from "./request";
+import { ApiError, requestWithOperationId } from "./request";
 
 /**
  * Everything that depends on the contract of `/v1/authorise`. See "Slice 3: OAuth2 sign-in and
@@ -28,7 +28,7 @@ export interface AppLocation {
   isWeb: boolean;
 }
 
-const AppLocation = v.pipe(
+export const AppLocation = v.pipe(
   v.string(),
   v.transform((value) => URL.parse(value)),
   v.instance(URL),
@@ -57,6 +57,8 @@ const Step = v.variant("step", [
     client_name: v.string(),
     account: Account,
     scopes: v.array(v.string()),
+    /** The address that the application gets, or null if the account has none. */
+    email: v.nullable(v.string()),
     consent_token: v.pipe(v.string(), v.nonEmpty()),
   }),
   RedirectStep,
@@ -64,22 +66,15 @@ const Step = v.variant("step", [
 ]);
 export type AuthoriseStep = v.InferOutput<typeof Step>;
 
-async function post<Schema extends v.GenericSchema>(
+/** The answers have consent tokens and authorisation codes. */
+function post<Schema extends v.GenericSchema>(
   tx: string,
   action: "_next" | "_permit" | "_reject",
   schema: Schema,
   options: { body?: unknown; signal?: AbortSignal },
 ) {
-  try {
-    const path = `/v1/authorise/${encodeURIComponent(tx)}/${action}` as const;
-    return await requestWithOperationId("POST", path, schema, options);
-  } catch (error) {
-    if (error instanceof InvalidResponseError) {
-      // The cause has the values that were received, such as a consent token or location.
-      throw new InvalidResponseError(error.operationId, "The cause is not kept");
-    }
-    throw error;
-  }
+  const path = `/v1/authorise/${encodeURIComponent(tx)}/${action}` as const;
+  return requestWithOperationId("POST", path, schema, { ...options, hasSecret: true });
 }
 
 /** Ask the server what the user has to do next. This can be repeated. */

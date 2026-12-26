@@ -2,27 +2,21 @@ import type { Page } from "@playwright/test";
 import { Authenticator } from "../authenticator.ts";
 import { totpCode } from "../../dev/accounts.ts";
 import { createWithPasskey, expect, logins, returnToPage, test, uniqueName } from "./accounts.ts";
-import { button, enterUsername, field, heading, signIn } from "./pages.ts";
+import {
+  button,
+  enterUsername,
+  expectSignedIn,
+  field,
+  heading,
+  readyToUnlock,
+  signIn,
+  unlockDialog,
+} from "./pages.ts";
 
-const dialog = (page: Page) => page.getByRole("dialog", { name: "Unlock editing" });
+/** The page can have another one. */
+const unlockButton = (page: Page) =>
+  page.getByRole("banner").getByRole("button", { name: "Unlock editing" });
 const timer = (page: Page) => page.getByRole("timer");
-
-/**
- * Open the dialog to unlock editing. Shortly after signing in, kanidmd may not have stored the
- * session yet, and answers with an error.
- */
-async function openUnlock(page: Page) {
-  await button(page, "Unlock editing").click();
-  const ready = dialog(page).getByText("Confirm it's you");
-  const retry = dialog(page).getByRole("button", { name: "Try again" });
-  await expect(async () => {
-    await expect(ready.or(retry)).toBeVisible();
-    if (await retry.isVisible()) {
-      await retry.click();
-    }
-    await expect(ready).toBeVisible({ timeout: 500 });
-  }).toPass();
-}
 
 async function submitCode(page: Page, code: string, password: string, submit: string) {
   await field(page, "Authenticator code").fill(code);
@@ -53,10 +47,12 @@ test("password, and unlocking editing", async ({ page }) => {
   await expect(heading(page)).toHaveText("Credentials");
   await expect(page).toHaveURL("/ui/credentials");
 
-  await openUnlock(page);
-  await dialog(page).getByRole("button", { name: "Not now" }).click();
-  await expect(button(page, "Unlock editing")).toBeFocused();
-  await openUnlock(page);
+  await unlockButton(page).click();
+  await readyToUnlock(page);
+  await unlockDialog(page).getByRole("button", { name: "Not now" }).click();
+  await expect(unlockButton(page)).toBeFocused();
+  await unlockButton(page).click();
+  await readyToUnlock(page);
   await field(page, "Password").fill(person.password);
   await button(page, "Unlock").click();
   await expect(timer(page)).toHaveText(/^(10:00|9:\d\d)$/);
@@ -73,7 +69,7 @@ test("unknown username", async ({ page }) => {
 
 test("administrator, whose sessions are always unlocked", async ({ page }) => {
   await signIn(page, logins().administrator);
-  await expect(button(page, "Unlock editing")).toHaveCount(0);
+  await expect(unlockButton(page)).toHaveCount(0);
 });
 
 test("password and code, and editing that locks again", async ({ page, accounts }) => {
@@ -86,9 +82,10 @@ test("password and code, and editing that locks again", async ({ page, accounts 
   await expect(page.getByRole("alert")).toContainText("The code or password is wrong.");
   await waitForLockout(page);
   await submitCode(page, totpCode(person.totp), person.password, "Sign in");
-  await expect(heading(page)).toHaveText("Welcome, Synthetic Person");
+  await expectSignedIn(page, person.username);
 
-  await openUnlock(page);
+  await unlockButton(page).click();
+  await readyToUnlock(page);
   await submitCode(page, totpCode(person.totp), person.password, "Unlock");
   await expect(timer(page)).toHaveText(/^0:0\d$/);
   const announcement = page.locator("header [aria-live=polite]");
@@ -97,7 +94,7 @@ test("password and code, and editing that locks again", async ({ page, accounts 
   await expect(timer(page)).toHaveCount(0, { timeout: 10_000 });
   await expect(announcement).toHaveText("Editing has locked again");
   await page.evaluate(returnToPage);
-  await expect(button(page, "Unlock editing")).toBeVisible();
+  await expect(unlockButton(page)).toBeVisible();
 });
 
 test("password and backup code", async ({ page, accounts }) => {
@@ -112,7 +109,7 @@ test("password and backup code", async ({ page, accounts }) => {
   };
   await page.goto("/ui/");
   await submit();
-  await expect(heading(page)).toHaveText("Welcome, Synthetic Person");
+  await expectSignedIn(page, person.username);
 
   // Each works only once.
   await button(page, "Sign out").click();
@@ -129,9 +126,10 @@ test("passkey, and unlocking editing", async ({ page, accounts }) => {
   await expect(heading(page)).toBeVisible();
   const person = await createWithPasskey(accounts, page);
   await enterUsername(page, person.username);
-  await expect(heading(page)).toHaveText("Welcome, Synthetic Person");
+  await expectSignedIn(page, person.username);
 
-  await openUnlock(page);
-  await dialog(page).getByRole("button", { name: "Use passkey" }).click();
+  await unlockButton(page).click();
+  await readyToUnlock(page);
+  await unlockDialog(page).getByRole("button", { name: "Use passkey" }).click();
   await expect(timer(page)).toBeVisible();
 });

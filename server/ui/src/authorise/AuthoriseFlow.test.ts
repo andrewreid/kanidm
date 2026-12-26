@@ -43,7 +43,10 @@ const respondAs = (step: object, owner?: typeof ALICE): Answer =>
   };
 const verify = respondAs({ step: "verify" });
 const consent = (consent_token = "token", scopes = ["openid", "email"], owner?: typeof ALICE) =>
-  respondAs({ step: "consent", scopes, pii_scopes: [], consent_token }, owner);
+  respondAs(
+    { step: "consent", scopes, pii_scopes: [], email: "alice@example.org", consent_token },
+    owner,
+  );
 const redirect = respond({ step: "redirect", location: LOCATION });
 const denied = respondAs({ step: "denied" });
 const ended = respond("ui0003invalidoauth2resume", 400);
@@ -121,6 +124,7 @@ describe("the first step", () => {
       account: idOf(ALICE),
       seen: ["name", "email"],
       other: ["read"],
+      email: "alice@example.org",
     });
     expect(JSON.stringify(flow.getState())).not.toContain("secret-token");
     expect(open).not.toHaveBeenCalled();
@@ -178,6 +182,7 @@ describe("the first step", () => {
       account: idOf(BOB),
       seen: ["name", "groups"],
       other: [],
+      email: "alice@example.org",
     });
     answers = [redirect];
     await flow.decide("permit");

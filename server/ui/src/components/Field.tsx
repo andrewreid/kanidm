@@ -1,36 +1,81 @@
 import { cn } from "cn";
-import { useId, type ComponentProps } from "react";
+import { useId, type ComponentProps, type ReactNode } from "react";
 
-interface Props extends ComponentProps<"input"> {
+interface Texts {
   label: string;
+  hint?: string;
   error?: string | null | undefined;
 }
 
-/** A text field with its label and error. */
+interface ControlProps {
+  id: string;
+  "aria-invalid": true | undefined;
+  "aria-describedby": string | undefined;
+}
+
+export const inputStyle =
+  "min-h-10.5 w-full rounded-md border border-input bg-card px-3 placeholder:text-muted-foreground aria-invalid:border-destructive max-md:min-h-11";
+
+/** A text field with its label, hint and error. */
 export function Field({
   label,
+  hint,
   error,
   className,
   "aria-describedby": describedBy,
   ...props
-}: Props) {
+}: Texts & ComponentProps<"input">) {
+  return (
+    <FieldTexts label={label} {...(hint && { hint })} error={error} describedBy={describedBy}>
+      {(control) => <input {...control} className={cn(inputStyle, className)} {...props} />}
+    </FieldTexts>
+  );
+}
+
+/** The same as `Field`, for text that is longer than a line. */
+export function TextAreaField({
+  label,
+  hint,
+  error,
+  className,
+  "aria-describedby": describedBy,
+  ...props
+}: Texts & ComponentProps<"textarea">) {
+  return (
+    <FieldTexts label={label} {...(hint && { hint })} error={error} describedBy={describedBy}>
+      {(control) => (
+        <textarea {...control} className={cn(inputStyle, "py-2.5", className)} {...props} />
+      )}
+    </FieldTexts>
+  );
+}
+
+function FieldTexts({
+  label,
+  hint,
+  error,
+  describedBy,
+  children,
+}: Texts & { describedBy: string | undefined; children: (props: ControlProps) => ReactNode }) {
   const id = useId();
+  const hintId = `${id}-hint`;
   const errorId = `${id}-error`;
+  const descriptions = [error ? errorId : describedBy, hint && hintId].filter(Boolean).join(" ");
   return (
     <div className="flex flex-col gap-1.5">
       <label htmlFor={id} className="font-medium">
         {label}
       </label>
-      <input
-        id={id}
-        aria-invalid={error ? true : undefined}
-        aria-describedby={error ? errorId : describedBy}
-        className={cn(
-          "min-h-10.5 w-full rounded-md border border-input bg-card px-3 placeholder:text-muted-foreground aria-invalid:border-destructive max-md:min-h-11",
-          className,
-        )}
-        {...props}
-      />
+      {children({
+        id,
+        "aria-invalid": error ? true : undefined,
+        "aria-describedby": descriptions || undefined,
+      })}
+      {hint && (
+        <p id={hintId} className="text-sm text-muted-foreground">
+          {hint}
+        </p>
+      )}
       {error && (
         <p id={errorId} role="alert" className="text-destructive">
           {error}

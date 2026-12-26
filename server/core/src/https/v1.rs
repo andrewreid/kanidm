@@ -1378,15 +1378,16 @@ pub async fn account_user_auth_token_delete(
 #[utoipa::path(
     post,
     path = "/v1/credential/_exchange_intent",
-    params(
-    ),
+    request_body(content = String, content_type = APPLICATION_JSON),
     responses(
-        (status=200), // TODO: define response
+        (status = 200, body = (CUSessionToken, CUStatus), content_type = APPLICATION_JSON),
         ApiResponseWithout200,
+        (status = 404, description = "The token is not known to this server"),
     ),
-    security(("token_jwt" = [])),
     tag = "credential",
-)] // TODO: post body
+)]
+/// Begin a credential update session with the token of a credential reset link, which is sufficient
+/// to do this.
 pub async fn credential_update_exchange_intent(
     State(state): State<ServerState>,
     Extension(kopid): Extension<KOpId>,
@@ -1400,16 +1401,28 @@ pub async fn credential_update_exchange_intent(
         .map_err(WebError::from)
 }
 
+/// These mean that the credential update session has ended, or is not at the step that the request
+/// belongs to. The user has to begin again.
+fn credential_session_error(err: OperationError) -> WebError {
+    match err {
+        OperationError::InvalidState | OperationError::InvalidRequestState => {
+            WebError::Conflict(err)
+        }
+        err => WebError::from(err),
+    }
+}
+
 #[utoipa::path(
     post,
     path = "/v1/credential/_status",
+    request_body = CUSessionToken,
     responses(
-        (status=200), // TODO: define response
+        (status = 200, body = CUStatus, content_type = APPLICATION_JSON),
         ApiResponseWithout200,
+        (status = 409, description = "The credential update session has ended, or can't do this now"),
     ),
-    security(("token_jwt" = [])),
     tag = "credential",
-)] // TODO: post body
+)]
 pub async fn credential_update_status(
     State(state): State<ServerState>,
     Extension(kopid): Extension<KOpId>,
@@ -1420,7 +1433,7 @@ pub async fn credential_update_status(
         .handle_idmcredentialupdatestatus(session_token, kopid.eventid)
         .await
         .map(Json::from)
-        .map_err(WebError::from)
+        .map_err(credential_session_error)
 }
 
 #[utoipa::path(
@@ -1429,10 +1442,14 @@ pub async fn credential_update_status(
     responses(
         (status=200, body=CUStatus), // TODO: define response
         ApiResponseWithout200,
+        (status = 409, description = "The credential update session has ended, or can't do this now"),
     ),
-    security(("token_jwt" = [])),
+    request_body(
+        content = Vec<serde_json::Value>,
+        description = "Two values: the change, which is a `CURequest`, and the `CUSessionToken`",
+    ),
     tag = "credential",
-)] // TODO: post body
+)]
 #[instrument(level = "debug", skip(state, kopid))]
 pub async fn credential_update_update(
     State(state): State<ServerState>,
@@ -1473,18 +1490,19 @@ pub async fn credential_update_update(
         .handle_idmcredentialupdate(session_token, scr, kopid.eventid)
         .await
         .map(Json::from)
-        .map_err(WebError::from)
+        .map_err(credential_session_error)
 }
 
 #[utoipa::path(
     post,
     path = "/v1/credential/_commit",
+    request_body = CUSessionToken,
     responses(
         DefaultApiResponse,
+        (status = 409, description = "The credential update session has ended, or the credentials were changed elsewhere since it began"),
     ),
-    security(("token_jwt" = [])),
     tag = "credential",
-)] // TODO: post body
+)]
 pub async fn credential_update_commit(
     State(state): State<ServerState>,
     Extension(kopid): Extension<KOpId>,
@@ -1495,7 +1513,7 @@ pub async fn credential_update_commit(
         .handle_idmcredentialupdatecommit(session_token, kopid.eventid)
         .await
         .map(Json::from)
-        .map_err(WebError::from)
+        .map_err(credential_session_error)
 }
 
 #[utoipa::path(
@@ -1504,8 +1522,8 @@ pub async fn credential_update_commit(
     request_body=CUSessionToken,
     responses(
         DefaultApiResponse,
+        (status = 409, description = "The credential update session has ended, or can't do this now"),
     ),
-    security(("token_jwt" = [])),
     tag = "credential",
 )]
 pub async fn credential_update_cancel(
@@ -1516,6 +1534,31 @@ pub async fn credential_update_cancel(
     state
         .qe_w_ref
         .handle_idmcredentialupdatecancel(session_token, kopid.eventid)
+        .await
+        .map(Json::from)
+        .map_err(credential_session_error)
+}
+
+#[utoipa::path(
+    post,
+    path = "/v1/credential/_revoke_intent",
+    request_body(content = String, content_type = APPLICATION_JSON),
+    responses(
+        DefaultApiResponse,
+        (status = 404, description = "The token is not known, or was used or revoked before"),
+    ),
+    tag = "credential",
+)]
+/// Revoke a credential reset link. The body is the token of the link, which is sufficient to do
+/// this.
+pub async fn credential_update_revoke_intent(
+    State(state): State<ServerState>,
+    Extension(kopid): Extension<KOpId>,
+    Json(intent_token): Json<String>,
+) -> Result<Json<()>, WebError> {
+    state
+        .qe_w_ref
+        .handle_idm_credential_revoke_intent(intent_token, kopid.eventid)
         .await
         .map(Json::from)
         .map_err(WebError::from)
@@ -3262,7 +3305,8 @@ pub(crate) fn route_setup(state: ServerState) -> Router<ServerState> {
         )
         .route(
             "/v1/oauth2/{rs_name}/_image",
-            post(super::v1_oauth2::oauth2_id_image_post)
+            get(super::v1_oauth2::oauth2_id_image_get)
+                .post(super::v1_oauth2::oauth2_id_image_post)
                 .delete(super::v1_oauth2::oauth2_id_image_delete),
         )
         .route(
@@ -3490,6 +3534,10 @@ pub(crate) fn route_setup(state: ServerState) -> Router<ServerState> {
         .route(
             "/v1/credential/_exchange_intent",
             post(credential_update_exchange_intent),
+        )
+        .route(
+            "/v1/credential/_revoke_intent",
+            post(credential_update_revoke_intent),
         )
         .route("/v1/credential/_status", post(credential_update_status))
         .route("/v1/credential/_update", post(credential_update_update))

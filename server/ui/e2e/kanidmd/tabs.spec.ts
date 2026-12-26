@@ -1,5 +1,5 @@
 import { expect, test, uniqueName } from "./accounts.ts";
-import { button, enterUsername, field, heading } from "./pages.ts";
+import { button, enterUsername, expectSignedIn, field } from "./pages.ts";
 
 test("signing in to another account in another tab", async ({ page, accounts }) => {
   const [first, second] = [
@@ -20,5 +20,5 @@ test("signing in to another account in another tab", async ({ page, accounts }) 
   await expect(page.getByRole("alert")).toHaveText("Signing in took too long. Start again.");
   await field(tab, "Password").fill(second.password);
   await button(tab, "Sign in").click();
-  await expect(heading(tab)).toHaveText("Welcome, Second Person");
+  await expectSignedIn(tab, second.username);
 });

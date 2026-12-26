@@ -53,12 +53,29 @@ describe("request", () => {
   it.each([
     ['"invalidsessionstate"', "invalidsessionstate"],
     ['{"invalidauthstate":"session already finalised!"}', "invalidauthstate"],
-    ['{"error":"a","conflicting_attributes":[]}', null],
+    ['{"error":"a","conflicting_attributes":[]}', "attributeuniqueness"],
+    ['{"a":1,"b":2}', null],
     ["null", null],
     ["Internal error", null],
   ])("reads the name of the error %s", async (body, code) => {
     respond(body, 500);
     await expect(get()).rejects.toMatchObject({ status: 500, code });
+  });
+
+  it("reads what the server sent with the name of an error", async () => {
+    respond('{"passwordquality":["badlisted",{"tooshort":10}]}', 400);
+    await expect(get()).rejects.toHaveProperty("details", ["badlisted", { tooshort: 10 }]);
+    respond('{"error":"Attribute uniqueness error","conflicting_attributes":["name"]}', 409);
+    await expect(get()).rejects.toHaveProperty("details", ["name"]);
+  });
+
+  it("does not keep an unexpected response that can have a secret", async () => {
+    respond('{"value":"synthetic-secret"}');
+    const schema = v.object({ value: v.number() });
+    const error = await request("GET", "/v1/test", schema, { hasSecret: true }).catch(
+      (e: unknown) => e,
+    );
+    expect(error).toHaveProperty("cause", "The cause is not kept");
   });
 
   it.each([401, 403, 500, 503])("reports status %i from Kanidm", async (status) => {

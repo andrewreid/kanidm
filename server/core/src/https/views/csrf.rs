@@ -10,6 +10,7 @@ use crypto_glue::{
 use kanidm_proto::internal::COOKIE_CSRF_NONCE;
 use serde::Deserialize;
 use std::time::Duration;
+use utoipa::ToSchema;
 
 const SUBMISSION_WINDOW: Duration = Duration::from_secs(30);
 
@@ -29,8 +30,7 @@ pub(crate) struct CsrfData {
     pub related_input_id: String,
 }
 
-#[allow(dead_code)]
-#[derive(Deserialize, Debug)]
+#[derive(Deserialize, Debug, ToSchema)]
 pub(crate) struct CsrfSolution {
     timestamp_hex: String,
     solution_hex: String,

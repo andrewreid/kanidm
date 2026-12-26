@@ -31,6 +31,7 @@ export type Step =
       seen: SeenItem[];
       /** The names of scopes that this client does not know. */
       other: string[];
+      email: string | null;
     }
   | { name: "redirect"; location: AppLocation }
   | { name: "denied"; account: Account; operationId: string | null }
@@ -272,8 +273,9 @@ export class AuthoriseFlow {
       case "denied":
         return { ...next, step: { name: "denied", account, operationId } };
       case "consent": {
-        const step = { name: "consent" as const, account, ...describeScopes(data.scopes) };
-        return { ...next, step, consentToken: data.consent_token };
+        const { email, scopes, consent_token } = data;
+        const step = { name: "consent" as const, account, email, ...describeScopes(scopes) };
+        return { ...next, step, consentToken: consent_token };
       }
     }
   }

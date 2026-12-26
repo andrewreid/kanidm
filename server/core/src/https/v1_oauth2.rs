@@ -13,6 +13,7 @@ use super::{
 use crate::https::extractors::VerifiedClientInformation;
 use axum::{
     extract::{Path, State},
+    response::Response,
     Extension, Json,
 };
 use kanidm_proto::{
@@ -487,6 +488,33 @@ pub(crate) async fn oauth2_id_image_delete(
         .await
         .map(Json::from)
         .map_err(WebError::from)
+}
+
+#[utoipa::path(
+    get,
+    path = "/v1/oauth2/{rs_name}/_image",
+    responses(
+        (status = 200, description = "Ok", content(
+            (Vec<u8> = "image/png"),
+            (Vec<u8> = "image/jpeg"),
+            (Vec<u8> = "image/gif"),
+            (Vec<u8> = "image/svg+xml"),
+            (Vec<u8> = "image/webp"),
+        )),
+        (status = 404, description = "There is no image, or no such client that the caller can see"),
+        ApiResponseWithout200,
+    ),
+    security(("token_jwt" = []), ("bearer_cookie" = [])),
+    tag = "oauth2",
+    operation_id = "oauth2_id_image_get"
+)]
+/// The image of an OAuth2 client.
+pub(crate) async fn oauth2_id_image_get(
+    state: State<ServerState>,
+    client_auth_info: VerifiedClientInformation,
+    rs_name: Path<String>,
+) -> Response {
+    super::oauth2::oauth2_image_get(state, client_auth_info, rs_name).await
 }
 
 #[utoipa::path(

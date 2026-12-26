@@ -16,7 +16,10 @@ use crate::{
     prelude::*,
 };
 use compact_jwt::JweCompact;
-use kanidm_proto::oauth2::{AuthorisationRequestOidc, Prompt};
+use kanidm_proto::{
+    constants::OAUTH2_SCOPE_EMAIL,
+    oauth2::{AuthorisationRequestOidc, Prompt},
+};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeSet, str::FromStr, time::Duration};
 use url::Url;
@@ -97,6 +100,8 @@ pub enum AuthoriseStep {
         account: AuthoriseAccount,
         scopes: BTreeSet<String>,
         pii_scopes: BTreeSet<String>,
+        /// The address that the application will receive, if it asked for one and there is one.
+        email: Option<String>,
         consent_token: String,
     },
     /// Return to the application. This is the only address that may be opened.
@@ -387,6 +392,16 @@ impl IdmServerProxyReadTransaction<'_> {
             }) => Ok(AuthoriseStep::Consent {
                 client_name,
                 account: maybe_ident.try_into()?,
+                // The scopes decide this when claims are issued. The PII scopes don't have it if
+                // the request was not for OpenID Connect.
+                email: maybe_ident
+                    .filter(|_| scopes.contains(OAUTH2_SCOPE_EMAIL))
+                    .and_then(|ident| ident.get_user_entry())
+                    .and_then(|entry| {
+                        entry
+                            .get_ava_mail_primary(Attribute::Mail)
+                            .map(str::to_string)
+                    }),
                 scopes,
                 pii_scopes,
                 consent_token,

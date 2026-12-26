@@ -1,13 +1,31 @@
 use axum::{
     extract::State,
-    http::header::CONTENT_TYPE,
-    response::{IntoResponse, Redirect},
+    http::header::{CONTENT_SECURITY_POLICY, CONTENT_TYPE},
+    response::{IntoResponse, Redirect, Response},
     Extension, Json,
 };
+use kanidm_proto::internal::ImageValue;
 use kanidmd_lib::{prelude::APPLICATION_JSON, status::StatusRequestEvent};
 use url::Url;
 
 use super::{middleware::KOpId, views::constants::Urls, ServerState};
+
+/// A person who opens an uploaded SVG by its address would otherwise see it as a document of this
+/// site. This policy has no effect on how pages show the image.
+const IMAGE_SECURITY_POLICY: &str =
+    "default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox";
+
+/// Return an image that somebody has uploaded.
+pub(crate) fn image_response(image: ImageValue) -> Response {
+    (
+        [
+            (CONTENT_TYPE, image.filetype.as_content_type_str()),
+            (CONTENT_SECURITY_POLICY, IMAGE_SECURITY_POLICY),
+        ],
+        image.contents,
+    )
+        .into_response()
+}
 
 #[utoipa::path(
     get,

@@ -1,5 +1,15 @@
 import type { Page } from "@playwright/test";
-import { ALICE, OPERATION_ID, expect, json, returnToPage, test, unreachable } from "./api.ts";
+import {
+  ALICE,
+  BOB,
+  OPERATION_ID,
+  expect,
+  expectSignedIn,
+  json,
+  returnToPage,
+  test,
+  unreachable,
+} from "./api.ts";
 
 const heading = (page: Page) => page.getByRole("heading", { level: 1 });
 
@@ -18,23 +28,18 @@ test("loading, then authenticated", async ({ page, api }) => {
   await expect(page.getByRole("navigation")).toHaveCount(0);
 
   resolve();
-  await expect(heading(page)).toHaveText("Welcome, Alice");
-  await expect(page).toHaveTitle("Welcome, Alice – Example");
-  await expect(page.getByRole("definition").first()).toHaveText("alice@example.com");
-  await expect(page.getByText("You must confirm your identity first")).toBeVisible();
+  await expectSignedIn(page);
+  await expect(page).toHaveTitle("Applications – Example");
 });
 
-test("privileges and expiry", async ({ page, api }) => {
+test("privileges", async ({ page, api }) => {
   api.session = json({ ...ALICE, expires_at: null, privilege: { state: "read_only" } });
   await page.goto("/ui/");
-  await expect(page.getByText("Not allowed in this session")).toBeVisible();
-  await expect(page.getByText("This session does not expire")).toBeVisible();
   await expect(page.getByRole("banner")).toContainText("Read-only session");
 
   api.session = json(ALICE);
   await page.reload();
-  await expect(page.getByText("You must confirm your identity first")).toBeVisible();
-  await expect(page.getByRole("banner")).toHaveText("HomeUnlock editing");
+  await expect(page.getByRole("banner")).toHaveText("ApplicationsUnlock editing");
 });
 
 test("editing is unlocked for a time", async ({ page, api }) => {
@@ -44,7 +49,6 @@ test("editing is unlocked for a time", async ({ page, api }) => {
     privilege: { state: "active", expires_at: "2030-01-01T12:10:00.123456789Z" },
   });
   await page.goto("/ui/");
-  await expect(page.getByText(/Allowed until .*2030/)).toBeVisible();
   const status = page.getByRole("banner");
   await expect(status).toContainText("Editing unlocked");
   const timer = status.getByRole("timer", { name: "Time left" });
@@ -53,7 +57,7 @@ test("editing is unlocked for a time", async ({ page, api }) => {
   await expect(timer).toHaveText(/^(9:00|8:5\d)$/);
   // The state at first and changes of the time are not announced.
   const announced = page.locator("[aria-live], [role=status], [role=alert], output");
-  await expect(announced).toHaveText([""]);
+  await expect(announced).toHaveText(["", ""]);
 
   // The server decides when it ends, even if the clock here is ahead.
   await page.clock.runFor("10:00");
@@ -64,7 +68,7 @@ test("editing is unlocked for a time", async ({ page, api }) => {
   await page.evaluate(returnToPage);
   await expect(status.getByRole("button", { name: "Unlock editing" })).toBeVisible();
   await expect(timer).toHaveCount(0);
-  await expect(announced).toHaveText(["Editing has locked again"]);
+  await expect(announced).toHaveText(["Editing has locked again", ""]);
 });
 
 test("editing is not shown as unlocked if the server cannot confirm it", async ({ page, api }) => {
@@ -78,7 +82,7 @@ test("editing is not shown as unlocked if the server cannot confirm it", async (
   await expect(status).toContainText("Editing unlocked");
   api.session = unreachable;
   await page.clock.runFor("00:40");
-  await expect(status).toHaveText("HomeEditing has locked again");
+  await expect(status).toHaveText("ApplicationsEditing has locked again");
   await expect(page.getByRole("alert")).toContainText("Can't reach the server");
 });
 
@@ -104,7 +108,7 @@ test("server unreachable, then available", async ({ page, api }) => {
 
   api.session = json(ALICE);
   await page.getByRole("button", { name: "Try again" }).click();
-  await expect(heading(page)).toHaveText("Welcome, Alice");
+  await expectSignedIn(page);
 });
 
 test("server error and unexpected response", async ({ page, api }) => {
@@ -149,7 +153,7 @@ test("sign out without an answer", async ({ page, api }) => {
   await signOut(page);
   await expect(page.getByRole("alert")).toContainText("You may still be signed in");
   await expect(page.getByRole("button", { name: "Sign out" })).toBeFocused();
-  await expect(heading(page)).toHaveText("Welcome, Alice");
+  await expectSignedIn(page);
   // It is never repeated automatically.
   expect(requests).toBe(1);
 
@@ -182,7 +186,7 @@ test("sign out that clears the cookies but fails", async ({ page, api }) => {
 
   api.session = json(ALICE);
   await page.evaluate(returnToPage);
-  await expect(heading(page)).toHaveText("Welcome, Alice");
+  await expectSignedIn(page);
   await expect(page.getByRole("alert")).toHaveCount(0);
 });
 
@@ -195,7 +199,7 @@ test("sign out while a TLS client certificate is in use", async ({ page, api }) 
     .then(() => page.waitForResponse("**/v1/session"));
   await signOut(page);
   await check;
-  await expect(heading(page)).toHaveText("Welcome, Alice");
+  await expectSignedIn(page);
 });
 
 test("session check that fails after signing out", async ({ page, api }) => {
@@ -208,7 +212,7 @@ test("session check that fails after signing out", async ({ page, api }) => {
 
   api.session = json(ALICE);
   await page.evaluate(returnToPage);
-  await expect(heading(page)).toHaveText("Welcome, Alice");
+  await expectSignedIn(page);
   await expect(page.getByRole("alert")).toHaveCount(0);
 });
 
@@ -236,31 +240,29 @@ test("session that expires while the page is open", async ({ page, api }) => {
         : { state: "expired" },
     )(route);
   await page.goto("/ui/");
-  await expect(heading(page)).toHaveText("Welcome, Alice");
+  await expectSignedIn(page);
   await expect(heading(page)).toHaveText("Your session has ended");
 });
 
 test("another account signs in while the page is open", async ({ page, api }) => {
   await page.goto("/ui/");
-  await expect(heading(page)).toHaveText("Welcome, Alice");
+  await expectSignedIn(page);
   api.session = json({
-    ...ALICE,
-    uuid: "11111111-2222-4333-8444-666666666666",
-    display_name: "Bob",
+    ...BOB,
     ui_hints: [],
   });
   await page.evaluate(returnToPage);
-  await expect(heading(page)).toHaveText("Welcome, Bob");
+  await expectSignedIn(page, BOB);
   await expect(page.getByRole("link", { name: "Credentials" })).toHaveCount(0);
 });
 
 test("connection lost while the page is open", async ({ page, api }) => {
   await page.goto("/ui/");
-  await expect(heading(page)).toHaveText("Welcome, Alice");
+  await expectSignedIn(page);
   api.session = unreachable;
   await page.evaluate(returnToPage);
   await expect(page.getByRole("alert")).toContainText("Can't reach the server");
-  await expect(heading(page)).toHaveText("Welcome, Alice");
+  await expectSignedIn(page);
 
   api.session = json("invalidstate", 500);
   await page.evaluate(returnToPage);

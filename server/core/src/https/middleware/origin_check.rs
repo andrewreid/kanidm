@@ -99,10 +99,13 @@ fn opens_credential_change(path: &str) -> bool {
     path == Urls::EnrolDevice.as_ref() || path == Urls::UpdateCredentials.as_ref()
 }
 
-/// Routes that set or clear the session cookie for any caller. These don't need an existing
-/// credential to have an effect, so another site must never be able to call them.
-fn changes_browser_session(path: &str) -> bool {
-    matches!(path, "/v1/auth" | "/v1/logout" | "/ui/logout") || path.starts_with("/ui/login/")
+/// Routes that set or clear a cookie for any caller, such as that of the session. These don't
+/// need an existing credential to have an effect, so another site must never be able to call them.
+fn changes_browser_cookies(path: &str) -> bool {
+    matches!(
+        path,
+        "/v1/auth" | "/v1/logout" | "/v1/account_request/_challenge" | "/ui/logout"
+    ) || path.starts_with("/ui/login/")
 }
 
 /// Check a header that must have exactly one value. This is none if the header is not present.
@@ -135,7 +138,7 @@ fn is_allowed(
 
     let uses_ambient_credentials = has_kanidm_cookie || has_login_cookie || has_client_cert;
 
-    if !uses_ambient_credentials && !changes_browser_session(path) {
+    if !uses_ambient_credentials && !changes_browser_cookies(path) {
         return true;
     }
 
@@ -320,7 +323,12 @@ mod tests {
     #[test]
     fn login_and_logout() {
         // These have an effect without a credential.
-        for path in ["/v1/auth", "/v1/logout", "/ui/login/begin"] {
+        for path in [
+            "/v1/auth",
+            "/v1/logout",
+            "/v1/account_request/_challenge",
+            "/ui/login/begin",
+        ] {
             assert!(check(&Method::POST, path, &[]));
             assert!(check(&Method::POST, path, &[SAME_ORIGIN]));
             assert!(check(&Method::POST, path, &[OUR_ORIGIN]));

@@ -1,8 +1,11 @@
-use super::{apidocs::response_schema::DefaultApiResponse, errors::WebError, ServerState};
+use super::{
+    apidocs::response_schema::DefaultApiResponse, errors::WebError, generic::image_response,
+    ServerState,
+};
 use crate::https::extractors::{DomainInfo, VerifiedClientInformation};
 use axum::{
     extract::State,
-    http::{header::CONTENT_TYPE, StatusCode},
+    http::StatusCode,
     response::{IntoResponse, Response},
     Json,
 };
@@ -28,12 +31,7 @@ use kanidmd_lib::prelude::*;
 /// The image of this site, as shown on the login page.
 pub(crate) async fn image_get(DomainInfo(domain_info): DomainInfo) -> Response {
     match domain_info.image() {
-        Some(image) => (
-            StatusCode::OK,
-            [(CONTENT_TYPE, image.filetype.as_content_type_str())],
-            image.contents.clone(),
-        )
-            .into_response(),
+        Some(image) => image_response(image.clone()),
         None => {
             warn!("No image set for domain");
             (StatusCode::NOT_FOUND, "").into_response()

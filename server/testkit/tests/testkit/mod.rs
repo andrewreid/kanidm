@@ -1,3 +1,4 @@
+mod account_request;
 mod apidocs;
 mod authorise;
 mod domain;

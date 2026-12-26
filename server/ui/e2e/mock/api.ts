@@ -1,6 +1,7 @@
 import type { Page, Route } from "@playwright/test";
 import * as v from "valibot";
 import { expect, test as base } from "../test.ts";
+import { INTENT_CODE, MockCredentials } from "./credentials.ts";
 
 export { expect, returnToPage } from "../test.ts";
 
@@ -22,6 +23,7 @@ export const BOB = {
   spn: "bob@example.com",
   display_name: "Bob",
 };
+
 /** The accounts that can sign in, by username. Their credentials are the same. */
 const ACCOUNTS: Record<string, typeof ALICE> = { alice: ALICE, bob: BOB };
 
@@ -43,6 +45,12 @@ export function json(body: unknown, status = 200): Handler {
 }
 
 export const unreachable: Handler = (route) => route.abort("connectionrefused");
+
+/** The first page that shows after signing in, for one of the accounts. */
+export async function expectSignedIn(page: Page, { spn } = ALICE) {
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Applications");
+  await expect(page.getByText(spn, { exact: true })).toBeAttached();
+}
 
 /** Synthetic credentials that the mock API accepts. */
 export const PASSWORD = "correct horse battery staple";
@@ -239,14 +247,15 @@ class MockAuthorise {
   denied = (client_name = "Forgejo") => this.#accountStep("denied", { client_name });
 
   /** Ask for consent, with a new token each time. */
-  consent(value: { client_name?: string; scopes?: string[] } = {}): Handler {
+  consent(value: { client_name?: string; scopes?: string[]; email?: string | null } = {}): Handler {
     return (route) => {
       this.#tokens += 1;
       const consent_token = `synthetic-token-${this.#tokens}`;
       return this.#accountStep("consent", {
         client_name: "Forgejo",
         scopes: ["email", "openid"],
-        pii_scopes: ["email"],
+        pii_scopes: ["email", "email_verified"],
+        email: this.account.spn,
         consent_token,
         ...value,
       })(route);
@@ -286,17 +295,131 @@ class MockAuthorise {
   }
 }
 
+const CHANGES = v.looseObject({ id: v.literal(ALICE.uuid), extAccessCheck: v.literal(true) });
+
+/** The profile of the user as kanidmd answers it. */
+class MockProfile {
+  values: Record<string, unknown> = {
+    name: "alice",
+    displayname: "Alice",
+    mail: [
+      { value: "alice@example.com", primary: true },
+      { value: "alice@example.org", primary: false },
+    ],
+  };
+  /** What the user can change once editing is unlocked. */
+  changeable = ["name", "displayname", "mail"];
+  /** The attributes that the user has sent, in order. */
+  readonly changes: object[] = [];
+  /** These answer the next requests, before the behaviour below. */
+  readonly answers: Handler[] = [];
+
+  handle(isUnlocked: boolean): Handler {
+    return async (route) => {
+      const request = route.request();
+      if (request.method() === "PUT") {
+        const {
+          id: _id,
+          extAccessCheck: _check,
+          ...changes
+        } = v.parse(CHANGES, request.postDataJSON());
+        this.changes.push(changes);
+      }
+      const answer = this.answers.shift();
+      if (answer) {
+        return answer(route);
+      }
+      if (request.method() === "PUT") {
+        if (!isUnlocked) {
+          return json("accessdenied", 403)(route);
+        }
+        const values = { ...this.values, ...this.changes.at(-1) };
+        this.values = Object.fromEntries(
+          Object.entries(values).filter(([, value]) => value !== null),
+        );
+      }
+      const access = isUnlocked ? { Allow: this.changeable } : "Deny";
+      return json({
+        id: ALICE.uuid,
+        schemas: [],
+        ...this.values,
+        extAccessCheck: {
+          ident: ALICE.uuid,
+          delete: false,
+          search: { Allow: [...Object.keys(this.values), ...this.changeable] },
+          modifyPresent: access,
+          modifyRemove: access,
+        },
+      })(route);
+    };
+  }
+}
+
+/** Requests for an account or recovery as kanidmd answers them. */
+class MockAccountRequests {
+  /** The name and body of every request, in order. */
+  readonly requests: { action: string | undefined; body: unknown }[] = [];
+  /** These answer the next requests, before the behaviour below. */
+  readonly answers: Handler[] = [];
+
+  handle: Handler = async (route) => {
+    const request = route.request();
+    const action = new URL(request.url()).pathname.split("/").at(-1);
+    const body: unknown = request.postDataJSON();
+    this.requests.push({ action, body });
+    await (this.answers.shift() ?? this.#answer(action, body))(route);
+  };
+
+  #answer(action: string | undefined, body: unknown): Handler {
+    switch (action) {
+      case "_challenge":
+        return json({
+          nonce_hex: "00".repeat(32),
+          mask_hex: "ff030000",
+          timestamp_hex: "00".repeat(8),
+        });
+      case "_signup":
+      case "_recover":
+        return json(null);
+      default:
+        if (body !== INTENT_CODE) {
+          return json("nomatchingentries", 404);
+        }
+        return action === "_verify"
+          ? json({ token: INTENT_CODE, expiry_time: 4_102_444_800 })
+          : json(action === "_revoke_intent" ? null : { username: "erin", display_name: "Erin" });
+    }
+  }
+}
+
+const application = (name: string, display_name: string, has_image = false) => ({
+  Oauth2: { name, display_name, redirect_url: `https://${name}.example/`, has_image },
+});
+
 /** The parts of the HTTP API that the client uses. Assign to a member to change its behaviour. */
 export class MockApi {
   session = json(ALICE);
   site = json(SITE);
+  applications = json([
+    application("wiki", "Wiki"),
+    application("forgejo", "Forgejo", true),
+    application("home", "Home Assistant"),
+  ]);
+  image: Handler = (route) => route.fulfill({ contentType: "image/svg+xml", body: IMAGE });
+  /** Whether the user can change their profile. */
+  isUnlocked = false;
+  readonly profile = new MockProfile();
+  readonly credentials = new MockCredentials(json);
+  readonly accountRequests = new MockAccountRequests();
   readonly authorise = new MockAuthorise();
   readonly login = new MockLogin((purpose, username) => {
     if (purpose === "signIn") {
       this.session = json(ACCOUNTS[username]);
       this.authorise.account = ACCOUNTS[username] ?? ALICE;
+    } else if (purpose === "unlock") {
+      this.unlock();
     } else {
-      this.session = json(purpose === "unlock" ? unlockedSession() : ALICE);
+      this.session = json(ALICE);
     }
     this.authorise.next = this.authorise.afterLogin;
   });
@@ -305,9 +428,41 @@ export class MockApi {
     await json(null)(route);
   };
 
+  /** The user has confirmed that it's them, here or in another tab. */
+  unlock(): void {
+    this.session = json(unlockedSession());
+    this.isUnlocked = true;
+  }
+
+  /** Editing locks again. The client only finds out when it next checks the session. */
+  lock(): void {
+    this.session = json(ALICE);
+    this.isUnlocked = false;
+  }
+
   async start(page: Page) {
-    await page.route("/v1/**", async (route, request) => {
-      switch (`${request.method()} ${new URL(request.url()).pathname}`) {
+    // For every tab.
+    await page.context().route(/^[^?]*\/(?:scim\/)?v1\//, async (route, request) => {
+      const { pathname } = new URL(request.url());
+      if (
+        pathname.startsWith(`/v1/person/${ALICE.uuid}/`) ||
+        (pathname.startsWith("/v1/credential/") && !pathname.endsWith("/_revoke_intent"))
+      ) {
+        return this.credentials.handle(route);
+      }
+      if (pathname.startsWith("/v1/account_request/")) {
+        return this.accountRequests.handle(route);
+      }
+      switch (`${request.method()} ${pathname}`) {
+        case "POST /v1/credential/_revoke_intent":
+          return this.accountRequests.handle(route);
+        case "GET /v1/self/_applinks":
+          return this.applications(route);
+        case "GET /v1/oauth2/forgejo/_image":
+          return this.image(route);
+        case `GET /scim/v1/Person/${ALICE.uuid}`:
+        case "PUT /scim/v1/Entry":
+          return this.profile.handle(this.isUnlocked)(route);
         case "GET /v1/session":
           return this.session(route);
         case "GET /v1/site":

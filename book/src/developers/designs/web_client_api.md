@@ -86,11 +86,11 @@ documentation are updated to match. Old addresses are not redirected.
 
 | Need                                           | API                                            |
 | ---------------------------------------------- | ---------------------------------------------- |
-| List, search, view and edit entries            | SCIM, with `ext_access_check` for permissions  |
+| List, search, view and edit entries            | SCIM, with `extAccessCheck` for permissions    |
 | Specific actions, such as resetting a secret   | Existing `/v1` action endpoints                |
 | Session, login, site information, OAuth2 steps | Existing `/v1` endpoints plus those added here |
 
-`ext_access_check` returns the caller's effective access to each entry. The client uses it to decide which controls to
+`extAccessCheck` returns the caller's effective access to each entry. The client uses it to decide which controls to
 show. It must not infer permissions from membership of built-in groups, because deployments can delegate access in other
 ways.
 
@@ -536,9 +536,9 @@ asks for the next step.
 ```
 
 `consent`: the user decides whether the OAuth2 client may have access. `scopes` has every scope that would be granted,
-including those that the server adds. `pii_scopes` names the personal data that these give access to. The consent token
-is valid for 5 minutes, and only for this transaction, user, session and OAuth2 client. Each `consent` step has a new
-token.
+including those that the server adds. `pii_scopes` names the personal data that these give access to. `email` is the
+address that the client will receive, or `null` if it receives none. The consent token is valid for 5 minutes, and only
+for this transaction, user, session and OAuth2 client. Each `consent` step has a new token.
 
 ```json
 {
@@ -547,6 +547,7 @@ token.
   "account": { "uuid": "...", "spn": "alice@idm.example.com" },
   "scopes": ["email", "openid"],
   "pii_scopes": ["email", "email_verified"],
+  "email": "alice@example.com",
   "consent_token": "..."
 }
 ```
@@ -650,7 +651,7 @@ request.
 - **`prompt=none` never shows a page.** It completes or rejects before the client is loaded.
 - **Codes are not logged.** Responses use `no-store`, and locations and tokens are excluded from logs.
 
-## Slice 4: public account pages
+## Slice 4: self-service and public account pages
 
 | Endpoint                                | Purpose                                             |
 | --------------------------------------- | --------------------------------------------------- |
@@ -660,13 +661,121 @@ request.
 | `POST /v1/account_request/_verify_info` | Show the username and display name for confirmation |
 | `POST /v1/account_request/_verify`      | Confirm signup and return a credential reset token  |
 | `POST /v1/credential/_revoke_intent`    | Revoke a credential reset link                      |
+| `GET /v1/oauth2/{name}/_image`          | The image of an application that the caller can see |
 
 - Signup and recovery keep the proof-of-work challenge, the fixed response deadline and the same success response
   whether or not the account exists. Rejected challenges also receive that response.
 - Disabled features return `403`, and are still enforced on the server.
 - Tokens are sent in request bodies, not URLs.
 - Opening an emailed link must not verify an account or use a token. The user must confirm on the page.
-- When a page opens with a token in its URL, the client reads it and immediately removes it from the address bar.
+- When a page opens with a token in its URL, the client reads it and immediately removes it from the address bar. The
+  page has a referrer policy that keeps the URL out of all requests before that. Only the page itself keeps the token,
+  so leaving the page forgets it.
+
+None of the endpoints for account requests, nor `_revoke_intent`, needs a session. Their responses must not be cached.
+The endpoints for account requests are not served with the `WriteReplicaNoUI` role, as today.
+
+### Requesting an account or a recovery email
+
+`_challenge` has no request body. It sets the existing `csrf-nonce` cookie, which is signed and `SameSite=Strict`, and
+returns:
+
+```json
+{ "nonce_hex": "…", "mask_hex": "0003ffff", "timestamp_hex": "…" }
+```
+
+It returns `403` if both signup and recovery are disabled.
+
+The client finds a 4 byte `solution` for which the first 4 bytes of
+`HMAC-SHA256(key = nonce, email ‖ solution ‖ timestamp)`, masked with `mask`, are zero. The email address is the exact
+UTF-8 text of the request. The timestamp is the server's time in milliseconds as 8 bytes, and all numbers are
+big-endian. The client returns the timestamp as it was given, so an incorrect clock on the user's device has no effect.
+The server accepts it for 30 seconds, as today.
+
+```json
+{
+  "username": "lena.fischer",
+  "display_name": "Lena Fischer",
+  "email": "lena@example.com",
+  "solution": { "timestamp_hex": "…", "solution_hex": "…" }
+}
+```
+
+`_signup` takes this body, and `_recover` the same without the names. Both return `200` with `null` after the fixed
+deadline of 500 milliseconds, for every outcome except a disabled feature or a body that is not valid JSON of this form.
+The client therefore says that an email arrives _if_ the details can be used. It checks the form of the username and
+address itself, as the server's answer never says that they are wrong.
+
+A solution takes about a second on a phone, during which the page must stay responsive. The client requests a challenge
+when the user submits the form, and a new one if it could not solve it within 20 seconds.
+
+### Confirming an account and revoking a link
+
+The request body of `_verify_info`, `_verify` and `_revoke_intent` is the token as a JSON string, as it already is for
+`/v1/credential/_exchange_intent`.
+
+- A token can't be used after the time that the email states, even if the request has not been purged yet.
+- `_verify_info` returns `{"username": "…", "display_name": "…"}` and changes nothing.
+- `_verify` creates the account and returns the existing `CUIntentToken`, which the client exchanges to let the user set
+  their credentials. The request has reserved the username and email address until then, so nobody else can have taken
+  them. It works once. If its response is lost, the client explains that the account can exist already, and that the
+  user can recover it.
+- `_revoke_intent` returns `null`. It is refused if the link was used or revoked before, because reporting success would
+  tell somebody whose link was misused that nothing happened.
+
+All of them return `404` for a token that is unknown to this server.
+
+### Changing credentials
+
+The client uses the existing endpoints. It begins with `GET /v1/person/{id}/_credential/_update` for the user's own
+account, which needs an elevated session, or with `/v1/credential/_exchange_intent` for a reset link, which needs none.
+Both return a credential session, whose token is only kept in the memory of the page:
+
+- Reloading the page of one's own account begins a new credential session, as long as the session is elevated. Reloading
+  the page of a reset link asks for the code again. The link continues to work until its credentials are saved.
+- The page asks before unsaved changes are lost, and cancels the credential session when the user leaves.
+- Nothing changes until the user saves. A credential session ends after 15 minutes, which the server enforces. It
+  outlasts the elevation that began it, as it does today.
+- Saving is refused if the credentials of the account changed after the credential session began, for example in another
+  tab, with a command line tool or by using a backup code. Otherwise it would undo that change, and could restore a
+  credential that was removed because it was compromised. This applies to every client, but not to credentials that the
+  session has no access to, as saving does not write these.
+- The user can only save changes that they have seen. If the answer to a change was lost, the client asks the server
+  what was prepared, and shows it. New backup codes have to be shown before they can be saved.
+
+The client shows what the server reports in `CUStatus`, and never predicts policy. It creates QR codes and the
+fingerprints of SSH keys itself.
+
+"Use another device" creates a reset link for the user's own account that is valid for 15 minutes, with
+`GET /v1/person/{id}/_credential/_update_intent/900`. The network password is the existing RADIUS secret.
+
+These errors currently return `500`, except for `cu0011credentialschanged`, which is new. Their JSON form does not
+change:
+
+| Error                                                                            | New status | Meaning                                                  |
+| -------------------------------------------------------------------------------- | ---------- | -------------------------------------------------------- |
+| `wait`                                                                           | `404`      | The reset link is unknown to this server, or new         |
+| `invalidstate`, `invalidrequeststate` for a credential session                   | `409`      | The credential session has ended, or is not at that step |
+| `cu0004sessioninconsistent`                                                      | `409`      | The credentials don't satisfy the account policy         |
+| `cu0005intenttokenconflict`, `cu0006intenttokeninvalidated`                      | `409`      | The link was opened again, or revoked                    |
+| `cu0011credentialschanged`                                                       | `409`      | The credentials were changed since the session began     |
+| `duplicatelabel`, `duplicatekey`                                                 | `409`      | The name or SSH key is already in use                    |
+| `invalidlabel`                                                                   | `400`      | The name of an SSH key is not valid                      |
+| `cu0001webauthnattestationnottrusted`, `cu0002webauthnregistrationerror`         | `400`      | The passkey can't be accepted                            |
+| `sc0003mailsyntaxinvalid`, `sc0016inamesyntaxinvalid`, `sc0026utf8syntaxinvalid` | `400`      | A value of an entry is not valid                         |
+| `as0001featuredisabled` to `as0003featuredisabled`                               | `403`      | Signup is disabled                                       |
+
+`_exchange_intent` continues to return `401` for a link that has expired or was used, and so do the other endpoints
+after the 15 minutes of a credential session. The client must not treat this as the end of the user's own session.
+
+### Profile and applications
+
+- The profile uses `GET /scim/v1/Person/{id}?extAccessCheck=true`, and saves with `PUT /scim/v1/Entry`. The client only
+  sends attributes that the user changed, and shows a field as editable only if the caller can both set and remove it.
+- [Custom person fields](#custom-person-fields) are shown with the name of the field until stage 5 adds labels.
+- The list of applications uses `/v1/self/_applinks`. `GET /v1/oauth2/{name}/_image` returns the same as the current
+  address of the image, and requires the same access.
+- The `consent` step of [OAuth2 sign-in](#steps) gains `email`, so that the client can show the address itself.
 
 ## Custom person fields
 

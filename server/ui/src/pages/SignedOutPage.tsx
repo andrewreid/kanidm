@@ -4,17 +4,32 @@ import { buttonVariants } from "@/components/ui/button";
 import { Message } from "@/layout/Message";
 import { loginSearch } from "@/login/returnTo";
 
+export type SignedOutReason = "anonymous" | "expired" | "credentialsSaved";
+
 /** Shown in place of a page when its session ends. */
-export function SignedOutPage({ reason }: { reason: "anonymous" | "expired" }) {
+export function SignedOutPage({ reason }: { reason: SignedOutReason }) {
   const { t } = useTranslation();
-  const hasExpired = reason === "expired";
+  const text = {
+    anonymous: {
+      title: t("signedOut.title"),
+      description: t("signedOut.signedOut"),
+      action: t("signedOut.signInAgain"),
+    },
+    expired: {
+      title: t("signedOut.expiredTitle"),
+      description: t("signedOut.expired"),
+      action: t("actions.signIn"),
+    },
+    credentialsSaved: {
+      title: t("reset.savedTitle"),
+      description: t("signedOut.credentialsSaved"),
+      action: t("actions.signIn"),
+    },
+  }[reason];
   return (
-    <Message
-      title={hasExpired ? t("signedOut.expiredTitle") : t("signedOut.title")}
-      description={<p>{hasExpired ? t("signedOut.expired") : t("signedOut.signedOut")}</p>}
-    >
+    <Message title={text.title} description={<p>{text.description}</p>}>
       <Link to="/login" search={loginSearch()} className={buttonVariants()}>
-        {hasExpired ? t("actions.signIn") : t("signedOut.signInAgain")}
+        {text.action}
       </Link>
     </Message>
   );

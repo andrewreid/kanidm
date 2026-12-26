@@ -22,6 +22,9 @@ pub enum WebError {
     InternalServerError(String),
     #[schema(value_type=Object)]
     OAuth2(Oauth2Error),
+    /// The request can't be performed in the current state, such as after a credential update
+    /// session has ended.
+    Conflict(OperationError),
 }
 
 impl From<OperationError> for WebError {
@@ -85,6 +88,7 @@ impl IntoResponse for WebError {
             WebError::InternalServerError(inner) => {
                 (StatusCode::INTERNAL_SERVER_ERROR, inner).into_response()
             }
+            WebError::Conflict(inner) => (StatusCode::CONFLICT, Json(inner)).into_response(),
             WebError::OperationError(OperationError::AttributeUniqueness(attrs)) => (
                 StatusCode::CONFLICT,
                 Json(serde_json::json!( {
@@ -102,17 +106,35 @@ impl IntoResponse for WebError {
                             Some([("WWW-Authenticate", "Bearer"); 1]),
                         )
                     }
-                    OperationError::SystemProtectedObject | OperationError::AccessDenied => {
-                        (StatusCode::FORBIDDEN, None)
-                    }
+                    OperationError::SystemProtectedObject
+                    | OperationError::AccessDenied
+                    | OperationError::AS0001FeatureDisabled
+                    | OperationError::AS0002FeatureDisabled
+                    | OperationError::AS0003FeatureDisabled => (StatusCode::FORBIDDEN, None),
 
-                    OperationError::NoMatchingEntries => (StatusCode::NOT_FOUND, None),
+                    // A credential reset link that is not known here. It may not have been
+                    // replicated yet.
+                    OperationError::Wait(_) | OperationError::NoMatchingEntries => {
+                        (StatusCode::NOT_FOUND, None)
+                    }
+                    OperationError::CU0004SessionInconsistent
+                    | OperationError::CU0005IntentTokenConflict
+                    | OperationError::CU0006IntentTokenInvalidated
+                    | OperationError::CU0011CredentialsChanged
+                    | OperationError::DuplicateLabel
+                    | OperationError::DuplicateKey => (StatusCode::CONFLICT, None),
                     OperationError::PasswordQuality(_)
                     | OperationError::EmptyRequest
                     | OperationError::InvalidAttribute(_)
                     | OperationError::InvalidAttributeName(_)
                     | OperationError::SchemaViolation(_)
+                    | OperationError::InvalidLabel
+                    | OperationError::CU0001WebauthnAttestationNotTrusted
+                    | OperationError::CU0002WebauthnRegistrationError
                     | OperationError::CU0003WebauthnUserNotVerified
+                    | OperationError::SC0003MailSyntaxInvalid
+                    | OperationError::SC0016InameSyntaxInvalid
+                    | OperationError::SC0026Utf8SyntaxInvalid
                     | OperationError::VL0001ValueSshPublicKeyString => {
                         (StatusCode::BAD_REQUEST, None)
                     }

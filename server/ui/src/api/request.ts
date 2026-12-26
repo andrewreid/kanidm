@@ -13,12 +13,20 @@ export class ApiError extends Error {
   readonly operationId: string | null;
   /** The name of the server's `OperationError`, if it sent one. */
   readonly code: string | null;
+  /** What the server sent with the name. Validate it before use. */
+  readonly details: unknown;
 
-  constructor(status: number, operationId: string | null, code: string | null = null) {
+  constructor(
+    status: number,
+    operationId: string | null,
+    code: string | null = null,
+    details?: unknown,
+  ) {
     super(`The server returned status ${status}`);
     this.status = status;
     this.operationId = operationId;
     this.code = code;
+    this.details = details;
   }
 }
 
@@ -35,29 +43,47 @@ export class InvalidResponseError extends Error {
 
 const TIMEOUT_MS = 15_000;
 
-/** An `OperationError` is its name, or an object with its name as the only key. */
+/** The code of an error whose details are the names of the attributes that are already in use. */
+export const NOT_UNIQUE = "attributeuniqueness";
+
 const OperationError = v.union([
-  v.string(),
+  v.pipe(
+    v.string(),
+    v.transform((code) => ({ code, details: undefined as unknown })),
+  ),
+  // Only this one has another form.
+  v.pipe(
+    v.strictObject({ error: v.string(), conflicting_attributes: v.array(v.string()) }),
+    v.transform((value) => ({ code: NOT_UNIQUE, details: value.conflicting_attributes })),
+  ),
+  // The name is the only key.
   v.pipe(
     v.record(v.string(), v.unknown()),
-    v.transform((value) => Object.keys(value)),
-    v.strictTuple([v.string()]),
-    v.transform(([name]) => name),
+    v.transform((value) => Object.entries(value)),
+    v.strictTuple([v.strictTuple([v.string(), v.unknown()])]),
+    v.transform(([[code, details]]) => ({ code, details })),
   ),
 ]);
 
-function errorCode(body: string): string | null {
+function parseError(body: string): { code: string | null; details: unknown } {
   try {
     return v.parse(OperationError, JSON.parse(body));
   } catch {
-    return null;
+    return { code: null, details: undefined };
   }
 }
+
+type Method = "GET" | "POST" | "PUT";
+type Path = `/v1/${string}` | `/scim/v1/${string}`;
 
 interface RequestOptions {
   /** Sent as JSON. It can hold a password, so it must not become part of an error. */
   body?: unknown;
   signal?: AbortSignal;
+  /** The answer holds a secret, so an error must not keep any of it. */
+  hasSecret?: boolean;
+  /** Send the request even if the page is closed. */
+  keepalive?: boolean;
 }
 
 interface Answer<Data> {
@@ -72,8 +98,8 @@ interface Answer<Data> {
  * Errors other than those above mean that `signal` was aborted.
  */
 export async function request<Schema extends v.GenericSchema>(
-  method: "GET" | "POST",
-  path: `/v1/${string}`,
+  method: Method,
+  path: Path,
   schema: Schema,
   options: RequestOptions = {},
 ): Promise<v.InferOutput<Schema>> {
@@ -82,10 +108,10 @@ export async function request<Schema extends v.GenericSchema>(
 
 /** The same as `request`, for an answer that the user may have to report. */
 export async function requestWithOperationId<Schema extends v.GenericSchema>(
-  method: "GET" | "POST",
-  path: `/v1/${string}`,
+  method: Method,
+  path: Path,
   schema: Schema,
-  { body, signal }: RequestOptions = {},
+  { body, signal, hasSecret = false, keepalive = false }: RequestOptions = {},
 ): Promise<Answer<v.InferOutput<Schema>>> {
   const timeout = AbortSignal.timeout(TIMEOUT_MS);
   const unreachable = (cause: unknown): never => {
@@ -103,6 +129,7 @@ export async function requestWithOperationId<Schema extends v.GenericSchema>(
     cache: "no-store",
     credentials: "same-origin",
     redirect: "error",
+    keepalive,
     signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
   }).catch(unreachable);
 
@@ -113,15 +140,15 @@ export async function requestWithOperationId<Schema extends v.GenericSchema>(
     throw new ServerUnreachableError(`A proxy returned status ${response.status}`);
   }
   if (!response.ok) {
-    const code = errorCode(await response.text().catch(() => ""));
+    const { code, details } = parseError(await response.text().catch(() => ""));
     signal?.throwIfAborted();
-    throw new ApiError(response.status, operationId, code);
+    throw new ApiError(response.status, operationId, code, details);
   }
 
   const text = await response.text().catch(unreachable);
   try {
     return { data: v.parse(schema, JSON.parse(text)), operationId };
   } catch (cause) {
-    throw new InvalidResponseError(operationId, cause);
+    throw new InvalidResponseError(operationId, hasSecret ? "The cause is not kept" : cause);
   }
 }

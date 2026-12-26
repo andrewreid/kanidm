@@ -28,6 +28,26 @@ const STATUS = v.object({
   ]),
 });
 
+const FEATURES = v.object({ resources: v.array(v.object({ id: v.string() })) });
+const INTENT = v.object({ intent_id: v.string() });
+const MESSAGES = v.object({
+  resources: v.array(
+    v.object({
+      message_template: v.union([
+        v.pipe(
+          v.object({ CredentialResetV1: INTENT }),
+          v.transform((message) => message.CredentialResetV1.intent_id),
+        ),
+        v.pipe(
+          v.object({ AccountSignupRequestV1: INTENT }),
+          v.transform((message) => message.AccountSignupRequestV1.intent_id),
+        ),
+      ]),
+      mail_destination: v.array(v.object({ value: v.string() })),
+    }),
+  ),
+});
+
 type Totp = v.InferOutput<typeof TOTP>;
 type Status = v.InferOutput<typeof STATUS>;
 
@@ -106,6 +126,28 @@ export class Accounts {
     await this.#send("PUT", "/v1/group/idm_all_persons/_attr/credential_type_minimum", ["any"]);
   }
 
+  /** Let people request accounts and recover their own. Only the domain's administrator can. */
+  async enableAccountRequests(): Promise<void> {
+    await this.#send("PUT", "/v1/domain/_attr/domain_allow_account_recovery", ["true"]);
+    const { resources } = v.parse(FEATURES, await this.#send("GET", "/scim/v1/Feature"));
+    for (const { id } of resources) {
+      await this.#send("POST", `/scim/v1/Feature/${id}/_enable`, true);
+    }
+  }
+
+  /** Let an account read the messages that kanidmd would send. */
+  async allowReadingMessages({ username }: Login): Promise<void> {
+    await this.#send("POST", "/v1/group/idm_message_senders/_attr/member", [username]);
+  }
+
+  /** The tokens in the links that kanidmd would email to an address. */
+  async linkTokens(address: string): Promise<string[]> {
+    const { resources } = v.parse(MESSAGES, await this.#send("GET", "/scim/v1/Message/_ready"));
+    return resources
+      .filter(({ mail_destination: to }) => to.some(({ value }) => value === address))
+      .map((message) => message.message_template);
+  }
+
   /** Create a person without credentials, and choose a password for them. */
   async create(username: string, displayName: string): Promise<Login> {
     await this.#send("POST", "/v1/person", {
@@ -126,6 +168,15 @@ export class Accounts {
     );
     await this.#send("POST", "/v1/credential/_commit", session);
     return result;
+  }
+
+  /** Give a person a POSIX account. */
+  async enablePosix({ username }: Login): Promise<void> {
+    await this.#send("POST", `/v1/person/${username}/_unix`, {});
+  }
+
+  async setMail({ username }: Login, address: string): Promise<void> {
+    await this.#send("PUT", `/v1/person/${username}/_attr/mail`, [address]);
   }
 
   /** Create a person with a password. */

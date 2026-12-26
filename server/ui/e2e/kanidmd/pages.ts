@@ -11,11 +11,43 @@ export async function enterUsername(page: Page, username: string) {
   await button(page, "Continue").click();
 }
 
+/** The first page that shows after signing in. */
+export async function expectSignedIn(page: Page, username: string) {
+  await expect(heading(page)).toHaveText("Applications");
+  await expect(page.getByText(`${username}@localhost`, { exact: true })).toBeAttached();
+}
+
 /** Sign in on the login page to an account that only has a password. */
 export async function signIn(page: Page, { username, password }: Login) {
   await page.goto("/ui/");
   await enterUsername(page, username);
   await field(page, "Password").fill(password);
   await button(page, "Sign in").click();
-  await expect(heading(page)).toHaveText(/^Welcome, /);
+  await expectSignedIn(page, username);
+}
+
+export const unlockDialog = (page: Page) => page.getByRole("dialog", { name: "Unlock editing" });
+
+/**
+ * Wait until the dialog asks for a credential. Shortly after signing in, kanidmd may not have stored
+ * the session yet, and answers with an error.
+ */
+export async function readyToUnlock(page: Page) {
+  const ready = unlockDialog(page).getByText("Confirm it's you");
+  const retry = unlockDialog(page).getByRole("button", { name: "Try again" });
+  await expect(async () => {
+    await expect(ready.or(retry)).toBeVisible();
+    if (await retry.isVisible()) {
+      await retry.click();
+    }
+    await expect(ready).toBeVisible({ timeout: 500 });
+  }).toPass();
+}
+
+/** Unlock editing with a password, in the dialog that is open. */
+export async function unlock(page: Page, { password }: Login) {
+  await readyToUnlock(page);
+  await unlockDialog(page).getByLabel("Password", { exact: true }).fill(password);
+  await button(page, "Unlock").click();
+  await expect(unlockDialog(page)).toHaveCount(0);
 }

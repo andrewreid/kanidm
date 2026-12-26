@@ -1,7 +1,7 @@
 use super::QueryServerReadV1;
 use kanidmd_lib::{
     idm::account_signup::{AccountSignupDisplay, AccountSignupDisplayEvent},
-    prelude::OperationError,
+    prelude::{duration_from_epoch_now, OperationError},
 };
 use uuid::Uuid;
 
@@ -21,7 +21,7 @@ impl QueryServerReadV1 {
         let event = AccountSignupDisplayEvent::new(intent_id);
 
         idms_prox_read
-            .account_signup_display(event)
+            .account_signup_display(event, duration_from_epoch_now())
             .inspect_err(|err| {
                 error!(?err, "Failed to process action_account_signup");
             })

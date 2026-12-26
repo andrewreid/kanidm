@@ -2,11 +2,13 @@ import type { Page } from "@playwright/test";
 import { Authenticator } from "../authenticator.ts";
 import {
   ALICE,
+  BOB,
   CODE,
   OPERATION_ID,
   PASSWORD,
   denied,
   expect,
+  expectSignedIn,
   json,
   returnToPage,
   state,
@@ -18,7 +20,8 @@ import { checkAccessibility } from "./accessibility.ts";
 
 const heading = (page: Page) => page.getByRole("heading", { level: 1 });
 const dialog = (page: Page) => page.getByRole("dialog", { name: "Unlock editing" });
-const unlock = (page: Page) => page.getByRole("button", { name: "Unlock editing" });
+const unlock = (page: Page) =>
+  page.getByRole("banner").getByRole("button", { name: "Unlock editing" });
 const code = (page: Page) => dialog(page).getByLabel("Authenticator code");
 const password = (page: Page) => dialog(page).getByLabel("Password");
 const submit = (page: Page) => dialog(page).getByRole("button", { name: "Unlock", exact: true });
@@ -27,7 +30,7 @@ const announcement = (page: Page) => page.locator("header [aria-live=polite]");
 
 /** Leave something in the page that is lost if the page is shown again from the start. */
 async function markPage(page: Page) {
-  await page.goto("/ui/credentials");
+  await page.goto("/ui/profile");
   await heading(page).evaluate((element) => {
     const input = document.createElement("input");
     input.id = "unsaved";
@@ -37,7 +40,7 @@ async function markPage(page: Page) {
 }
 
 async function expectPageUnchanged(page: Page) {
-  await expect(page).toHaveURL("/ui/credentials");
+  await expect(page).toHaveURL("/ui/profile");
   await expect(page.locator("#unsaved")).toHaveValue("Unsaved text");
 }
 
@@ -305,8 +308,8 @@ test("success that does not unlock editing", async ({ page, api }) => {
 });
 
 test("session that has ended", async ({ page, api }) => {
-  await page.goto("/ui/credentials");
-  await expect(heading(page)).toHaveText("Credentials");
+  await page.goto("/ui/profile");
+  await expect(heading(page)).toHaveText("Profile");
   api.session = json({ state: "expired" });
   api.login.answers.push(json("sessionexpired", 401));
   await unlock(page).click();
@@ -319,26 +322,18 @@ test("another account that signs in while the dialog is open", async ({ page, ap
   await page.goto("/ui/");
   await unlock(page).click();
   await code(page).fill(CODE);
-  api.session = json({
-    ...ALICE,
-    uuid: "11111111-2222-4333-8444-666666666666",
-    display_name: "Bob",
-  });
+  api.session = json(BOB);
   await page.evaluate(returnToPage);
-  await expect(heading(page)).toHaveText("Welcome, Bob");
+  await expectSignedIn(page, BOB);
   await expect(dialog(page)).toHaveCount(0);
 });
 
 test("another account that signed in before the dialog opened", async ({ page, api }) => {
   await page.goto("/ui/");
   await expect(unlock(page)).toBeVisible();
-  api.session = json({
-    ...ALICE,
-    uuid: "11111111-2222-4333-8444-666666666666",
-    display_name: "Bob",
-  });
+  api.session = json(BOB);
   await unlock(page).click();
-  await expect(heading(page)).toHaveText("Welcome, Bob");
+  await expectSignedIn(page, BOB);
   await expect(dialog(page)).toHaveCount(0);
   // No credentials.
   expect(api.login.requests).toHaveLength(1);
