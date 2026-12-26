@@ -1121,37 +1121,30 @@ pub(crate) mod sealed {
             }
         }
 
+        /// Name the entry that a reference is to. As in `resolve_valueset`, the uuid stands for an
+        /// entry that no longer has a name, so that one of these does not hide everything else.
+        fn resolve_scim_reference(&mut self, uuid: Uuid) -> Result<ScimReference, OperationError> {
+            let value = self
+                .uuid_to_spn(uuid)?
+                .map(|name| name.to_proto_string_clone())
+                .unwrap_or_else(|| uuid_to_proto_string(uuid));
+            Ok(ScimReference { uuid, value })
+        }
+
         fn resolve_scim_interim(
             &mut self,
             scim_value_intermediate: ScimValueIntermediate,
         ) -> Result<Option<ScimValueKanidm>, OperationError> {
             match scim_value_intermediate {
                 ScimValueIntermediate::Reference(uuid) => {
-                    let scim_reference = self
-                        .uuid_to_spn(uuid)
-                        .and_then(|maybe_value| {
-                            maybe_value.ok_or(OperationError::InvalidValueState)
-                        })
-                        .map(|value| ScimReference {
-                            uuid,
-                            value: value.to_proto_string_clone(),
-                        })?;
+                    let scim_reference = self.resolve_scim_reference(uuid)?;
                     Ok(Some(ScimValueKanidm::EntryReference(scim_reference)))
                 }
 
                 ScimValueIntermediate::References(uuids) => {
                     let scim_references = uuids
                         .into_iter()
-                        .map(|uuid| {
-                            self.uuid_to_spn(uuid)
-                                .and_then(|maybe_value| {
-                                    maybe_value.ok_or(OperationError::InvalidValueState)
-                                })
-                                .map(|value| ScimReference {
-                                    uuid,
-                                    value: value.to_proto_string_clone(),
-                                })
-                        })
+                        .map(|uuid| self.resolve_scim_reference(uuid))
                         .collect::<Result<Vec<_>, _>>()?;
                     Ok(Some(ScimValueKanidm::EntryReferences(scim_references)))
                 }
@@ -3701,6 +3694,15 @@ mod tests {
 
         server_txn.commit().expect("should not fail");
         // Commit.
+    }
+
+    #[qs_test]
+    async fn test_scim_reference_without_name(server: &QueryServer) {
+        let mut read_txn = server.read().await.unwrap();
+        let uuid = Uuid::new_v4();
+        let reference = read_txn.resolve_scim_reference(uuid).unwrap();
+        assert_eq!(reference.uuid, uuid);
+        assert_eq!(reference.value, uuid.to_string());
     }
 
     #[qs_test]

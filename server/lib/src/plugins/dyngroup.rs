@@ -89,7 +89,14 @@ impl DynGroup {
 
             trace!(entries_len = %entries.len());
 
-            let members = ValueSetReferN::from_iter(entries.iter().map(|e| e.get_uuid()));
+            // The filter also matches entries in the recycle bin, which are not members. The same
+            // is true wherever a single entry is compared to the filter.
+            let members = ValueSetReferN::from_iter(
+                entries
+                    .iter()
+                    .filter(|e| e.mask_recycled_ts().is_some())
+                    .map(|e| e.get_uuid()),
+            );
             trace!(?members);
 
             if let Some(uuid_iter) = members.as_ref().and_then(|a| a.as_ref_uuid_iter()) {
@@ -213,7 +220,7 @@ impl DynGroup {
             let matches: Vec<_> = entries
                 .iter()
                 .filter_map(|e| {
-                    if e.entry_match_no_index(&dg_filter_valid) {
+                    if e.mask_recycled_ts().is_some() && e.entry_match_no_index(&dg_filter_valid) {
                         Some(e.get_uuid())
                     } else {
                         None
@@ -352,8 +359,10 @@ impl DynGroup {
                 .iter()
                 .zip(post_entries.iter())
                 .filter_map(|(pre, post)| {
-                    let pre_t = pre.entry_match_no_index(&dg_filter_valid);
-                    let post_t = post.entry_match_no_index(&dg_filter_valid);
+                    let pre_t = pre.mask_recycled_ts().is_some()
+                        && pre.entry_match_no_index(&dg_filter_valid);
+                    let post_t = post.mask_recycled_ts().is_some()
+                        && post.entry_match_no_index(&dg_filter_valid);
 
                     trace!(?post_t, ?force_cand_updates, ?pre_t);
 
@@ -1000,6 +1009,112 @@ mod tests {
                 let d_group = cands.first().expect("Unable to access group.");
                 assert!(d_group.get_ava_set(Attribute::DynMember).is_none());
             }
+        );
+    }
+
+    #[qs_test]
+    async fn test_dyngroup_deleted_member(server: &QueryServer) {
+        let mut server_txn = server.write(duration_from_epoch_now()).await.unwrap();
+        let filter = |name| filter!(f_eq(Attribute::Name, PartialValue::new_iname(name)));
+        let uuid_live = Uuid::new_v4();
+        let uuid_added = Uuid::new_v4();
+        // The members that were added to the group, and those that match its filter.
+        let members = |server_txn: &mut QueryServerWriteTransaction| {
+            let groups = server_txn
+                .internal_search(filter("test_dyngroup"))
+                .expect("Failed to find the group");
+            (
+                groups[0].get_ava_refer(Attribute::Member).cloned(),
+                groups[0].get_ava_refer(Attribute::DynMember).cloned(),
+            )
+        };
+
+        server_txn
+            .internal_create(vec![
+                entry_init!(
+                    (Attribute::Class, EntryClass::Object.to_value()),
+                    (Attribute::Class, EntryClass::Group.to_value()),
+                    (Attribute::Class, EntryClass::DynGroup.to_value()),
+                    (Attribute::Name, Value::new_iname("test_dyngroup")),
+                    (
+                        Attribute::DynGroupFilter,
+                        Value::JsonFilt(ProtoFilter::Cnt(
+                            Attribute::Name.to_string(),
+                            "testgroup".to_string()
+                        ))
+                    )
+                ),
+                entry_init!(
+                    (Attribute::Class, EntryClass::Group.to_value()),
+                    (Attribute::Name, Value::new_iname("testgroup")),
+                    (Attribute::Uuid, Value::Uuid(UUID_TEST_GROUP))
+                ),
+                entry_init!(
+                    (Attribute::Class, EntryClass::Group.to_value()),
+                    (Attribute::Name, Value::new_iname("testgroup_live")),
+                    (Attribute::Uuid, Value::Uuid(uuid_live))
+                ),
+            ])
+            .expect("Failed to create the groups");
+        assert_eq!(
+            members(&mut server_txn),
+            (None, Some(btreeset![UUID_TEST_GROUP, uuid_live]))
+        );
+        server_txn
+            .internal_delete(&filter("testgroup"))
+            .expect("Failed to delete the member");
+
+        // Changing the group finds its members again. The deleted one still matches.
+        server_txn
+            .internal_modify(
+                &filter("test_dyngroup"),
+                &ModifyList::new_purge_and_set(Attribute::Description, Value::new_utf8s("Changed")),
+            )
+            .expect("Failed to change the group");
+        assert_eq!(members(&mut server_txn), (None, Some(btreeset![uuid_live])));
+
+        // It is a member again because it matches, and not because it was one before.
+        server_txn
+            .internal_revive_uuid(UUID_TEST_GROUP)
+            .expect("Failed to revive the member");
+        assert_eq!(
+            members(&mut server_txn),
+            (None, Some(btreeset![UUID_TEST_GROUP, uuid_live]))
+        );
+        let revived = server_txn
+            .internal_search_uuid(UUID_TEST_GROUP)
+            .expect("Failed to find the member");
+        assert!(revived
+            .get_ava_refer(Attribute::DirectMemberOf)
+            .is_some_and(|groups| groups.len() == 1));
+
+        // A member that was added to the group is one again, whatever the filter says.
+        server_txn
+            .internal_create(vec![entry_init!(
+                (Attribute::Class, EntryClass::Group.to_value()),
+                (Attribute::Name, Value::new_iname("added")),
+                (Attribute::Uuid, Value::Uuid(uuid_added))
+            )])
+            .expect("Failed to create the member");
+        server_txn
+            .internal_modify(
+                &filter("test_dyngroup"),
+                &ModifyList::new_append(Attribute::Member, Value::ReferN(uuid_added)),
+            )
+            .expect("Failed to add the member");
+        server_txn
+            .internal_delete(&filter("added"))
+            .expect("Failed to delete the member");
+        assert_eq!(members(&mut server_txn).0, None);
+        server_txn
+            .internal_revive_uuid(uuid_added)
+            .expect("Failed to revive the member");
+        assert_eq!(
+            members(&mut server_txn),
+            (
+                Some(btreeset![uuid_added]),
+                Some(btreeset![UUID_TEST_GROUP, uuid_live])
+            )
         );
     }
 

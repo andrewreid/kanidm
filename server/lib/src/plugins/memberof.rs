@@ -505,7 +505,7 @@ impl Plugin for MemberOf {
 
     #[instrument(level = "debug", name = "memberof_pre_delete", skip_all)]
     fn pre_delete(
-        _qs: &mut QueryServerWriteTransaction,
+        qs: &mut QueryServerWriteTransaction,
         cand: &mut Vec<EntryInvalidCommitted>,
         _de: &DeleteEvent,
     ) -> Result<(), OperationError> {
@@ -519,6 +519,19 @@ impl Plugin for MemberOf {
                 // Ensure it's empty
                 entry.purge_ava(Attribute::RecycledDirectMemberOf);
             }
+
+            // Reviving the entry adds it to these groups as a member. Leave out the ones that it is
+            // only in because of their filter, which then decides again.
+            let uuid = entry.get_uuid().ok_or(OperationError::InvalidEntryState)?;
+            let matched_only = qs
+                .internal_search(filter!(f_and!([
+                    f_eq(Attribute::DynMember, PartialValue::Refer(uuid)),
+                    f_andnot(f_eq(Attribute::Member, PartialValue::Refer(uuid)))
+                ])))?
+                .iter()
+                .map(|group| PartialValue::Refer(group.get_uuid()))
+                .collect();
+            entry.remove_avas(&Attribute::RecycledDirectMemberOf, &matched_only);
             entry.purge_ava(Attribute::MemberOf);
         }
 
