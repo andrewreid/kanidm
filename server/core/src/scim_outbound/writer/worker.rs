@@ -515,6 +515,20 @@ mod tests {
         );
         assert_eq!(plan.at, NOW);
         assert!(!plan.blocked);
+
+        // The first successful check preserves the failure count as well.
+        let mut first_check = Plan::new(revision, NOW);
+        first_check.finish(&report, NOW);
+        first_check.wake(
+            revision,
+            CheckState {
+                quarantined: false,
+                ..report.checked
+            },
+            NOW,
+        );
+        assert_eq!(first_check.at, NOW);
+        assert!(!first_check.blocked);
     }
 
     #[test]
