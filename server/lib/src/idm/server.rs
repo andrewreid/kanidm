@@ -1709,38 +1709,44 @@ impl IdmServerAuthTransaction<'_> {
         lae: &LdapTokenAuthEvent,
         ct: Duration,
     ) -> Result<Option<LdapBoundToken>, OperationError> {
-        match self.validate_and_parse_token_to_identity_token(&lae.token, ct)? {
+        let bound_token = match self.validate_and_parse_token_to_identity_token(&lae.token, ct)? {
             Token::UserAuthToken(uat) => {
                 let spn = uat.spn.clone();
-                Ok(Some(LdapBoundToken {
+                LdapBoundToken {
                     session_id: uat.session_id,
                     spn,
                     effective_session: LdapSession::UserAuthToken(uat),
-                }))
+                }
             }
             Token::ApiToken(apit, entry) => {
                 let spn = entry
                     .get_ava_single_proto_string(Attribute::Spn)
                     .ok_or_else(|| OperationError::MissingAttribute(Attribute::Spn))?;
 
-                Ok(Some(LdapBoundToken {
+                LdapBoundToken {
                     session_id: apit.token_id,
                     spn,
                     effective_session: LdapSession::ApiToken(apit),
-                }))
+                }
             }
             Token::CompactApiToken(apit, entry) => {
                 let spn = entry
                     .get_ava_single_proto_string(Attribute::Spn)
                     .ok_or_else(|| OperationError::MissingAttribute(Attribute::Spn))?;
 
-                Ok(Some(LdapBoundToken {
+                LdapBoundToken {
                     session_id: apit.token_id,
                     spn,
                     effective_session: LdapSession::CompactApiToken(apit.token_id),
-                }))
+                }
             }
-        }
+        };
+
+        // Parsing only proves that we issued the token. Clients may treat a successful bind as
+        // proof of authentication, so the session must pass the same check as each later operation.
+        self.validate_ldap_session(&bound_token.effective_session, Source::Internal, ct)?;
+
+        Ok(Some(bound_token))
     }
 
     pub fn commit(self) -> Result<(), OperationError> {
