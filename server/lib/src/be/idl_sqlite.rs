@@ -1,4 +1,5 @@
 use super::keystorage::{KeyHandle, KeyHandleId};
+use super::Publication;
 use crate::{
     be::{
         dbentry::DbIdentSpn, dbvalue::DbCidV1, BackendConfig, IdList, IdRawEntry, IdxKey, IdxSlope,
@@ -37,6 +38,34 @@ pub(super) fn serde_json_error(e: serde_json::Error) -> OperationError {
 }
 
 type ConnPool = Arc<Mutex<VecDeque<Connection>>>;
+
+// The mutex protects only deque push/pop, never SQLite execution. Poisoning
+// cannot interrupt a database operation or expose a partially modified deque.
+fn return_connection(pool: &ConnPool, conn: Connection) {
+    pool.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .push_back(conn);
+}
+
+fn abort_and_return(pool: &ConnPool, conn: Connection, publication: &Publication) {
+    if !conn.is_autocommit() {
+        if let Err(err) = conn.execute("ROLLBACK TRANSACTION", []) {
+            error!(code = ?err.sqlite_error_code(), extended_code = ?err.sqlite_error().map(|e| e.extended_code),
+                "SQLite rollback failed during transaction cleanup");
+            // Discard only together with quarantine: silently shrinking a healthy
+            // pool would strand a later database-ticket holder (especially pool=1).
+            publication.quarantine();
+            return;
+        }
+    }
+    return_connection(pool, conn);
+}
+
+pub(super) fn commit_failure_is_unknown(autocommit: bool, rollback_succeeded: bool) -> bool {
+    // Autocommit after COMMIT error is not proof of a durable rollback: a WAL
+    // commit frame may survive crash recovery following an I/O failure.
+    autocommit || !rollback_succeeded
+}
 
 #[derive(Debug)]
 pub struct IdSqliteEntry {
@@ -86,17 +115,22 @@ impl TryFrom<IdRawEntry> for IdSqliteEntry {
 
 #[derive(Clone)]
 pub struct IdlSqlite {
+    publication: Arc<Publication>,
     pool: ConnPool,
     db_name: &'static str,
 }
 
 pub struct IdlSqliteReadTransaction {
+    publication: Arc<Publication>,
     pool: ConnPool,
     conn: Option<Connection>,
     db_name: &'static str,
 }
 
 pub struct IdlSqliteWriteTransaction {
+    #[cfg(test)]
+    test_fail_rollback: bool,
+    publication: Arc<Publication>,
     pool: ConnPool,
     conn: Option<Connection>,
     db_name: &'static str,
@@ -633,19 +667,8 @@ impl IdlSqliteTransaction for IdlSqliteReadTransaction {
 impl Drop for IdlSqliteReadTransaction {
     // Abort - so far this has proven reliable to use drop here.
     fn drop(&mut self) {
-        let mut dropping = None;
-        std::mem::swap(&mut dropping, &mut self.conn);
-
-        if let Some(conn) = dropping {
-            #[allow(clippy::expect_used)]
-            conn.execute("ROLLBACK TRANSACTION", [])
-                .expect("Unable to rollback transaction! Can not proceed!!!");
-
-            #[allow(clippy::expect_used)]
-            self.pool
-                .lock()
-                .expect("Unable to access db pool")
-                .push_back(conn);
+        if let Some(conn) = self.conn.take() {
+            abort_and_return(&self.pool, conn, &self.publication);
         }
     }
 }
@@ -658,26 +681,45 @@ impl IdlSqliteReadTransaction {
         Self::new(Arc::new(Mutex::new(VecDeque::new())), conn, "main")
     }
 
-    pub fn new(
+    fn new(
         pool: ConnPool,
         conn: Connection,
         db_name: &'static str,
+        publication: Arc<Publication>,
     ) -> Result<Self, OperationError> {
-        // Start the transaction
-        //
-        // I'm happy for this to be an expect, because this is a huge failure
-        // of the server ... but if it happens a lot we should consider making
-        // this a Result<>
-        //
-        // There is no way to flag this is an RO operation.
-        conn.execute("BEGIN DEFERRED TRANSACTION", [])
-            .map_err(sqlite_error)?;
+        Self::new_with_pin(
+            pool,
+            conn,
+            db_name,
+            publication,
+            "SELECT 1 FROM sqlite_master LIMIT 1",
+        )
+    }
 
-        Ok(IdlSqliteReadTransaction {
+    fn new_with_pin(
+        pool: ConnPool,
+        conn: Connection,
+        db_name: &'static str,
+        publication: Arc<Publication>,
+        pin_sql: &str,
+    ) -> Result<Self, OperationError> {
+        // Own the connection before any SQL so constructor errors return a
+        // known-clean connection before the caller releases its database ticket.
+        let txn = Self {
+            publication,
             pool,
             conn: Some(conn),
             db_name,
-        })
+        };
+        let conn = txn.get_conn()?;
+        conn.execute("BEGIN DEFERRED TRANSACTION", [])
+            .map_err(sqlite_error)?;
+        // BEGIN DEFERRED and SELECT 1 do not pin a snapshot. Step a real read,
+        // even on an empty/new database, before capturing any cache handles.
+        conn.query_row(pin_sql, [], |_| Ok(()))
+            .optional()
+            .map_err(sqlite_error)?;
+        Ok(txn)
     }
 }
 
@@ -696,19 +738,8 @@ impl IdlSqliteTransaction for IdlSqliteWriteTransaction {
 impl Drop for IdlSqliteWriteTransaction {
     // Abort
     fn drop(&mut self) {
-        let mut dropping = None;
-        std::mem::swap(&mut dropping, &mut self.conn);
-
-        if let Some(conn) = dropping {
-            #[allow(clippy::expect_used)]
-            conn.execute("ROLLBACK TRANSACTION", [])
-                .expect("Unable to rollback transaction! Can not proceed!!!");
-
-            #[allow(clippy::expect_used)]
-            self.pool
-                .lock()
-                .expect("Unable to access db pool")
-                .push_back(conn);
+        if let Some(conn) = self.conn.take() {
+            abort_and_return(&self.pool, conn, &self.publication);
         }
     }
 }
@@ -723,58 +754,77 @@ impl IdlSqliteWriteTransaction {
         Self::new(Arc::new(Mutex::new(VecDeque::new())), conn, "main")
     }
 
-    pub fn new(
+    fn new(
         pool: ConnPool,
         conn: Connection,
         db_name: &'static str,
+        publication: Arc<Publication>,
     ) -> Result<Self, OperationError> {
-        // Start the transaction
-        conn.execute("BEGIN EXCLUSIVE TRANSACTION", [])
-            .map_err(sqlite_error)?;
-        Ok(IdlSqliteWriteTransaction {
+        let txn = Self {
+            #[cfg(test)]
+            test_fail_rollback: false,
+            publication,
             pool,
             conn: Some(conn),
             db_name,
-        })
+        };
+        txn.get_conn()?
+            .execute("BEGIN EXCLUSIVE TRANSACTION", [])
+            .map_err(sqlite_error)?;
+        Ok(txn)
+    }
+
+    #[cfg(test)]
+    pub(super) fn test_fail_rollback(&mut self) {
+        self.test_fail_rollback = true;
     }
 
     #[instrument(level = "debug", name = "idl_sqlite::commit", skip_all)]
     pub fn commit(mut self) -> Result<(), OperationError> {
-        debug_assert!(self.conn.is_some());
-
-        let mut dropping = None;
-        std::mem::swap(&mut dropping, &mut self.conn);
-
-        if let Some(conn) = dropping {
-            let result = conn
-                .execute("COMMIT TRANSACTION", [])
-                .map(|_| ())
-                .map_err(|err| {
-                    error!(
-                        ?err,
-                        "CRITICAL: failed to commit sqlite txn. Begin rollback."
-                    );
-                    OperationError::BackendEngine
-                });
-
-            if result.is_err() {
-                #[allow(clippy::expect_used)]
-                conn.execute("ROLLBACK TRANSACTION", [])
-                    .expect("Unable to rollback transaction! Can not proceed!!!");
+        let conn = self
+            .conn
+            .take()
+            .ok_or(OperationError::TransactionAlreadyCommitted)?;
+        match conn.execute("COMMIT TRANSACTION", []) {
+            Ok(_) => {
+                // No fallible bookkeeping remains after SQLite durability.
+                return_connection(&self.pool, conn);
+                Ok(())
             }
-            // Connection is in a sensible state again, proceed.
-
-            self.pool
-                .lock()
-                .map_err(|err| {
-                    error!(?err, "Unable to return connection to pool");
-                    OperationError::BackendEngine
-                })?
-                .push_back(conn);
-
-            result
-        } else {
-            Err(OperationError::TransactionAlreadyCommitted)
+            Err(err) => {
+                // Preserve the cause without SQL/data or claiming BackendEngine
+                // proves rollback. Extended codes distinguish storage failures.
+                error!(code = ?err.sqlite_error_code(), extended_code = ?err.sqlite_error().map(|e| e.extended_code),
+                    "SQLite COMMIT rejected");
+                let autocommit = conn.is_autocommit();
+                #[cfg(test)]
+                let rollback_sql = if self.test_fail_rollback {
+                    "ROLLBACK INVALID"
+                } else {
+                    "ROLLBACK TRANSACTION"
+                };
+                #[cfg(not(test))]
+                let rollback_sql = "ROLLBACK TRANSACTION";
+                let rollback_succeeded = if autocommit {
+                    false
+                } else {
+                    match conn.execute(rollback_sql, []) {
+                        Ok(_) => true,
+                        Err(err) => {
+                            error!(code = ?err.sqlite_error_code(), extended_code = ?err.sqlite_error().map(|e| e.extended_code),
+                                "SQLite rollback failed after rejected COMMIT");
+                            false
+                        }
+                    }
+                };
+                if commit_failure_is_unknown(autocommit, rollback_succeeded) {
+                    self.publication.quarantine();
+                } else {
+                    error!("SQLite COMMIT rejected; explicit rollback confirmed");
+                    return_connection(&self.pool, conn);
+                }
+                Err(OperationError::BackendEngine)
+            }
         }
     }
 
@@ -1717,7 +1767,16 @@ impl IdlSqliteWriteTransaction {
 }
 
 impl IdlSqlite {
+    #[cfg(test)]
     pub fn new(cfg: &BackendConfig, vacuum: bool) -> Result<Self, OperationError> {
+        Self::new_with_publication(cfg, vacuum, Arc::new(Publication::default()))
+    }
+
+    pub(super) fn new_with_publication(
+        cfg: &BackendConfig,
+        vacuum: bool,
+        publication: Arc<Publication>,
+    ) -> Result<Self, OperationError> {
         if cfg.path.as_os_str().is_empty() {
             debug_assert_eq!(cfg.pool_size, 1);
         }
@@ -1865,57 +1924,88 @@ impl IdlSqlite {
         let pool = Arc::new(Mutex::new(pool));
 
         Ok(IdlSqlite {
+            publication,
             pool,
             db_name: cfg.db_name,
         })
     }
 
     pub(crate) fn get_allids_count(&self) -> Result<u64, OperationError> {
-        let guard = self.pool.lock().map_err(|err| {
-            error!(?err, "Unable to access connection to pool");
-            OperationError::BackendEngine
-        })?;
-        // Get not pop here
-        let conn = guard.front().ok_or_else(|| {
-            error!("Unable to retrieve connection from pool");
-            OperationError::BackendEngine
-        })?;
-
-        let res: i64 = conn
+        let read = self.read()?;
+        let res: i64 = read
+            .get_conn()?
             .query_row("select count(id) from id2entry", [], |row| row.get(0))
             .map_err(sqlite_error)?;
-
         Ok(res as u64)
     }
 
+    #[cfg(test)]
+    pub(super) fn test_with_connection<T>(
+        &self,
+        action: impl FnOnce(&Connection) -> T,
+    ) -> Result<T, OperationError> {
+        let txn = IdlSqliteReadTransaction {
+            publication: self.publication.clone(),
+            pool: self.pool.clone(),
+            conn: Some(self.checkout()?),
+            db_name: self.db_name,
+        };
+        Ok(action(txn.get_conn()?))
+    }
+
+    #[cfg(test)]
+    pub(super) fn test_read_with_pin(
+        &self,
+        pin_sql: &str,
+    ) -> Result<IdlSqliteReadTransaction, OperationError> {
+        IdlSqliteReadTransaction::new_with_pin(
+            self.pool.clone(),
+            self.checkout()?,
+            self.db_name,
+            self.publication.clone(),
+            pin_sql,
+        )
+    }
+
+    #[cfg(test)]
+    pub(super) fn test_poison_pool(&self) {
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = self.pool.lock().unwrap();
+            panic!("test poison deque-only pool mutex");
+        }));
+    }
+
+    fn checkout(&self) -> Result<Connection, OperationError> {
+        self.publication.check_ready()?;
+        self.pool
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .pop_front()
+            .ok_or_else(|| {
+                error!("Unable to retrieve connection from pool");
+                OperationError::BackendEngine
+            })
+    }
+
     pub fn read(&self) -> Result<IdlSqliteReadTransaction, OperationError> {
-        // This can't fail because we should only get here if a pool conn is available.
-        let mut guard = self.pool.lock().map_err(|e| {
-            error!(err = ?e, "Unable to lock connection pool.");
-            OperationError::BackendEngine
-        })?;
-
-        let conn = guard.pop_front().ok_or_else(|| {
-            error!("Unable to retrieve connection from pool.");
-            OperationError::BackendEngine
-        })?;
-
-        IdlSqliteReadTransaction::new(self.pool.clone(), conn, self.db_name)
+        let conn = self.checkout()?;
+        // No pool guard spans BEGIN, snapshot pinning, or any other SQL.
+        IdlSqliteReadTransaction::new(
+            self.pool.clone(),
+            conn,
+            self.db_name,
+            self.publication.clone(),
+        )
     }
 
     pub fn write(&self) -> Result<IdlSqliteWriteTransaction, OperationError> {
-        // This can't fail because we should only get here if a pool conn is available.
-        let mut guard = self.pool.lock().map_err(|e| {
-            error!(err = ?e, "Unable to lock connection pool.");
-            OperationError::BackendEngine
-        })?;
-
-        let conn = guard.pop_front().ok_or_else(|| {
-            error!("Unable to retrieve connection from pool.");
-            OperationError::BackendEngine
-        })?;
-
-        IdlSqliteWriteTransaction::new(self.pool.clone(), conn, self.db_name)
+        let conn = self.checkout()?;
+        IdlSqliteWriteTransaction::new(
+            self.pool.clone(),
+            conn,
+            self.db_name,
+            self.publication.clone(),
+        )
     }
 }
 

@@ -86,6 +86,8 @@ pub struct IdlArcSqliteReadTransaction<'a> {
 }
 
 pub struct IdlArcSqliteWriteTransaction<'a> {
+    #[cfg(test)]
+    before_dirty_flush: Option<Box<dyn FnOnce() + Send>>,
     pub(super) db: IdlSqliteWriteTransaction,
     entry_cache: ARCacheWriteTxn<'a, u64, Arc<EntrySealedCommitted>, ()>,
     idl_cache: ARCacheWriteTxn<'a, IdlCacheKey, Box<IDLBitRange>, ()>,
@@ -97,6 +99,44 @@ pub struct IdlArcSqliteWriteTransaction<'a> {
     allids: CowCellWriteTxn<'a, IDLBitRange>,
     maxid: CowCellWriteTxn<'a, u64>,
     pub(super) keyhandles: CowCellWriteTxn<'a, HashMap<KeyHandleId, KeyHandle>>,
+}
+
+#[cfg(test)]
+impl IdlArcSqliteReadTransaction<'_> {
+    pub(super) fn test_sqlite(&self) -> &IdlSqliteReadTransaction {
+        &self.db
+    }
+}
+
+pub(super) struct PreparedIdlArcSqliteWriteTransaction<'a>(IdlArcSqliteWriteTransaction<'a>);
+
+impl PreparedIdlArcSqliteWriteTransaction<'_> {
+    pub(super) fn commit(self) -> Result<(), OperationError> {
+        let IdlArcSqliteWriteTransaction {
+            #[cfg(test)]
+                before_dirty_flush: _,
+            db,
+            entry_cache,
+            idl_cache,
+            name_cache,
+            idx_exists_cache,
+            op_ts_max,
+            allids,
+            maxid,
+            keyhandles,
+        } = self.0;
+        db.commit()?;
+        // Every operation after durability is infallible publication.
+        op_ts_max.commit();
+        name_cache.commit();
+        idx_exists_cache.commit();
+        idl_cache.commit();
+        allids.commit();
+        maxid.commit();
+        keyhandles.commit();
+        entry_cache.commit();
+        Ok(())
+    }
 }
 
 macro_rules! get_identry {
@@ -627,7 +667,7 @@ impl IdlArcSqliteTransaction for IdlArcSqliteWriteTransaction<'_> {
     }
 }
 
-impl IdlArcSqliteWriteTransaction<'_> {
+impl<'a> IdlArcSqliteWriteTransaction<'a> {
     #[cfg(any(test, debug_assertions))]
     #[instrument(level = "debug", name = "idl_arc_sqlite::clear_cache", skip_all)]
     pub fn clear_cache(&mut self) -> Result<(), OperationError> {
@@ -647,37 +687,40 @@ impl IdlArcSqliteWriteTransaction<'_> {
         Ok(())
     }
 
-    #[instrument(level = "debug", name = "idl_arc_sqlite::commit", skip_all)]
-    pub fn commit(self) -> Result<(), OperationError> {
-        let IdlArcSqliteWriteTransaction {
-            db,
-            mut entry_cache,
-            mut idl_cache,
-            mut name_cache,
-            idx_exists_cache,
-            op_ts_max,
-            allids,
-            maxid,
-            keyhandles,
-        } = self;
+    #[cfg(test)]
+    pub(super) fn test_before_dirty_flush(&mut self, hook: impl FnOnce() + Send + 'static) {
+        self.before_dirty_flush = Some(Box::new(hook));
+    }
 
+    pub fn commit(self) -> Result<(), OperationError> {
+        self.prepare()?.commit()
+    }
+
+    #[instrument(level = "debug", name = "idl_arc_sqlite::prepare", skip_all)]
+    pub(super) fn prepare(
+        mut self,
+    ) -> Result<PreparedIdlArcSqliteWriteTransaction<'a>, OperationError> {
+        #[cfg(test)]
+        if let Some(hook) = self.before_dirty_flush.take() {
+            hook();
+        }
         // Write any dirty items to the disk.
-        entry_cache
+        self.entry_cache
             .iter_mut_mark_clean()
             .try_for_each(|(k, v)| match v {
-                Some(e) => db.write_identry(e),
-                None => db.delete_identry(*k),
+                Some(e) => self.db.write_identry(e),
+                None => self.db.delete_identry(*k),
             })
             .map_err(|e| {
                 admin_error!(?e, "Failed to sync entry cache to sqlite");
                 e
             })?;
 
-        idl_cache
+        self.idl_cache
             .iter_mut_mark_clean()
             .try_for_each(|(k, v)| {
                 match v {
-                    Some(idl) => db.write_idl(&k.a, k.i, k.k.as_str(), idl),
+                    Some(idl) => self.db.write_idl(&k.a, k.i, k.k.as_str(), idl),
                     #[allow(clippy::unreachable)]
                     None => {
                         // Due to how we remove items, we always write an empty idl
@@ -695,25 +738,25 @@ impl IdlArcSqliteWriteTransaction<'_> {
                 e
             })?;
 
-        name_cache
+        self.name_cache
             .iter_mut_mark_clean()
             .try_for_each(|(k, v)| match (k, v) {
                 (NameCacheKey::Name2Uuid(k), Some(NameCacheValue::U(v))) => {
-                    db.write_name2uuid_add(k, *v)
+                    self.db.write_name2uuid_add(k, *v)
                 }
-                (NameCacheKey::Name2Uuid(k), None) => db.write_name2uuid_rem(k),
+                (NameCacheKey::Name2Uuid(k), None) => self.db.write_name2uuid_rem(k),
                 (NameCacheKey::ExternalId2Uuid(k), Some(NameCacheValue::U(v))) => {
-                    db.write_externalid2uuid_add(k, *v)
+                    self.db.write_externalid2uuid_add(k, *v)
                 }
-                (NameCacheKey::ExternalId2Uuid(k), None) => db.write_externalid2uuid_rem(k),
+                (NameCacheKey::ExternalId2Uuid(k), None) => self.db.write_externalid2uuid_rem(k),
                 (NameCacheKey::Uuid2Spn(uuid), Some(NameCacheValue::S(v))) => {
-                    db.write_uuid2spn(*uuid, Some(v))
+                    self.db.write_uuid2spn(*uuid, Some(v))
                 }
-                (NameCacheKey::Uuid2Spn(uuid), None) => db.write_uuid2spn(*uuid, None),
+                (NameCacheKey::Uuid2Spn(uuid), None) => self.db.write_uuid2spn(*uuid, None),
                 (NameCacheKey::Uuid2Rdn(uuid), Some(NameCacheValue::R(v))) => {
-                    db.write_uuid2rdn(*uuid, Some(v))
+                    self.db.write_uuid2rdn(*uuid, Some(v))
                 }
-                (NameCacheKey::Uuid2Rdn(uuid), None) => db.write_uuid2rdn(*uuid, None),
+                (NameCacheKey::Uuid2Rdn(uuid), None) => self.db.write_uuid2rdn(*uuid, None),
 
                 _ => Err(OperationError::InvalidCacheState),
             })
@@ -722,21 +765,7 @@ impl IdlArcSqliteWriteTransaction<'_> {
                 e
             })?;
 
-        // Ensure the db commit succeeds first.
-        db.commit()?;
-
-        // Can no longer fail from this point.
-        op_ts_max.commit();
-        name_cache.commit();
-        idx_exists_cache.commit();
-        idl_cache.commit();
-        allids.commit();
-        maxid.commit();
-        keyhandles.commit();
-        // Unlock the entry cache last to remove contention on everything else.
-        entry_cache.commit();
-
-        Ok(())
+        Ok(PreparedIdlArcSqliteWriteTransaction(self))
     }
 
     pub fn get_db_ruv(&self) -> Result<BTreeSet<Cid>, OperationError> {
@@ -1273,8 +1302,12 @@ impl IdlArcSqliteWriteTransaction<'_> {
 }
 
 impl IdlArcSqlite {
-    pub fn new(cfg: &BackendConfig, vacuum: bool) -> Result<Self, OperationError> {
-        let db = IdlSqlite::new(cfg, vacuum)?;
+    pub fn new(
+        cfg: &BackendConfig,
+        vacuum: bool,
+        publication: Arc<super::Publication>,
+    ) -> Result<Self, OperationError> {
+        let db = IdlSqlite::new_with_publication(cfg, vacuum, publication)?;
 
         // Autotune heuristic.
         let mut cache_size = cfg.arcsize.unwrap_or_else(|| {
@@ -1380,6 +1413,11 @@ impl IdlArcSqlite {
         })
     }
 
+    #[cfg(test)]
+    pub(super) fn test_sqlite(&self) -> &IdlSqlite {
+        &self.db
+    }
+
     pub fn try_quiesce(&self) {
         self.entry_cache.try_quiesce();
         self.idl_cache.try_quiesce();
@@ -1418,6 +1456,8 @@ impl IdlArcSqlite {
         let keyhandles_write = self.keyhandles.write();
 
         Ok(IdlArcSqliteWriteTransaction {
+            #[cfg(test)]
+            before_dirty_flush: None,
             db: db_write,
             entry_cache: entry_cache_write,
             idl_cache: idl_cache_write,

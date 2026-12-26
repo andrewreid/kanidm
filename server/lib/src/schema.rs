@@ -746,24 +746,18 @@ pub trait SchemaTransaction {
 }
 
 impl SchemaWriteTransaction<'_> {
-    // Schema probably needs to be part of the backend, so that commits are wholly atomic
-    // but in the current design, we need to open be first, then schema, but we have to commit be
-    // first, then schema to ensure that the be content matches our schema. Saying this, if your
-    // schema commit fails we need to roll back still .... How great are transactions.
-    // At the least, this is what validation is for!
-    pub fn commit(self) -> Result<(), OperationError> {
+    /// Publish an already validated schema snapshot; no fallible work belongs here.
+    pub fn commit(self) {
         let SchemaWriteTransaction {
             classes,
             attributes,
             unique_cache,
             ref_cache,
         } = self;
-
         unique_cache.commit();
         ref_cache.commit();
         classes.commit();
         attributes.commit();
-        Ok(())
     }
 
     pub fn update_attributes<I: Iterator<Item = SchemaAttribute>>(
@@ -956,9 +950,8 @@ impl Schema {
         let r1 = sw.generate_in_memory();
         debug_assert!(r1.is_ok());
         r1?;
-        let r2 = sw.commit().map(|_| s);
-        debug_assert!(r2.is_ok());
-        r2
+        sw.commit();
+        Ok(s)
     }
 
     pub fn read(&self) -> SchemaReadTransaction {

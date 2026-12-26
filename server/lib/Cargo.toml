@@ -96,6 +96,7 @@ tempfile = { workspace = true }
 compact_jwt = { workspace = true, features = ["unsafe_release_without_verify"] }
 futures = { workspace = true }
 kanidmd_lib_macros = { workspace = true }
+tempfile = { workspace = true }
 # This is needed so that we can use a test feature across the crate boundary to proto
 # so we can enable certain hidden test only attributes.
 kanidm_proto = { workspace = true, features = ["test"] }

@@ -35,7 +35,10 @@ use std::{
     io::prelude::*,
     ops::DerefMut,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, RwLock, RwLockReadGuard, RwLockWriteGuard,
+    },
     time::Duration,
 };
 use tracing::{trace, trace_span};
@@ -180,8 +183,51 @@ impl BackendConfig {
     }
 }
 
+/// One owner for the short database-snapshot/cache-publication boundary.
+/// Health is atomic so failed constructor/Drop cleanup can quarantine the owner
+/// while a shared capture guard is held, without upgrading or recursively locking.
+#[derive(Default)]
+pub(crate) struct Publication {
+    gate: RwLock<()>,
+    unavailable: AtomicBool,
+}
+
+impl Publication {
+    pub(crate) fn check_ready(&self) -> Result<(), OperationError> {
+        if self.unavailable.load(Ordering::Acquire) {
+            error!("Backend unavailable: transaction outcome requires process restart");
+            return Err(OperationError::BackendEngine);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn quarantine(&self) {
+        self.unavailable.store(true, Ordering::Release);
+        error!("Backend unavailable: unknown transaction outcome; process restart required");
+    }
+
+    pub(crate) fn read(&self) -> Result<RwLockReadGuard<'_, ()>, OperationError> {
+        let guard = self.gate.read().map_err(|_| {
+            self.quarantine();
+            OperationError::BackendEngine
+        })?;
+        self.check_ready()?;
+        Ok(guard)
+    }
+
+    fn write(&self) -> Result<RwLockWriteGuard<'_, ()>, OperationError> {
+        let guard = self.gate.write().map_err(|_| {
+            self.quarantine();
+            OperationError::BackendEngine
+        })?;
+        self.check_ready()?;
+        Ok(guard)
+    }
+}
+
 #[derive(Clone)]
 pub struct Backend {
+    publication: Arc<Publication>,
     /// This is the actual datastorage layer.
     idlayer: Arc<IdlArcSqlite>,
     /// This is a copy-on-write cache of the index metadata that has been
@@ -207,9 +253,31 @@ unsafe impl Sync for BackendReadTransaction<'_> {}
 unsafe impl Send for BackendReadTransaction<'_> {}
 
 pub struct BackendWriteTransaction<'a> {
+    publication: Arc<Publication>,
     idlayer: IdlArcSqliteWriteTransaction<'a>,
     idxmeta_wr: CowCellWriteTxn<'a, IdxMeta>,
     ruv: ReplicationUpdateVectorWriteTransaction<'a>,
+}
+
+pub(crate) struct PreparedBackendWriteTransaction<'a> {
+    publication: Arc<Publication>,
+    idlayer: idl_arc_sqlite::PreparedIdlArcSqliteWriteTransaction<'a>,
+    idxmeta: CowCellWriteTxn<'a, IdxMeta>,
+    ruv: ReplicationUpdateVectorWriteTransaction<'a>,
+}
+
+impl PreparedBackendWriteTransaction<'_> {
+    /// The callback only publishes already prepared caches. It must not enter a
+    /// transaction constructor or perform fallible work.
+    pub(crate) fn commit_with(self, publish: impl FnOnce()) -> Result<(), OperationError> {
+        let publication = self.publication.clone();
+        let _guard = publication.write()?;
+        self.idlayer.commit()?;
+        self.ruv.commit();
+        self.idxmeta.commit();
+        publish();
+        Ok(())
+    }
 }
 
 impl IdRawEntry {
@@ -2089,19 +2157,35 @@ impl<'a> BackendWriteTransaction<'a> {
     }
 
     pub fn commit(self) -> Result<(), OperationError> {
-        let BackendWriteTransaction {
-            mut idlayer,
-            idxmeta_wr,
-            ruv,
-        } = self;
+        self.prepare()?.commit_with(|| {})
+    }
 
-        // write the ruv content back to the db.
-        idlayer.write_db_ruv(ruv.added(), ruv.removed())?;
-
-        idlayer.commit().map(|()| {
-            ruv.commit();
-            idxmeta_wr.commit();
+    /// Consuming preparation: a failed dirty-cache flush must be dropped, never
+    /// retried, because the cache iterator may already have cleared dirty flags.
+    pub(crate) fn prepare(mut self) -> Result<PreparedBackendWriteTransaction<'a>, OperationError> {
+        self.idlayer
+            .write_db_ruv(self.ruv.added(), self.ruv.removed())?;
+        Ok(PreparedBackendWriteTransaction {
+            publication: self.publication,
+            idlayer: self.idlayer.prepare()?,
+            idxmeta: self.idxmeta_wr,
+            ruv: self.ruv,
         })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_execute_batch(&self, sql: &str) -> Result<(), OperationError> {
+        use self::idl_sqlite::IdlSqliteTransaction;
+        self.idlayer
+            .db
+            .get_conn()?
+            .execute_batch(sql)
+            .map_err(idl_sqlite::sqlite_error)
+    }
+
+    pub(crate) fn check_ready(&self) -> Result<(), OperationError> {
+        let _guard = self.publication.read()?;
+        Ok(())
     }
 
     pub(crate) fn reset_db_s_uuid(&mut self) -> Result<Uuid, OperationError> {
@@ -2237,8 +2321,10 @@ impl Backend {
         let ruv = Arc::new(ReplicationUpdateVector::default());
 
         // this has a ::memory() type, but will path == "" work?
-        let idlayer = Arc::new(IdlArcSqlite::new(&cfg, vacuum)?);
+        let publication = Arc::new(Publication::default());
+        let idlayer = Arc::new(IdlArcSqlite::new(&cfg, vacuum, publication.clone())?);
         let be = Backend {
+            publication,
             cfg,
             idlayer,
             ruv,
@@ -2284,7 +2370,20 @@ impl Backend {
         self.idlayer.try_quiesce();
     }
 
+    pub(crate) fn publication(&self) -> Arc<Publication> {
+        self.publication.clone()
+    }
+
     pub fn read(&self) -> Result<BackendReadTransaction<'_>, OperationError> {
+        let _guard = self.publication.read()?;
+        let txn = self.read_guarded()?;
+        self.publication.check_ready()?;
+        Ok(txn)
+    }
+
+    // Caller holds the shared publication guard through all outer cache captures.
+    pub(crate) fn read_guarded(&self) -> Result<BackendReadTransaction<'_>, OperationError> {
+        self.publication.check_ready()?;
         Ok(BackendReadTransaction {
             idlayer: self.idlayer.read()?,
             idxmeta: self.idxmeta.read(),
@@ -2293,11 +2392,19 @@ impl Backend {
     }
 
     pub fn write(&self) -> Result<BackendWriteTransaction<'_>, OperationError> {
-        Ok(BackendWriteTransaction {
+        // Reject quarantine/poison before waiting on cache writer locks, then
+        // recheck after acquiring them. Never wait for those locks under a gate.
+        {
+            let _guard = self.publication.read()?;
+        }
+        let txn = BackendWriteTransaction {
+            publication: self.publication.clone(),
             idlayer: self.idlayer.write()?,
             idxmeta_wr: self.idxmeta.write(),
             ruv: self.ruv.write(),
-        })
+        };
+        txn.check_ready()?;
+        Ok(txn)
     }
 }
 
@@ -4035,3 +4142,6 @@ mod tests {
         assert!(r.expect("Search failed!").len() == 1);
     }
 }
+
+#[cfg(test)]
+mod atomicity_tests;
