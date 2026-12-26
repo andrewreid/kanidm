@@ -38,6 +38,7 @@ const status = {
   outstanding: 2,
   access: {
     configure: false,
+    enable: false,
     endpoint: false,
     group: false,
     routing: false,
@@ -526,7 +527,14 @@ const writer = {
   local_activation: "active",
   designation,
   endpoint: "https://example.org/scim",
-  access: { ...status.access, configure: true, credential: true, designate: true, retry: true },
+  access: {
+    ...status.access,
+    configure: true,
+    enable: true,
+    credential: true,
+    designate: true,
+    retry: true,
+  },
 };
 
 test("activation binds isolation confirmation to the committed generation and resets it on change", async ({
@@ -920,7 +928,7 @@ test("only an active designated writer with handover evidence offers a drain", a
 const disabled = {
   ...writer,
   enabled: false,
-  access: { ...status.access, configure: true, assign: false },
+  access: { ...status.access, configure: true, enable: true, assign: false },
 };
 const enableButton = (page: Page) => page.getByRole("button", { name: "Enable provisioning" });
 const enableConfirmation = (page: Page) =>
@@ -1035,6 +1043,7 @@ test("enablement needs visible saved settings, configuration rights and a ready 
 }) => {
   for (const overrides of [
     { access: { ...writer.access, configure: false } },
+    { access: { ...writer.access, enable: false } },
     { enabled: true },
     { configured: false },
     { endpoint: null },

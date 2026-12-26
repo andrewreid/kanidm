@@ -18,7 +18,8 @@ export function canDispatch(status: Status) {
 function enableReview(status: Status) {
   const { access, enabled, paused, endpoint, rules } = status;
   const writer = readyWriter(status);
-  if (!access.configure || enabled || paused || !endpoint || !rules || !writer) return null;
+  if (!access.configure || !access.enable || enabled || paused || !endpoint || !rules || !writer)
+    return null;
 
   // Even with only retired rules, the writer can still have pending suspensions.
   const saved = Object.values(rules);

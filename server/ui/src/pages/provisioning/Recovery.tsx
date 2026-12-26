@@ -33,6 +33,7 @@ export function Recovery({
   }, [result.isSuccess, result.isError]);
   if (
     !status.access.configure ||
+    !status.access.enable ||
     status.rules === null ||
     status.local_activation !== "active" ||
     !status.designation ||

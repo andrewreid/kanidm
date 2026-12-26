@@ -31,6 +31,7 @@ const status = {
   rules: {},
   access: {
     configure: true,
+    enable: true,
     endpoint: false,
     group: false,
     routing: false,
@@ -242,6 +243,7 @@ test("recovery stays read-only without effective configuration authority, elevat
 }) => {
   for (const override of [
     { access: { ...status.access, configure: false } },
+    { access: { ...status.access, enable: false } },
     { local_activation: "inactive" },
     { local_activation: "not_designated" },
     { local_activation: "unavailable" },
@@ -378,7 +380,14 @@ test("configuration authority retains Pause with hidden rules while withholding 
   let paused = false;
   await page.route(query, (route) =>
     json({
-      status: { ...status, rules: null, policy: null, paused, revision: paused ? next : revision },
+      status: {
+        ...status,
+        access: { ...status.access, enable: false },
+        rules: null,
+        policy: null,
+        paused,
+        revision: paused ? next : revision,
+      },
     })(route),
   );
   await page.route("/v1/scim_outbound", (route) => {
@@ -396,4 +405,60 @@ test("configuration authority retains Pause with hidden rules while withholding 
   await page.getByLabel(/Pause provisioning for/).check();
   await page.getByRole("button", { name: "Pause provisioning" }).press("Enter");
   await expect(page.getByText(/Kanidm saved revision/)).toContainText(next);
+});
+
+for (const enabled of [false, true]) {
+  test(`repair-only saved rules with provisioning ${enabled ? "enabled" : "disabled"} retain stop authority without Enable or Recovery`, async ({
+    page,
+  }) => {
+    let paused = false;
+    await page.route(query, (route) =>
+      json({
+        status: {
+          ...status,
+          enabled,
+          paused,
+          revision: paused ? next : revision,
+          access: { ...status.access, enable: false },
+        },
+      })(route),
+    );
+    await page.route("/v1/scim_outbound", (route) => {
+      expect(route.request().postDataJSON()).toEqual({
+        destination,
+        command: { pause: { revision } },
+      });
+      paused = true;
+      return json({ applied: { destination, revision: next } })(route);
+    });
+    await page.goto(path);
+    await expect(page.getByText("Pending suspensions", { exact: true })).toBeVisible();
+    await expect(reviewButton(page)).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Enable provisioning" })).toHaveCount(0);
+    const pause = page.getByRole("button", { name: "Pause provisioning" });
+    if (enabled) {
+      await expect(pause).toBeVisible();
+      await page.getByLabel(/Pause provisioning for/).check();
+      await pause.press("Enter");
+      await expect(page.getByText(/Kanidm saved revision/)).toContainText(next);
+    } else await expect(pause).toHaveCount(0);
+  });
+}
+
+test("saved-rule review authority permits recovery without live source policy", async ({
+  page,
+}) => {
+  await page.route(query, json({ status: { ...status, policy: null } }));
+  await page.route("/v1/scim_outbound", (route) => {
+    expect(route.request().postDataJSON()).toEqual({
+      destination,
+      command: { review_recovery: { revision, generation } },
+    });
+    return json({ recovery_review: review })(route);
+  });
+  await page.goto(path);
+  await reviewButton(page).click();
+  await expect(acceptButton(page)).toBeVisible();
+  await expect(isolated(page)).not.toBeChecked();
+  await expect(accounted(page)).not.toBeChecked();
 });
