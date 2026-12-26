@@ -413,9 +413,6 @@ async fn lost_response_late_link_purge_and_suspension(server: &QueryServer) {
 
     let now = duration_from_epoch_now();
     let mut tx = server.write(now).await.unwrap();
-    let removed = row.revise(&mut tx, Desired::Suspended, false).unwrap();
-    assert!(removed.pending_suspension());
-    assert!(row.revise(&mut tx, row.desired.clone(), true).is_err());
     tx.internal_delete_uuid(SAM).unwrap();
     let config = config
         .change(
@@ -430,7 +427,15 @@ async fn lost_response_late_link_purge_and_suspension(server: &QueryServer) {
         )
         .unwrap();
     assert!(config.change(&mut tx, Change::Rule(STAFF, rule())).is_err());
-    assert_eq!(load(&mut tx), removed);
+    use crate::server::scim_outbound::{Observed, Snapshot};
+    let (snapshot, changed) =
+        Snapshot::read_and_record_removals(&mut tx, DEST, Duration::from_secs(16), None).unwrap();
+    assert!(changed);
+    let removed = &snapshot.assignments[&EXTERNAL];
+    assert!(removed.pending_suspension());
+    assert!(!removed.confirmed_removal());
+    assert_eq!(load(&mut tx), *removed);
+    assert!(row.revise(&mut tx, row.desired.clone(), true).is_err());
     tx.commit().unwrap();
 
     let mut tx = server
@@ -438,6 +443,20 @@ async fn lost_response_late_link_purge_and_suspension(server: &QueryServer) {
         .await
         .unwrap();
     assert_eq!(tx.purge_recycled().unwrap(), 1);
+    tx.commit().unwrap();
+    let mut tx = server
+        .write(now + Duration::from_secs(CHANGELOG_MAX_AGE * 4))
+        .await
+        .unwrap();
+    tx.purge_tombstones().unwrap();
+    assert!(tx.internal_search_all_uuid(SAM).is_err());
+    tx.commit().unwrap();
+
+    // Recovery occurs only after both the recycled entry and tombstone are gone.
+    let mut tx = server
+        .write(now + Duration::from_secs(CHANGELOG_MAX_AGE * 4))
+        .await
+        .unwrap();
     let row = load(&mut tx);
     let empty = row
         .record_recovery(&mut tx, evidence(None, 18), 18)
@@ -454,15 +473,50 @@ async fn lost_response_late_link_purge_and_suspension(server: &QueryServer) {
         Some(&ambiguous)
     );
     assert!(held.confirmed.is_none());
+    assert!(!held.confirmed_removal());
+    // Matching identifiers alone cannot bind removal to a pre-existing User.
+    let foreign = User {
+        id: "opaque:foreign".into(),
+        created: Some(100),
+        ..user()
+    };
+    let held = held
+        .record_recovery(&mut tx, evidence(Some(&foreign), 20), 20)
+        .unwrap();
+    assert!(held.link().is_none());
+    assert!(!held.confirmed_removal());
     let recovered = held
         .record_recovery(&mut tx, evidence(Some(&user()), 20), 20)
         .unwrap();
     assert_eq!(recovered.confirmed, Some(user()));
+    assert!(recovered.confirmed_removal());
     assert!(recovered.managed_aliases.is_empty());
     assert!(recovered.pending_suspension());
     assert_eq!(recovered.completed_revision, None);
     assert_eq!(recovered.attempts.last().unwrap().revision, 1);
     assert_eq!(recovered.revision, 2);
+
+    // Draft format 1 stored Removal.provider_id as a required CBOR string.
+    // Reconstruct that record with the old type and decode the current row.
+    #[derive(Serialize, Deserialize)]
+    struct LegacyRemoval {
+        observed_at: u64,
+        person_revision: Cid,
+        config_revision: Uuid,
+        provider_id: String,
+    }
+    use serde_cbor::{value, Value as CborValue};
+    let CborValue::Map(mut legacy) = value::to_value(&recovered).unwrap() else {
+        unreachable!()
+    };
+    let removal = legacy.get_mut(&CborValue::Text("removal".into())).unwrap();
+    let old: LegacyRemoval = value::from_value(removal.clone()).unwrap();
+    assert_eq!(old.provider_id, "opaque:staff");
+    *removal = value::to_value(old).unwrap();
+    let bytes = serde_cbor::to_vec(&(1u8, legacy)).unwrap();
+    let (version, decoded): (u8, Assignment) = serde_cbor::from_slice(&bytes).unwrap();
+    assert_eq!(version, FORMAT);
+    assert_eq!(decoded, recovered);
     tx.commit().unwrap();
 
     let mut tx = server
@@ -477,69 +531,57 @@ async fn lost_response_late_link_purge_and_suspension(server: &QueryServer) {
     assert_eq!(load(&mut tx), recovered);
     assert_eq!(recovered.claims().next().unwrap().0, LOGIN);
 
-    let mut evaluation = Evaluation {
-        destination: DEST,
-        person: SAM,
-        rule: STAFF,
-        eligibility: Eligibility::Unknown,
-        paths: BTreeSet::new(),
-        provider_id: Some("opaque:staff"),
-        login: Some(LOGIN.into()),
-        primary_difference: None,
-        display_ownership: Default::default(),
-        aliases: Default::default(),
-        warnings: vec![],
-        display_name: None,
-        issues: vec![],
-        action: Action::Suspend,
-    };
-    let suspend = |observed_at| Request::Suspend {
-        id: "opaque:staff".into(),
-        preflight: Some(LinkedRead {
-            user: user(),
-            observed_at,
-        }),
-    };
-    assert!(config
-        .prepare(&mut tx, Some(&recovered), &evaluation, suspend(21), 21)
-        .is_err());
-    evaluation.eligibility = Eligibility::ConfirmedRemoval;
-    let attempt = config
-        .prepare(&mut tx, Some(&recovered), &evaluation, suspend(21), 21)
-        .unwrap();
-    let failed = attempt
-        .record(&mut tx, correlation(&attempt), 22, Outcome::NotSent)
-        .unwrap();
-    assert!(failed.pending_suspension());
-    let retry = config
-        .prepare(&mut tx, Some(&failed), &evaluation, suspend(25), 25)
-        .unwrap();
-    let failed = retry
-        .record(&mut tx, correlation(&retry), 26, Outcome::NotSent)
-        .unwrap();
-    assert_eq!(failed.first_failure_at, Some(22));
-    let retry = config
-        .prepare(&mut tx, Some(&failed), &evaluation, suspend(30), 30)
-        .unwrap();
-    assert!(retry
-        .record(&mut tx, correlation(&retry), 31, Outcome::Confirmed(user()))
-        .is_err());
-    let suspended = User {
-        active: Some(false),
-        ..user()
-    };
-    let done = retry
-        .record(
-            &mut tx,
-            correlation(&retry),
-            32,
-            Outcome::Confirmed(suspended),
-        )
-        .unwrap();
-    assert_eq!(done.first_failure_at, None);
-    assert_eq!(done.completed_revision, Some(done.revision));
-    assert!(!done.pending_suspension());
-    assert_eq!(done.claims().next().unwrap().0, LOGIN);
+    let snapshot = Snapshot::read(&mut tx, DEST).unwrap();
+    let observed = BTreeMap::from([(EXTERNAL, Observed::User(user()))]);
+    snapshot.evaluate(Duration::from_secs(21), &observed, None, |mut all| {
+        let evaluation = all.remove(&EXTERNAL).unwrap();
+        assert_eq!(evaluation.eligibility, Eligibility::ConfirmedRemoval);
+        assert_eq!(evaluation.action, Action::Suspend);
+        assert_eq!(evaluation.provider_id, Some("opaque:staff"));
+        let suspend = |observed_at| Request::Suspend {
+            id: "opaque:staff".into(),
+            preflight: Some(LinkedRead {
+                user: user(),
+                observed_at,
+            }),
+        };
+        let attempt = config
+            .prepare(&mut tx, Some(&recovered), &evaluation, suspend(21), 21)
+            .unwrap();
+        let failed = attempt
+            .record(&mut tx, correlation(&attempt), 22, Outcome::NotSent)
+            .unwrap();
+        assert!(failed.pending_suspension());
+        let retry = config
+            .prepare(&mut tx, Some(&failed), &evaluation, suspend(25), 25)
+            .unwrap();
+        let failed = retry
+            .record(&mut tx, correlation(&retry), 26, Outcome::NotSent)
+            .unwrap();
+        assert_eq!(failed.first_failure_at, Some(22));
+        let retry = config
+            .prepare(&mut tx, Some(&failed), &evaluation, suspend(30), 30)
+            .unwrap();
+        assert!(retry
+            .record(&mut tx, correlation(&retry), 31, Outcome::Confirmed(user()))
+            .is_err());
+        let suspended = User {
+            active: Some(false),
+            ..user()
+        };
+        let done = retry
+            .record(
+                &mut tx,
+                correlation(&retry),
+                32,
+                Outcome::Confirmed(suspended),
+            )
+            .unwrap();
+        assert_eq!(done.first_failure_at, None);
+        assert_eq!(done.completed_revision, Some(done.revision));
+        assert!(!done.pending_suspension());
+        assert_eq!(done.claims().next().unwrap().0, LOGIN);
+    });
     tx.commit().unwrap();
 }
 

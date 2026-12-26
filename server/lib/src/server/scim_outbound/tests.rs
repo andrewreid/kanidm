@@ -9,6 +9,7 @@
 #[allow(dead_code)]
 #[path = "../../../../testkit/tests/testkit/scim_outbound/client.rs"]
 mod client;
+mod durability;
 #[allow(dead_code, unused_imports)]
 #[path = "../../../../core/src/scim_outbound/mod.rs"]
 mod exporter;

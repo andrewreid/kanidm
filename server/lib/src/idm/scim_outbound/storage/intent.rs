@@ -139,7 +139,10 @@ struct Removal {
     observed_at: u64,
     person_revision: Cid,
     config_revision: Uuid,
-    provider_id: String,
+    /// Empty only while this assignment's own create is outstanding. Bind it
+    /// to the verified response/recovery ID before it can prove removal after
+    /// purge. Option<String> also decodes the previous string representation.
+    provider_id: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -151,8 +154,8 @@ pub struct Assignment {
     pub rule: Uuid,
     pub revision: u32,
     pub desired: Desired,
-    /// Positive directory evidence for this link, independent of the last
-    /// request. A pending intent or a missing person alone is not evidence.
+    /// Positive directory evidence for this link or its outstanding create.
+    /// A pending intent or a missing person alone is not evidence.
     #[serde(default)]
     removal: Option<Removal>,
     pub completed_revision: Option<u32>,
@@ -227,7 +230,7 @@ impl Assignment {
         self.desired == Desired::Suspended
             && self.removal.as_ref().is_some_and(|removal| {
                 self.link()
-                    .is_some_and(|link| link.provider_id == removal.provider_id)
+                    .is_some_and(|link| Some(link.provider_id) == removal.provider_id.as_deref())
             })
     }
 
@@ -241,20 +244,25 @@ impl Assignment {
         person: &EntrySealedCommitted,
         now: u64,
     ) -> Result<Option<Self>> {
-        let Some(link) = self.link() else {
-            return Ok(None);
-        };
+        let provider_id = self.link().map(|link| link.provider_id);
         if config.id != self.destination
             || evaluation.destination != self.destination
             || evaluation.rule != self.rule
             || evaluation.person != self.person
             || person.get_uuid() != self.person
-            || evaluation.provider_id != Some(link.provider_id)
+            || evaluation.provider_id != provider_id
         {
             return Err(OperationError::InvalidState);
         }
+        // An unbound observation belongs only to our unresolved create. It
+        // never authorises adopting an inventory match or a foreign link.
+        let awaiting_create = self.attempts.last().is_some_and(|attempt| {
+            matches!(attempt.request, Request::Create { .. }) && attempt.outcome.outstanding()
+        });
         let next = match evaluation.eligibility {
-            Eligibility::ConfirmedRemoval if !self.confirmed_removal() => {
+            Eligibility::ConfirmedRemoval
+                if self.removal.is_none() && (provider_id.is_some() || awaiting_create) =>
+            {
                 let mut next = self.clone();
                 next.set_desired(Desired::Suspended, false)?;
                 if next.pending_suspension() {
@@ -264,7 +272,7 @@ impl Assignment {
                     observed_at: now,
                     person_revision: *person.get_changestate().get_max_cid(),
                     config_revision: config.revision,
-                    provider_id: link.provider_id.to_owned(),
+                    provider_id: provider_id.map(str::to_owned),
                 });
                 next
             }
@@ -372,12 +380,15 @@ impl Assignment {
     }
 
     /// Only a new active=false PATCH can safely follow an uncertain change.
-    /// Neither a create nor another display name update gets this exception.
+    /// Creates and other profile updates remain blocked. Alias and display
+    /// changes never activate a User, so suspension can supersede either.
     pub fn can_repeat_suspension(&self) -> bool {
         self.attempts.last().is_some_and(|last| {
             last.outcome == Outcome::Uncertain
                 && matches!(&last.request,
-                    Request::Suspend { id, .. } | Request::UpdateDisplayName { id, .. }
+                    Request::Suspend { id, .. }
+                    | Request::UpdateDisplayName { id, .. }
+                    | Request::UpdateAliases { id, .. }
                     if self.link().is_some_and(|link| link.provider_id == id))
         })
     }
@@ -478,8 +489,8 @@ impl Assignment {
         Ok(next)
     }
 
-    /// Record that the person was removed, whether or not anything can be sent. This stays valid
-    /// evidence after the person's entry is purged.
+    /// Mark suspension due whether or not anything can be sent. Durable
+    /// directory proof is recorded separately by record_eligibility.
     pub fn require_suspension(
         &self,
         tx: &mut QueryServerWriteTransaction,
@@ -685,6 +696,14 @@ impl Assignment {
                                 .any(|row| row.confirmed.as_ref().is_some_and(|u| u.id == user.id))
                         {
                             return Err(OperationError::InvalidState);
+                        }
+                        // The caller has verified this attempt's own User.
+                        // Only now may pre-link directory evidence follow its
+                        // opaque ID after the person is purged.
+                        if let Some(removal) = next.removal.as_mut() {
+                            if removal.provider_id.is_none() {
+                                removal.provider_id = Some(user.id.clone());
+                            }
                         }
                         // A later lookup can establish the User's identity,
                         // never who added an alias.
