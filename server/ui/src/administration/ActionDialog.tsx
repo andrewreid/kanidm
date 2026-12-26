@@ -25,6 +25,8 @@ interface Props<Result> {
   done?: string;
   /** Shown if the user can't make the change. */
   refused: string;
+  /** Shown if the server can't accept the change, in place of a general text. */
+  invalid?: string | undefined;
   /**
    * Shown from when an answer is lost, if the user has to know that the change can have been made.
    * They then can't leave the page before there is an answer.
@@ -46,6 +48,7 @@ export function ActionDialog<Result>({
   change: make,
   done,
   refused,
+  invalid,
   unconfirmed,
   check = () => ({}),
   problemsOf = () => ({}),
@@ -58,8 +61,8 @@ export function ActionDialog<Result>({
   const fields = useRef<HTMLDivElement>(null);
   const [problems, setProblems] = useState<Problems>({});
   useEffect(() => focusFirstInvalid(fields.current, problems), [problems]);
-  // This stays true if the user tries again and the server refuses that.
-  const [isUnconfirmed, setIsUnconfirmed] = useState(false);
+  // This stays if the user tries again and the server refuses that.
+  const [lost, setLost] = useState<string | null>(null);
   const change = useChange({
     change: make,
     onSuccess: async (result) => {
@@ -70,10 +73,9 @@ export function ActionDialog<Result>({
     },
     onError: (error) => {
       setProblems(problemsOf(error));
-      setIsUnconfirmed(
-        (was) =>
-          was || error instanceof ServerUnreachableError || error instanceof InvalidResponseError,
-      );
+      if (error instanceof ServerUnreachableError || error instanceof InvalidResponseError) {
+        setLost(unconfirmed ?? null);
+      }
     },
   });
   const submit = () => {
@@ -98,14 +100,14 @@ export function ActionDialog<Result>({
         error &&
         !hasProblem(problemsOf(error)) &&
         !(unconfirmed && error instanceof ServerUnreachableError) && (
-          <ChangeError error={error} refused={refused} />
+          <ChangeError error={error} refused={refused} invalid={invalid} />
         )
       }
       onSubmit={submit}
       onClose={onClose}
     >
       {/* This matters even if editing has locked meanwhile. */}
-      {unconfirmed && isUnconfirmed && <Note>{unconfirmed}</Note>}
+      {lost && <Note>{lost}</Note>}
       {children && (
         <div ref={fields} className="contents">
           {children({ problems, isPending })}

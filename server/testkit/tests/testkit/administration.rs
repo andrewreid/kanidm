@@ -3,7 +3,8 @@
 use crate::testkit::session::{create_person, recorded_sessions, Browser, SAME_ORIGIN};
 use kanidm_client::{KanidmClient, StatusCode};
 use kanidmd_testkit::{
-    IDM_ADMIN_TEST_PASSWORD, IDM_ADMIN_TEST_USER, NOT_ADMIN_TEST_PASSWORD, NOT_ADMIN_TEST_USERNAME,
+    ADMIN_TEST_PASSWORD, ADMIN_TEST_USER, IDM_ADMIN_TEST_PASSWORD, IDM_ADMIN_TEST_USER,
+    NOT_ADMIN_TEST_PASSWORD, NOT_ADMIN_TEST_USERNAME,
 };
 use reqwest::Method;
 use serde_json::{json, Value};
@@ -126,11 +127,17 @@ fn access(
         "person": { "view": person.0, "create": person.1 },
         "group": { "view": group.0, "create": group.1 },
         "oauth2_client": { "view": oauth2_client.0, "create": oauth2_client.1 },
-        "service_account": { "view": service_account.0, "create": service_account.1 }
+        "service_account": { "view": service_account.0, "create": service_account.1 },
+        "custom_field": { "view": false, "create": false }
     })
 }
 
 const SERVICE_ACCOUNTS: &str = "/scim/v1/ServiceAccount";
+const PERSON_FIELDS: &str = "/scim/v1/PersonField";
+
+fn desk(group: Option<&str>, own: &str) -> Value {
+    json!({ "name": "ext_desk", "label": "Desk", "access": { "group": group, "own": own } })
+}
 
 fn backup(manager: &str) -> Value {
     json!({ "name": "backup", "displayname": "Nightly Backup", "entry_managed_by": manager })
@@ -175,6 +182,7 @@ async fn test_administration_of_nothing(rsclient: &KanidmClient) {
         ("/scim/v1/OAuth2Service/_basic", wiki()),
         ("/scim/v1/OAuth2Service/_public", wiki()),
         (SERVICE_ACCOUNTS, backup(NOT_ADMIN_TEST_USERNAME)),
+        (PERSON_FIELDS, desk(None, "hidden")),
     ] {
         let (status, body) = user.post(path, body).await;
         assert_eq!(status, StatusCode::FORBIDDEN);
@@ -223,6 +231,7 @@ async fn test_administration_of_nothing(rsclient: &KanidmClient) {
         "/scim/v1/OAuth2Service/wiki",
         SERVICE_ACCOUNTS,
         "/scim/v1/ServiceAccount/anonymous",
+        PERSON_FIELDS,
     ] {
         let response = user.browser.send(Method::GET, path, None).await;
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{path}");
@@ -955,4 +964,144 @@ async fn test_administration_of_anonymous(rsclient: &KanidmClient) {
     assert_eq!(status, StatusCode::OK, "{token}");
     let token = token.as_str().expect("Not a string");
     assert_eq!(token_status(&user, token).await, StatusCode::OK);
+}
+
+#[kanidmd_testkit::test]
+async fn test_administration_of_custom_fields(rsclient: &KanidmClient) {
+    let mut user = Administrator::new(rsclient, &["idm_people_pii_read", "idm_group_admins"]).await;
+    let nothing = json!({ "fields": [], "publication": null });
+    assert_eq!(user.get(PERSON_FIELDS).await, (StatusCode::OK, nothing));
+
+    // Two groups give the permissions, and only `admin` can add somebody to them.
+    rsclient
+        .auth_simple_password(ADMIN_TEST_USER, ADMIN_TEST_PASSWORD)
+        .await
+        .expect("Failed to authenticate as admin");
+    let mut offered = Vec::new();
+    for group in ["idm_schema_admins", "idm_access_control_admins"] {
+        rsclient
+            .idm_group_add_members(group, &[NOT_ADMIN_TEST_USERNAME])
+            .await
+            .expect("Failed to add the member");
+        offered.push(user.access().await["custom_field"].clone());
+    }
+    assert_eq!(
+        offered,
+        [
+            json!({ "view": true, "create": false }),
+            json!({ "view": true, "create": true })
+        ]
+    );
+    let (_, fields) = user.get(PERSON_FIELDS).await;
+    assert_eq!(fields["fields"], json!([]));
+    assert_eq!(fields["publication"]["state"], "ready");
+    assert_eq!(fields["publication"]["publisher"], "localhost");
+    assert_eq!(fields["publication"]["firstLabel"], true);
+    assert_eq!(fields["publication"]["canPublish"], true);
+    assert_eq!(fields["publication"]["canGrant"], true);
+
+    let (_, group) = user.get("/scim/v1/Group/idm_people_pii_read").await;
+    let group = group["id"].as_str().expect("No id").to_string();
+    // What is offered does not depend on whether editing is unlocked, but what is permitted does.
+    let (status, body) = user.post(PERSON_FIELDS, desk(Some(&group), "shown")).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(body, "accessdenied");
+
+    user.unlock().await;
+    let unknown = "11111111-2222-4333-8444-555555555555";
+    let (status, body) = user.post(PERSON_FIELDS, desk(Some(unknown), "shown")).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(body, "nomatchingentries");
+    // Nothing was published by the requests that failed.
+    assert_eq!(user.get(PERSON_FIELDS).await.1["fields"], json!([]));
+
+    let created = user.post(PERSON_FIELDS, desk(Some(&group), "shown")).await;
+    assert_eq!(created, (StatusCode::OK, Value::Null));
+    let (_, fields) = user.get(PERSON_FIELDS).await;
+    let field = &fields["fields"][0];
+    assert_eq!(field["name"], "ext_desk");
+    assert_eq!(field["label"], "Desk");
+    assert_eq!(field["access"]["group"]["uuid"], group.as_str());
+    assert_eq!(
+        field["access"]["group"]["value"],
+        "idm_people_pii_read@localhost"
+    );
+    assert_eq!(field["access"]["own"], "shown");
+    assert_eq!(field["access"]["others"], json!([]));
+    assert_eq!(fields["publication"]["firstLabel"], false);
+
+    let (status, body) = user.post(PERSON_FIELDS, desk(None, "hidden")).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(
+        body["conflicting_attributes"],
+        json!(["domain_schema_manifest"])
+    );
+    for body in [
+        json!({ "name": "desk", "label": "Desk", "access": { "group": null, "own": "hidden" } }),
+        json!({ "name": "ext_room", "label": "", "access": { "group": null, "own": "hidden" } }),
+    ] {
+        assert_eq!(
+            user.post(PERSON_FIELDS, body).await.0,
+            StatusCode::BAD_REQUEST
+        );
+    }
+
+    // Leaving out the group is a mistake and not a way to take its access away.
+    let incomplete = json!({ "access": { "own": "hidden" } });
+    let path = format!("{PERSON_FIELDS}/ext_desk");
+    let (status, _) = user.send(Method::PATCH, &path, Some(incomplete)).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+
+    // The access applies at once, to the value of another person and to the own one.
+    rsclient
+        .auth_simple_password(IDM_ADMIN_TEST_USER, IDM_ADMIN_TEST_PASSWORD)
+        .await
+        .expect("Failed to authenticate as idm_admin");
+    rsclient
+        .idm_person_account_create("lena", "Lena Fischer")
+        .await
+        .expect("Failed to create the person");
+    let (_, lena) = user.get("/scim/v1/Person/lena?extAccessCheck=true").await;
+    let can = |entry: &Value, allowed: &str| {
+        entry["extAccessCheck"][allowed]["Allow"]
+            .as_array()
+            .is_some_and(|names| names.contains(&json!("ext_desk")))
+    };
+    assert!(can(&lena, "search") && can(&lena, "modifyPresent") && can(&lena, "modifyRemove"));
+    let (status, lena) = user
+        .put(json!({ "id": lena["id"], "ext_desk": "4.17" }))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{lena}");
+    assert_eq!(lena["ext_desk"], "4.17");
+
+    // Changing the access and label.
+    let change = json!({ "label": "Desk number", "access": { "group": null, "own": "hidden" } });
+    let changed = user.send(Method::PATCH, &path, Some(change)).await;
+    assert_eq!(changed, (StatusCode::OK, Value::Null));
+    let (_, fields) = user.get(PERSON_FIELDS).await;
+    assert_eq!(fields["fields"][0]["label"], "Desk number");
+    assert_eq!(fields["fields"][0]["access"]["group"], Value::Null);
+    let (_, lena) = user.get("/scim/v1/Person/lena?extAccessCheck=true").await;
+    assert!(!can(&lena, "search") && !can(&lena, "modifyPresent"));
+    assert!(lena.get("ext_desk").is_none());
+
+    // A group can't be deleted while it decides about the access to a field.
+    let (_, team) = user.post("/scim/v1/Group", json!({ "name": "team" })).await;
+    let team = team["id"].as_str().expect("No id");
+    for (group, expected) in [
+        (Some(team), StatusCode::BAD_REQUEST),
+        (None, StatusCode::OK),
+    ] {
+        let access = json!({ "access": { "group": group, "own": "hidden" } });
+        let (status, body) = user.send(Method::PATCH, &path, Some(access)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (status, body) = user.delete(&format!("/scim/v1/Entry/{team}")).await;
+        assert_eq!(status, expected, "{body}");
+    }
+
+    let unknown = format!("{PERSON_FIELDS}/ext_unknown");
+    let (status, _) = user
+        .send(Method::PATCH, &unknown, Some(json!({ "label": "Room" })))
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
 }

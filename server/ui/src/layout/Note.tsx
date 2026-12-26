@@ -27,3 +27,8 @@ export function ErrorNote({ id, error }: { id?: string; error: unknown }) {
     </Note>
   );
 }
+
+/** Something to know about what a page or card shows. */
+export function InfoNote({ children }: { children: string }) {
+  return <p className="rounded-md bg-secondary px-3.5 py-2.5">{children}</p>;
+}

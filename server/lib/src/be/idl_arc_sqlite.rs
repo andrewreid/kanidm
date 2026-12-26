@@ -438,6 +438,8 @@ pub trait IdlArcSqliteTransaction {
 
     fn get_db_ts_max(&self) -> Result<Option<Duration>, OperationError>;
 
+    fn schema_publication_paused(&self) -> Result<bool, OperationError>;
+
     fn get_key_handles(&mut self) -> Result<BTreeMap<KeyHandleId, KeyHandle>, OperationError>;
 
     fn verify(&self) -> Vec<Result<(), ConsistencyError>>;
@@ -506,6 +508,10 @@ impl IdlArcSqliteTransaction for IdlArcSqliteReadTransaction<'_> {
 
     fn get_db_ts_max(&self) -> Result<Option<Duration>, OperationError> {
         self.db.get_db_ts_max()
+    }
+
+    fn schema_publication_paused(&self) -> Result<bool, OperationError> {
+        self.db.schema_publication_paused()
     }
 
     fn get_key_handles(&mut self) -> Result<BTreeMap<KeyHandleId, KeyHandle>, OperationError> {
@@ -608,6 +614,10 @@ impl IdlArcSqliteTransaction for IdlArcSqliteWriteTransaction<'_> {
             Some(ts) => Ok(Some(ts)),
             None => self.db.get_db_ts_max(),
         }
+    }
+
+    fn schema_publication_paused(&self) -> Result<bool, OperationError> {
+        self.db.schema_publication_paused()
     }
 
     fn get_key_handles(&mut self) -> Result<BTreeMap<KeyHandleId, KeyHandle>, OperationError> {
@@ -1277,10 +1287,6 @@ impl<'a> IdlArcSqliteWriteTransaction<'a> {
 
     pub(crate) fn set_db_index_version(&self, v: i64) -> Result<(), OperationError> {
         self.db.set_db_index_version(v)
-    }
-
-    pub(crate) fn schema_publication_paused(&self) -> Result<bool, OperationError> {
-        self.db.schema_publication_paused()
     }
 
     pub(crate) fn set_schema_publication_paused(&self, paused: bool) -> Result<(), OperationError> {

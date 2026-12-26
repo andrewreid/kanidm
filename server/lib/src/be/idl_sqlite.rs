@@ -449,6 +449,26 @@ pub(crate) trait IdlSqliteTransaction {
         })
     }
 
+    fn get_db_version_key(&self, key: &str) -> Result<i64, OperationError> {
+        self.get_conn()?
+            .query_row(
+                &format!(
+                    "SELECT version FROM {}.db_version WHERE id = :id",
+                    self.get_db_name()
+                ),
+                &[(":id", &key)],
+                |row| row.get(0),
+            )
+            .optional()
+            .map(|value| value.unwrap_or_default())
+            .map_err(sqlite_error)
+    }
+
+    fn schema_publication_paused(&self) -> Result<bool, OperationError> {
+        self.get_db_version_key(DBV_SCHEMA_PUBLICATION_PAUSED)
+            .map(|value| value != 0)
+    }
+
     fn get_db_ts_max(&self) -> Result<Option<Duration>, OperationError> {
         // Try to get a value.
         let data: Option<Vec<u8>> = self
@@ -1530,21 +1550,6 @@ impl IdlSqliteWriteTransaction {
 
     // ===== inner helpers =====
     // Some of these are not self due to use in new()
-    fn get_db_version_key(&self, key: &str) -> Result<i64, OperationError> {
-        self.get_conn()?
-            .query_row(
-                &format!(
-                    "SELECT version FROM {}.db_version WHERE id = :id",
-                    self.get_db_name()
-                ),
-                &[(":id", &key)],
-                |row| row.get(0),
-            )
-            .optional()
-            .map(|value| value.unwrap_or_default())
-            .map_err(sqlite_error)
-    }
-
     fn set_db_version_key(&self, key: &str, v: i64) -> Result<(), OperationError> {
         self.get_conn()?
             .execute(
@@ -1575,11 +1580,6 @@ impl IdlSqliteWriteTransaction {
 
     pub(crate) fn set_db_index_version(&self, v: i64) -> Result<(), OperationError> {
         self.set_db_version_key(DBV_INDEXV, v)
-    }
-
-    pub(crate) fn schema_publication_paused(&self) -> Result<bool, OperationError> {
-        self.get_db_version_key(DBV_SCHEMA_PUBLICATION_PAUSED)
-            .map(|value| value != 0)
     }
 
     pub(crate) fn set_schema_publication_paused(&self, paused: bool) -> Result<(), OperationError> {

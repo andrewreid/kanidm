@@ -311,6 +311,10 @@ pub trait BackendTransaction {
 
     fn get_idxmeta_ref(&self) -> &IdxMeta;
 
+    fn schema_publication_paused(&mut self) -> Result<bool, OperationError> {
+        self.get_idlayer().schema_publication_paused()
+    }
+
     /// Read this transaction's node-local DCR veto, independently of entries.
     fn dcr_restore_status(&mut self) -> Result<dcr_restore::DcrRestoreStatus, OperationError> {
         self.get_idlayer().dcr_restore_status()
@@ -2265,10 +2269,6 @@ impl<'a> BackendWriteTransaction<'a> {
 
     fn set_db_index_version(&mut self, v: i64) -> Result<(), OperationError> {
         self.get_idlayer().set_db_index_version(v)
-    }
-
-    pub(crate) fn schema_publication_paused(&mut self) -> Result<bool, OperationError> {
-        self.get_idlayer().schema_publication_paused()
     }
 
     pub(crate) fn set_schema_publication_paused(

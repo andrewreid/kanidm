@@ -7,6 +7,7 @@ use kanidm_proto::{
         RadiusAuthToken, SearchRequest, SearchResponse,
     },
     oauth2::OidcWebfingerResponse,
+    scim_v1::person_field::PersonFields,
     v1::{
         AuthIssueSession, Entry as ProtoEntry, OAuth2Session, UatStatus, UnixGroupToken,
         UnixUserToken, WhoamiResponse,
@@ -1533,6 +1534,27 @@ impl QueryServerReadV1 {
             })?;
 
         idms_prox_read.qs_read.administration_access(&ident)
+    }
+
+    #[instrument(
+        level = "info",
+        skip_all,
+        fields(uuid = ?eventid)
+    )]
+    pub async fn handle_person_fields(
+        &self,
+        client_auth_info: ClientAuthInfo,
+        eventid: Uuid,
+    ) -> Result<PersonFields, OperationError> {
+        let ct = duration_from_epoch_now();
+        let mut idms_prox_read = self.idms.proxy_read().await?;
+        let ident = idms_prox_read
+            .validate_client_auth_info_to_ident(client_auth_info, ct)
+            .inspect_err(|err| {
+                error!(?err, "Invalid identity");
+            })?;
+
+        idms_prox_read.qs_read.person_fields(&ident)
     }
 
     #[instrument(

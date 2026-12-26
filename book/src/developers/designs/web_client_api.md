@@ -773,7 +773,7 @@ after the 15 minutes of a credential session. The client must not treat this as 
 
 - The profile uses `GET /scim/v1/Person/{id}?extAccessCheck=true`, and saves with `PUT /scim/v1/Entry`. The client only
   sends attributes that the user changed, and shows a field as editable only if the caller can both set and remove it.
-- [Custom person fields](#custom-person-fields) are shown with the name of the field until stage 5 adds labels.
+- [Custom person fields](#custom-person-fields) are shown with their labels, or with the name of a field without one.
 - The list of applications uses `/v1/self/_applinks`. `GET /v1/oauth2/{name}/_image` returns the same as the current
   address of the image, and requires the same access.
 - The `consent` step of [OAuth2 sign-in](#steps) gains `email`, so that the client can show the address itself.
@@ -796,11 +796,13 @@ Administration is delivered in four parts. Each has its own contract, and its se
   "person": { "view": true, "create": true },
   "group": { "view": true, "create": false },
   "oauth2_client": { "view": false, "create": false },
-  "service_account": { "view": false, "create": false }
+  "service_account": { "view": false, "create": false },
+  "custom_field": { "view": false, "create": false }
 }
 ```
 
 - `view` is `true` if the user can see the name of at least one such entry other than their own.
+  [Custom fields](#custom-person-fields) are not entries, and have their own rule.
 - `create` is `true` if the user can create such an entry when editing is unlocked. It does not depend on the current
   [privilege](#get-v1session) of the session, which the client already knows. A `read_only` session can't create
   anything whatever the value is.
@@ -1043,28 +1045,126 @@ shows and edits these fields with the other details of a person, and adds new on
   never be removed or renamed, because the server does not support either.
 - The command line tools keep working. An operator who prefers them does not need the page.
 
-The existing API can already read, change and clear a value, and publish a new field. With `extAccessCheck`,
-`GET /scim/v1/Person/{id}` also names the fields that the caller can read or change, including those without a value.
-That is enough to show and edit them. These parts are missing for the rest:
+### API
 
-| Need                                                              | Today                                                                  |
-| ----------------------------------------------------------------- | ---------------------------------------------------------------------- |
-| A label for people to read, such as "Job title"                   | A field has only a name, which is always lowercase                     |
-| Labels for everyone who can see a field                           | Only members of `idm_schema_admins` can read the manifest              |
-| Access to a new field                                             | Nobody has any until an administrator writes an access control profile |
-| Whether this server can publish fields, and if not, which one can | Only the server configuration states it                                |
+The existing API already reads, changes and clears values. With `extAccessCheck`, `GET /scim/v1/Person/{id}` also names
+the fields that the caller can read or change, including those without a value. The rest is new:
 
-Requirements for these, which are part of stage 5:
+| Endpoint                            | Purpose                                                      |
+| ----------------------------------- | ------------------------------------------------------------ |
+| `GET /scim/v1/PersonField`          | The fields that the user can see, with their labels          |
+| `POST /scim/v1/PersonField`         | Add a field with its label and access                        |
+| `PATCH /scim/v1/PersonField/{name}` | Change the label, the access or both. What is left out stays |
+| `GET /v1/self/_administration`      | Also has `custom_field`, with `view` and `create`            |
 
-- Publishing a field and granting access to it is one operation in one transaction, so that a failure leaves neither. It
-  requires the permissions that each part requires today, and gives none to a caller who lacks them.
-- Access is chosen when a field is added, and can be changed later: a group that can see and change it, and whether
-  people can see or change their own value. The default for their own value is hidden.
-- A label can be changed later. The name, type and UUID of a field stay fixed.
-- A label is part of the manifest, so that every replica shows the same one. The hash of the manifest covers it. This
-  needs a new manifest format, which servers that only know format 1 refuse. The change therefore needs its own review,
-  including how a domain with servers of both versions behaves.
-- Until a field has a label, the client shows its name.
+`GET` returns:
+
+```json
+{
+  "fields": [
+    {
+      "name": "ext_job_title",
+      "uuid": "5f0c2b1e-6a1d-4c0b-9a43-0d1e8f7a2b3c",
+      "label": "Job title",
+      "access": {
+        "group": { "uuid": "0a7d6a52-1f0e-4a55-8c3b-7f1f3f1f9f10", "value": "people_team@idm.example.com" },
+        "own": "shown",
+        "others": ["example_person_eye_colour"]
+      }
+    }
+  ],
+  "publication": {
+    "state": "ready",
+    "publisher": "idm-primary.example.com",
+    "firstLabel": false,
+    "canPublish": true,
+    "canGrant": true
+  }
+}
+```
+
+- `fields` is in the order of the names. A user who can read the manifest gets every field. Everybody else gets those
+  that an access control profile lets them read on at least one person, which can be themself. A field is left out if
+  finding that out exceeds the resource limits of the user. They need the labels, but neither `access` nor
+  `publication`, which are `null` for them.
+- `label` is `null` for a field without one, and the client then shows the name.
+- `access` is `null` unless the user can create access control profiles and can see each one that mentions the field.
+  `group` is `null` if the page gave access to nobody. `own` is `hidden`, `shown` or `changeable`. `others` has the
+  names of enabled profiles for the field that this API did not create.
+- `state` is `ready` if this server can publish, `elsewhere` if only `publisher` can, `paused` after a restore, or
+  `unset` if the configuration names no publisher.
+- `firstLabel` is `true` until something publishes the first label. The client then asks to upgrade every server first.
+- `canPublish` and `canGrant` state whether the user has the permission to change the manifest and to create access
+  control profiles, once their session has privileges. `view` of `custom_field` is `true` if they can read the manifest,
+  and `create` is `true` if they can also do both of these.
+
+The body of `POST` has `name`, `label` and `access`, and each is required. `access` has `group`, a UUID or `null`, and
+`own`. The body of `PATCH` has `label`, `access` or both. Both return `null`.
+
+- Publishing a field and granting access to it is one transaction, so a failure leaves neither. The server makes each
+  change as the user, so each part requires the permission that it requires today: `idm_schema_admins` for the name and
+  label, and `idm_access_control_admins` for the access. Setting the access needs the second even if it gives access to
+  nobody. By default the administrators of the system have both. Both requests also require permission to read the
+  manifest, so nobody else learns from an error which fields there are.
+- Adding and labelling fields only works on the publisher. Access can be changed on every server that accepts changes.
+  If two servers change it at the same time, replication keeps the profiles that only one of them changed, and removes
+  those that both created. The page shows the result.
+- A label has 1 to 64 characters on one line, without control characters or space around it.
+
+| Error                                               | Status | Meaning                                                                                 |
+| --------------------------------------------------- | ------ | --------------------------------------------------------------------------------------- |
+| `attributeuniqueness` with `domain_schema_manifest` | `409`  | A field already has this name                                                           |
+| `nomatchingentries`                                 | `404`  | `POST`: the group is gone. `PATCH`: the field or the group is gone                      |
+| `accessdenied`                                      | `403`  | No permission, no privileges, or another server publishes                               |
+| `schemaviolation`                                   | `400`  | The name, the label or the number of fields is not acceptable, or publication is paused |
+
+### Access
+
+The server keeps the access of a field in up to three access control profiles, which are ordinary entries:
+
+| Profile                      | Receives it | Applies to                           | Permits                                  |
+| ---------------------------- | ----------- | ------------------------------------ | ---------------------------------------- |
+| `custom_field_read_{uuid}`   | The group   | Every person                         | Read                                     |
+| `custom_field_change_{uuid}` | The group   | Every person without high privileges | Set and remove                           |
+| `custom_field_own_{uuid}`    | All persons | Themself                             | Read, and set and remove if `changeable` |
+
+- `{uuid}` is the UUID of the field, and the description has its name. The limit for people with high privileges is the
+  one of `idm_people_admins` for other details.
+- A profile that is not needed is deleted. If the user can't see each of these profiles, or can't delete one that a
+  change replaces, the server refuses the change. So no access stays by mistake, and the answer tells nothing about a
+  hidden profile. If somebody changed one of these by hand, the API lists it in `others`, and the next change of the
+  access replaces it. One that they renamed counts as their own, and stays.
+- To look up people, the members of the group also need permission to see them. The client says so. Without it, they can
+  still find the values with a search. The group's access includes their own value, whatever `own` is.
+- The server refuses to delete a group while an access control profile gives access to it alone, with `400` and
+  `schemaviolation`. The client then says that something such as a custom field still uses the group.
+
+### Labels
+
+- A label is part of the manifest, so that every replica shows the same one, and the hash covers it. The manifest has
+  format 2 from the first label on. In the canonical document, `label` follows `name` and is left out if there is none.
+- An edit with the command line tool can have `formatVersion` 1 or 2. Only 2 can have a `label` for a field. A field for
+  which an edit has no label keeps the one that it has, so existing files keep working.
+- Servers that only know format 1 refuse format 2. A replica with such a version stops applying changes, reports the
+  error, and catches up after its upgrade. It never applies a part of the batch. A server that has format 2 in its
+  database can't go back to such a version, and has to be restored from an older backup for that. Such a version also
+  doesn't start with a restored backup that has format 2.
+- The name, type and UUID of a field stay fixed. A newer revision can change labels.
+
+### Pages
+
+`/ui/custom-fields` lists the fields and `/ui/custom-fields/{name}` shows one. The client offers them to users who can
+read the manifest.
+
+- The user chooses the group from a list of those that they can see. A new field needs one, and it can be removed later.
+  If there are more than the user can list at once (`resourcelimit`), a search by name fills the list.
+- The dialog for a new field derives the name from the label until the user changes the name.
+- Without `canPublish` the client offers no new field and no new label. The same applies to a `state` other than
+  `ready`, and then the client says why. Without `access` it does not show who has access.
+- If the answer to adding a field is lost, the client says that the field can exist. It does not send the request again
+  by itself.
+- The access that the page shows does not include `others`. The page names them, and they are changed with the command
+  line tool.
 
 ## Client
 
@@ -1139,8 +1239,9 @@ security policy exceptions and the UI-only cookies.
 Removing upstream's UI means that later upstream changes to those files will conflict. Resolve these by keeping the
 deletion, and review each such change for security fixes or behaviour that the client or API also needs.
 
-There are no schema or data migrations in this design. Rolling back the UI means running the previous server version,
-subject to the usual version downgrade rules if upstream changes were also merged.
+There are no schema or data migrations in this design, except that the first [label](#labels) of a custom field changes
+the format of the manifest. Rolling back the UI means running the previous server version, subject to the usual version
+downgrade rules if upstream changes were also merged.
 
 ## Security review summary
 

@@ -1,6 +1,7 @@
 import type { Request, Route } from "@playwright/test";
 import * as v from "valibot";
 import { CLIENT_ATTRIBUTES, changeClient } from "./clients.ts";
+import { MockCustomFields, type MockField } from "./customFields.ts";
 import { createToken, revokeToken } from "./tokens.ts";
 
 type Handler = (route: Route) => Promise<void>;
@@ -111,6 +112,31 @@ export const NOTES = client(32, "notes", "Notes", {
   class: ["account", "oauth2_resource_server", "oauth2_resource_server_public", "object"],
 });
 
+/** A custom field that nobody can use yet, as the command line tool adds it. */
+export const customField = (number: number, name: string, more: Partial<MockField> = {}) => ({
+  name,
+  uuid: id(number),
+  label: null,
+  group: null,
+  own: "hidden" as const,
+  others: [],
+  ...more,
+});
+export const BADGE = customField(51, "ext_badge", { label: "Work pass", group: STAFF.id });
+export const DIET = customField(52, "ext_diet", {
+  label: "Dietary needs",
+  group: STAFF.id,
+  own: "changeable",
+});
+export const EYE_COLOUR = customField(53, "ext_eye_colour", {
+  others: ["example_person_eye_colour", "example_optician"],
+});
+export const JOB_TITLE = customField(54, "ext_job_title", {
+  label: "Job title",
+  group: STAFF.id,
+  own: "shown",
+});
+
 const READABLE = [
   ...CLIENT_ATTRIBUTES,
   "account_expire",
@@ -180,13 +206,22 @@ export class MockDirectory {
   readonly answers: Handler[] = [];
   /** This answers every request for a list. */
   list: Handler | null = null;
+  /** The most entries that the server searches for one request. */
+  limit = 1024;
   /** This answers every request for the secret of an OAuth2 client. */
   secret: Handler | null = null;
+  readonly customFields: MockCustomFields;
   readonly #json: Json;
   #tokens = 0;
 
   constructor(json: Json) {
     this.#json = json;
+    this.customFields = new MockCustomFields(json, (uuid) => this.#find(uuid)?.name, [
+      BADGE,
+      DIET,
+      EYE_COLOUR,
+      JOB_TITLE,
+    ]);
   }
 
   /** Let the user see and create every type of entry. */
@@ -201,7 +236,8 @@ export class MockDirectory {
     const { pathname } = url;
     const method = request.method();
     if (pathname === "/v1/self/_administration") {
-      return this.#json(this.administration);
+      const custom_field = this.customFields.administration;
+      return this.#json({ ...this.administration, custom_field });
     }
     const [, type, key] =
       /^\/scim\/v1\/(Person|Group|OAuth2Service|ServiceAccount|Entry)(?:\/([^/]+))?$/.exec(
@@ -214,8 +250,13 @@ export class MockDirectory {
       /^\/v1\/person\/([^/]+)\/_credential\/_update_intent\//.exec(pathname) ?? [];
     const [, owner, token] =
       /^\/v1\/service_account\/([^/]+)\/_api_token(?:\/([^/]+))?$/.exec(pathname) ?? [];
-    if (!type && !target && !account && !application && !owner) {
+    const [isCustomField, customFieldName] =
+      /^\/scim\/v1\/PersonField(?:\/([^/]+))?$/.exec(pathname) ?? [];
+    if (!type && !target && !account && !application && !owner && !isCustomField) {
       return null;
+    }
+    if (method === "GET" && isCustomField) {
+      return customFieldName ? null : this.customFields.get(this.readable);
     }
     if (method === "GET" && application) {
       // The image, which the browser requests.
@@ -235,6 +276,9 @@ export class MockDirectory {
     }
     if (!isUnlocked) {
       return this.#json("accessdenied", 403);
+    }
+    if (isCustomField) {
+      return this.customFields.change(method, customFieldName, body);
     }
     if (account) {
       return this.#json({ token: "synthetic-reset", expiry_time: 4_102_444_800 });
@@ -266,6 +310,12 @@ export class MockDirectory {
           isUnlocked,
         );
       case "DELETE Entry":
+        if (this.customFields.fields.some(({ group: uuid }) => uuid === key)) {
+          return this.#json(
+            { schemaviolation: { missingmustattribute: ["acp_receiver_group"] } },
+            400,
+          );
+        }
         this.entries = this.entries.filter((entry) => entry.id !== key);
         return this.#json(null);
       default:
@@ -294,6 +344,9 @@ export class MockDirectory {
     const found = this.entries
       .filter((entry) => isOfType(entry, type) && matches(this.#attributes(entry), this.readable))
       .toSorted((a, b) => a.name.localeCompare(b.name));
+    if (found.length > this.limit) {
+      return this.#json("resourcelimit", 400);
+    }
     const start = Number(searchParams.get("startIndex") ?? 1) - 1;
     const count = Number(searchParams.get("count") ?? found.length);
     if (start > 0 && start >= found.length) {

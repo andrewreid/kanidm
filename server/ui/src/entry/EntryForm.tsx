@@ -1,14 +1,13 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { useEffect, useRef, useState, type SubmitEvent } from "react";
+import { useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { EMAIL } from "@/account/formats";
 import { saveEntry, type Entry } from "@/api/entry";
 import { Field, SelectField } from "@/components/Field";
-import { focusFirstInvalid } from "@/components/focus";
-import { Button } from "@/components/ui/button";
 import { useSession } from "@/session/SessionGate";
-import { ChangeError, LockedNote, useFieldErrors } from "./ChangeError";
+import { ChangeError, useFieldErrors } from "./ChangeError";
 import { MailFields, type MailRow } from "./MailFields";
+import { SaveForm } from "./SaveForm";
 import { changesOf, draftOf } from "./changes";
 import { typeOf } from "./describe";
 import { isTextField, type EntryField } from "./fields";
@@ -40,8 +39,6 @@ export function EntryForm({ entry, fields, refused, isOwn = false, onSaved, onCa
     entry.mail.map((address, id) => ({ ...address, id })),
   );
   const [errors, setErrors] = useState<Errors>({});
-  useEffect(() => form.current?.querySelector<HTMLElement>("input, select")?.focus(), []);
-  useEffect(() => focusFirstInvalid(form.current, errors), [errors]);
 
   const textFields = fields.filter(isTextField);
   const mailField = fields.find(({ attribute }) => attribute === "mail");
@@ -50,7 +47,7 @@ export function EntryForm({ entry, fields, refused, isOwn = false, onSaved, onCa
   const session = useSession();
   // Only people can perhaps not see what their own entry is.
   const { queryKey } = entryQuery(typeOf(entry) ?? "person", entry.uuid, session);
-  const { isLocked, isPending, error, submit, reset } = useChange({
+  const change = useChange({
     change: async (changes: ReturnType<typeof changesOf>) => {
       const saved = await saveEntry(entry.uuid, changes);
       return { saved, queryKey };
@@ -62,6 +59,8 @@ export function EntryForm({ entry, fields, refused, isOwn = false, onSaved, onCa
     },
     onError: (reason) => setErrors(errorsOf(reason)),
   });
+
+  const { isLocked, isPending, error, submit, reset } = change;
 
   const check = (changes: ReturnType<typeof changesOf>): Errors => {
     const found: Errors = {};
@@ -89,8 +88,7 @@ export function EntryForm({ entry, fields, refused, isOwn = false, onSaved, onCa
     return found;
   };
 
-  const save = (event: SubmitEvent<HTMLFormElement>) => {
-    event.preventDefault();
+  const save = () => {
     const changes = changesOf(
       entry,
       { texts: draft, mail },
@@ -112,13 +110,17 @@ export function EntryForm({ entry, fields, refused, isOwn = false, onSaved, onCa
   };
 
   return (
-    <form ref={form} noValidate onSubmit={save} className="flex max-w-form flex-col gap-3.5">
-      {isLocked ? (
-        <LockedNote>{t("profile.lapsed")}</LockedNote>
-      ) : (
+    <SaveForm
+      form={form}
+      change={change}
+      note={
         error &&
         Object.keys(errorsOf(error)).length === 0 && <ChangeError error={error} refused={refused} />
-      )}
+      }
+      errors={errors}
+      onSubmit={save}
+      onCancel={onCancel}
+    >
       {textFields
         .filter(({ attribute }) => canChange(attribute))
         .map(
@@ -131,7 +133,7 @@ export function EntryForm({ entry, fields, refused, isOwn = false, onSaved, onCa
               readOnly: isPending,
               value: draft[attribute] ?? "",
             };
-            const change = (value: string) => setDraft({ ...draft, [attribute]: value });
+            const set = (value: string) => setDraft({ ...draft, [attribute]: value });
             if (options) {
               return (
                 <SelectField
@@ -142,19 +144,19 @@ export function EntryForm({ entry, fields, refused, isOwn = false, onSaved, onCa
                   disabled={isPending}
                   options={options}
                   value={props.value || options[0].value}
-                  onChange={(event) => change(event.target.value)}
+                  onChange={(event) => set(event.target.value)}
                 />
               );
             }
             return Input ? (
-              <Input key={attribute} {...props} onValueChange={change} />
+              <Input key={attribute} {...props} onValueChange={set} />
             ) : (
               <Field
                 key={attribute}
                 autoComplete={(isOwn && AUTOCOMPLETE[attribute]) || "off"}
                 {...input}
                 {...props}
-                onChange={(event) => change(event.target.value)}
+                onChange={(event) => set(event.target.value)}
               />
             );
           },
@@ -173,15 +175,7 @@ export function EntryForm({ entry, fields, refused, isOwn = false, onSaved, onCa
           onChange={setMail}
         />
       )}
-      <div className="flex gap-2.5">
-        <Button type="submit" focusableWhenDisabled disabled={isPending}>
-          {isPending ? t("actions.saving") : t("actions.save")}
-        </Button>
-        <Button variant="outline" disabled={isPending} onClick={onCancel}>
-          {t("actions.cancel")}
-        </Button>
-      </div>
-    </form>
+    </SaveForm>
   );
 }
 

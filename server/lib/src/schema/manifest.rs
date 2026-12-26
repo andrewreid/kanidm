@@ -6,8 +6,16 @@ use std::collections::BTreeSet;
 use url::Url;
 
 pub(crate) const DOMAIN_SCHEMA_MANIFEST_LEVEL: DomainVersion = DOMAIN_LEVEL_1_13;
-const MAX_MANIFEST_BYTES: usize = 16 * 1024;
+const MAX_MANIFEST_BYTES: usize = 32 * 1024;
+/// The limit of the servers that only know the first format.
+const MAX_PLAIN_BYTES: usize = 16 * 1024;
 const MAX_PERSON_ATTRIBUTES: usize = 64;
+const MAX_LABEL_CHARS: usize = 64;
+/// The first format, without labels.
+const FORMAT_PLAIN: u32 = 1;
+/// The format of every manifest with a label. Servers that only know the first one refuse it, so
+/// a manifest without labels keeps the first format.
+const FORMAT_LABELS: u32 = 2;
 const ATTRIBUTE_PREFIX: &str = "ext_";
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -30,15 +38,24 @@ struct ManifestDocument {
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-struct PersonAttribute {
-    name: String,
-    syntax: ManifestSyntax,
-    uuid: Uuid,
+pub(crate) struct PersonAttribute {
+    pub(crate) name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) label: Option<String>,
+    pub(crate) syntax: ManifestSyntax,
+    pub(crate) uuid: Uuid,
+}
+
+impl PersonAttribute {
+    /// Whether these define the same field, perhaps with another label.
+    fn is_same_field(&self, other: &Self) -> bool {
+        self.name == other.name && self.syntax == other.syntax && self.uuid == other.uuid
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
-enum ManifestSyntax {
+pub(crate) enum ManifestSyntax {
     String,
 }
 
@@ -55,6 +72,9 @@ struct ManifestEdit {
 #[serde(deny_unknown_fields)]
 struct AttributeDeclaration {
     name: String,
+    /// Without this, a field keeps the label that it has.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    label: Option<String>,
     syntax: ManifestSyntax,
 }
 
@@ -72,7 +92,7 @@ impl DomainSchemaManifest {
 
     fn decode<T: serde::de::DeserializeOwned>(json: &str) -> Result<T, OperationError> {
         if json.len() > MAX_MANIFEST_BYTES {
-            return Err(Self::invalid("document exceeds 16 KiB"));
+            return Err(Self::invalid("document exceeds 32 KiB"));
         }
         serde_json::from_str(json).map_err(|err| Self::invalid(format!("invalid document: {err}")))
     }
@@ -82,9 +102,9 @@ impl DomainSchemaManifest {
         revision: u32,
         field_count: usize,
     ) -> Result<(), OperationError> {
-        if format_version != 1 || revision == 0 {
+        if !matches!(format_version, FORMAT_PLAIN | FORMAT_LABELS) || revision == 0 {
             return Err(Self::invalid(
-                "expected format version 1 and a positive revision",
+                "expected format version 1 or 2 and a positive revision",
             ));
         }
         if !(1..=MAX_PERSON_ATTRIBUTES).contains(&field_count) {
@@ -104,6 +124,46 @@ impl DomainSchemaManifest {
                         .bytes()
                         .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_')
             })
+    }
+
+    /// A label has one line of text, without space around it.
+    fn valid_label(label: &str) -> bool {
+        (1..=MAX_LABEL_CHARS).contains(&label.chars().count())
+            && label.trim() == label
+            && !label
+                .chars()
+                .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+    }
+
+    /// The edit that adds a field with a label, or changes the label of the one with this name.
+    pub(crate) fn label_edit(
+        previous: Option<&Self>,
+        name: &str,
+        label: &str,
+    ) -> Result<String, OperationError> {
+        let mut person_attributes: Vec<_> = previous
+            .map(Self::person_attributes)
+            .unwrap_or_default()
+            .iter()
+            .filter(|field| field.name != name)
+            .map(|field| AttributeDeclaration {
+                name: field.name.clone(),
+                label: None,
+                syntax: field.syntax.clone(),
+            })
+            .collect();
+        person_attributes.push(AttributeDeclaration {
+            name: name.to_string(),
+            label: Some(label.to_string()),
+            syntax: ManifestSyntax::String,
+        });
+        let edit = ManifestEdit {
+            format_version: FORMAT_LABELS,
+            revision: previous.map_or(0, Self::revision).saturating_add(1),
+            expected_hash: previous.map(|manifest| manifest.hash.clone()),
+            person_attributes,
+        };
+        serde_json::to_string(&edit).map_err(Self::invalid)
     }
 
     pub(crate) fn is_extension(attr: &Attribute) -> bool {
@@ -133,6 +193,9 @@ impl DomainSchemaManifest {
                     "use an ext_ name with a letter followed by letters, numbers or underscores",
                 ));
             }
+            if edit.format_version == FORMAT_PLAIN && field.label.is_some() {
+                return Err(Self::invalid("labels need format version 2"));
+            }
         }
         edit.person_attributes
             .sort_unstable_by(|a, b| a.name.cmp(&b.name));
@@ -144,9 +207,7 @@ impl DomainSchemaManifest {
             return Err(Self::invalid("duplicate attribute name"));
         }
 
-        let existing_fields = previous
-            .map(|manifest| manifest.document.person_attributes.as_slice())
-            .unwrap_or_default();
+        let existing_fields = previous.map(Self::person_attributes).unwrap_or_default();
         if let Some(previous) = previous {
             previous.validate_publisher(Some(publisher))?;
             let same_fields = edit.person_attributes.len() == existing_fields.len()
@@ -154,7 +215,11 @@ impl DomainSchemaManifest {
                     .person_attributes
                     .iter()
                     .zip(existing_fields)
-                    .all(|(edit, active)| edit.name == active.name && edit.syntax == active.syntax);
+                    .all(|(edit, active)| {
+                        edit.name == active.name
+                            && edit.syntax == active.syntax
+                            && (edit.label.is_none() || edit.label == active.label)
+                    });
             if edit.revision == previous.revision() && same_fields {
                 return Ok(previous.clone());
             }
@@ -172,23 +237,30 @@ impl DomainSchemaManifest {
             ));
         }
 
-        let person_attributes = edit
+        let person_attributes: Vec<_> = edit
             .person_attributes
             .into_iter()
             .map(|field| {
-                let uuid = existing_fields
+                let active = existing_fields
                     .iter()
-                    .find(|active| active.name == field.name)
-                    .map_or_else(Uuid::new_v4, |active| active.uuid);
+                    .find(|active| active.name == field.name);
                 PersonAttribute {
                     name: field.name,
+                    label: field
+                        .label
+                        .or_else(|| active.and_then(|active| active.label.clone())),
                     syntax: field.syntax,
-                    uuid,
+                    uuid: active.map_or_else(Uuid::new_v4, |active| active.uuid),
                 }
             })
             .collect();
+        let has_labels = person_attributes.iter().any(|field| field.label.is_some());
         let document = ManifestDocument {
-            format_version: edit.format_version,
+            format_version: if has_labels {
+                FORMAT_LABELS
+            } else {
+                FORMAT_PLAIN
+            },
             revision: edit.revision,
             publisher: publisher.clone(),
             person_attributes,
@@ -223,6 +295,16 @@ impl DomainSchemaManifest {
                     "invalid name or invalid or duplicate field UUID",
                 ));
             }
+            if !field.label.as_deref().is_none_or(Self::valid_label) {
+                return Err(Self::invalid(
+                    "a label has 1 to 64 characters on one line, without space around it",
+                ));
+            }
+        }
+        if self.has_labels() != (document.format_version == FORMAT_LABELS) {
+            return Err(Self::invalid(
+                "format version 2 is for manifests with labels, and only for those",
+            ));
         }
         if !document
             .person_attributes
@@ -254,22 +336,42 @@ impl DomainSchemaManifest {
         self.document.revision
     }
 
+    pub(crate) fn person_attributes(&self) -> &[PersonAttribute] {
+        &self.document.person_attributes
+    }
+
+    pub(crate) fn has_labels(&self) -> bool {
+        self.person_attributes()
+            .iter()
+            .any(|field| field.label.is_some())
+    }
+
     pub(crate) fn hash(&self) -> &str {
         &self.hash
     }
 
     pub(crate) fn to_json(&self) -> Result<String, OperationError> {
-        serde_json::to_string(self).map_err(Self::invalid)
+        let json = serde_json::to_string(self).map_err(Self::invalid)?;
+        let limit = if self.has_labels() {
+            MAX_MANIFEST_BYTES
+        } else {
+            MAX_PLAIN_BYTES
+        };
+        if json.len() > limit {
+            return Err(Self::invalid("the published document is too large"));
+        }
+        Ok(json)
     }
 
+    /// Whether this can replace the other one. A newer revision can change the labels.
     pub(crate) fn covers(&self, other: &Self) -> bool {
         self.document.publisher == other.document.publisher
             && self.revision() >= other.revision()
-            && other
-                .document
-                .person_attributes
-                .iter()
-                .all(|attr| self.document.person_attributes.contains(attr))
+            && other.person_attributes().iter().all(|field| {
+                self.person_attributes()
+                    .iter()
+                    .any(|own| own.is_same_field(field))
+            })
     }
 
     /// Return only published string fields installed under the same identity in
@@ -357,5 +459,34 @@ impl DomainSchemaManifest {
                 "schema consistency checks failed: {errors:?}"
             )))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Servers that only know the first format also have a smaller limit.
+    #[test]
+    fn a_manifest_without_labels_keeps_the_earlier_size_limit() {
+        let published = |label: Option<&str>, length: usize| {
+            let edit = serde_json::json!({
+                "formatVersion": if label.is_some() { FORMAT_LABELS } else { FORMAT_PLAIN },
+                "revision": 1,
+                "expectedHash": null,
+                "personAttributes": [
+                    { "name": "ext_desk", "label": label, "syntax": "string" }
+                ],
+            });
+            let publisher =
+                Url::parse(&format!("https://idm.example.com/{}", "a".repeat(length))).unwrap();
+            DomainSchemaManifest::publish(&edit.to_string(), &publisher, None)
+                .unwrap()
+                .to_json()
+        };
+        assert!(published(None, 15 * 1024).is_ok());
+        assert!(published(None, 16 * 1024).is_err());
+        assert!(published(Some("Desk"), 16 * 1024).is_ok());
+        assert!(published(Some("Desk"), 32 * 1024).is_err());
     }
 }

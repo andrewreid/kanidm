@@ -13,12 +13,13 @@ use axum::{
     extract::{rejection::JsonRejection, DefaultBodyLimit, Path, Query, State},
     middleware::from_fn,
     response::{Html, IntoResponse, Response},
-    routing::{delete, get, post},
+    routing::{delete, get, patch, post},
     Extension, Json, Router,
 };
 use kanidm_proto::{
     scim_v1::{
         client::{ScimEntryPostGeneric, ScimEntryPut, ScimEntryPutGeneric},
+        person_field::{PersonFieldCreate, PersonFieldUpdate, PersonFields},
         server::{ScimEntryKanidm, ScimListResponse},
         ScimApplicationPassword, ScimApplicationPasswordCreate, ScimEntry, ScimEntryGetQuery,
         ScimSyncRequest, ScimSyncState,
@@ -752,6 +753,84 @@ async fn scim_service_account_id_get(
 }
 
 #[utoipa::path(
+    get,
+    path = "/scim/v1/PersonField",
+    responses(
+        (status = 200, content_type=APPLICATION_JSON, body=PersonFields),
+        ApiResponseWithout200,
+    ),
+    security(("token_jwt" = [])),
+    tag = "scim",
+    operation_id = "scim_person_field_get"
+)]
+/// The custom fields of persons that you can see, with their labels.
+async fn scim_person_field_get(
+    State(state): State<ServerState>,
+    Extension(kopid): Extension<KOpId>,
+    VerifiedClientInformation(client_auth_info): VerifiedClientInformation,
+) -> Result<Json<PersonFields>, WebError> {
+    state
+        .qe_r_ref
+        .handle_person_fields(client_auth_info, kopid.eventid)
+        .await
+        .map(Json::from)
+        .map_err(WebError::from)
+}
+
+#[utoipa::path(
+    post,
+    path = "/scim/v1/PersonField",
+    request_body = PersonFieldCreate,
+    responses(
+        DefaultApiResponse,
+    ),
+    security(("token_jwt" = [])),
+    tag = "scim",
+    operation_id = "scim_person_field_post"
+)]
+/// Add a custom field to every person, and choose who has access to it. It can't be removed.
+async fn scim_person_field_post(
+    State(state): State<ServerState>,
+    Extension(kopid): Extension<KOpId>,
+    VerifiedClientInformation(client_auth_info): VerifiedClientInformation,
+    Json(create): Json<PersonFieldCreate>,
+) -> Result<Json<()>, WebError> {
+    state
+        .qe_w_ref
+        .handle_person_field_create(client_auth_info, kopid.eventid, create)
+        .await
+        .map(Json::from)
+        .map_err(WebError::from)
+}
+
+#[utoipa::path(
+    patch,
+    path = "/scim/v1/PersonField/{name}",
+    request_body = PersonFieldUpdate,
+    responses(
+        DefaultApiResponse,
+    ),
+    security(("token_jwt" = [])),
+    tag = "scim",
+    operation_id = "scim_person_field_name_patch"
+)]
+/// Change the label of a custom field, or who has access to it.
+async fn scim_person_field_name_patch(
+    State(state): State<ServerState>,
+    Extension(kopid): Extension<KOpId>,
+    VerifiedClientInformation(client_auth_info): VerifiedClientInformation,
+    Path(name): Path<String>,
+    Json(update): Json<PersonFieldUpdate>,
+) -> Result<Json<()>, WebError> {
+    state
+        .qe_w_ref
+        .handle_person_field_update(client_auth_info, kopid.eventid, name, update)
+        .await
+        .map(Json::from)
+        .map_err(WebError::from)
+}
+
+#[utoipa::path(
     post,
     path = "/scim/v1/Person/{id}/Application/_create_password",
     request_body = ScimApplicationPasswordCreate,
@@ -1471,6 +1550,18 @@ pub fn route_setup() -> Router<ServerState> {
         //                                                   database.
         //                                                   {id} is any unique id.
         .route("/scim/v1/Group/{id}", get(scim_group_id_get))
+        //  Field    /PersonField     GET                    List custom fields of persons.
+        //                            POST                   Add a field.
+        .route(
+            "/scim/v1/PersonField",
+            get(scim_person_field_get).post(scim_person_field_post),
+        )
+        //  Field    /PersonField/{name}
+        //                            PATCH                  Change the label or access.
+        .route(
+            "/scim/v1/PersonField/{name}",
+            patch(scim_person_field_name_patch),
+        )
         //  Service  /ServiceAccount  GET                    List service accounts.
         //  account                   POST                   Create a service account.
         .route(

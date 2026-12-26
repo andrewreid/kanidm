@@ -65,6 +65,8 @@ pub struct AdministrationAccess {
     pub group: EntryTypeAccess,
     pub oauth2_client: EntryTypeAccess,
     pub service_account: EntryTypeAccess,
+    /// These are not entries. Whether the user can see how the fields are set up, and add one.
+    pub custom_field: EntryTypeAccess,
 }
 
 #[derive(

@@ -81,9 +81,14 @@ export function useMailField(hint: string): MailField {
   return { attribute: "mail", label: t("profile.mail"), hint, taken: t("profile.conflict") };
 }
 
-/** Custom fields only have a name so far. */
-export const customFields = (names: CustomField[]): TextField[] =>
-  names.map((attribute) => ({ attribute, label: attribute }));
+/** Custom fields in the order of what people see, which is the name of a field without a label. */
+export const customFields = (names: CustomField[], labels?: Labels): TextField[] =>
+  names
+    .map((attribute) => ({ attribute, label: labels?.get(attribute) ?? attribute }))
+    .toSorted((a, b) => a.label.localeCompare(b.label));
+
+/** The labels of custom fields by their names. */
+export type Labels = Map<string, string | null>;
 
 export function useDescriptionField(): TextField {
   const { t } = useTranslation();
