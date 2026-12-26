@@ -45,6 +45,9 @@ pub enum LdapSession {
     UnixBind(Uuid),
     UserAuthToken(UserAuthToken),
     ApiToken(ApiToken),
+    // The session id of a compact api token. It is resolved again for each operation, as its
+    // session record is the only source of the token's details.
+    CompactApiToken(Uuid),
     ApplicationPasswordBind(Uuid, Uuid),
 }
 
@@ -890,7 +893,9 @@ pub(crate) fn ldap_attr_filter_map(input: &str) -> Attribute {
 mod tests {
     use crate::prelude::*;
 
-    use compact_jwt::{dangernoverify::JwsDangerReleaseWithoutVerify, JwsVerifier};
+    use compact_jwt::{
+        dangernoverify::JwsDangerReleaseWithoutVerify, Jws, JwsCompact, JwsVerifier,
+    };
     use hashbrown::HashSet;
     use kanidm_proto::internal::ApiToken;
     use ldap3_proto::{
@@ -900,12 +905,18 @@ mod tests {
         simple::*,
     };
 
-    use super::{LdapServer, LdapSession};
+    use super::{LdapBoundToken, LdapServer, LdapSession};
+    use crate::credential::Credential;
     use crate::idm::{
+        account::Account,
+        accountpolicy::ResolvedAccountPolicy,
         application::GenerateApplicationPasswordEvent,
-        event::{LdapApplicationAuthEvent, UnixPasswordChangeEvent},
-        serviceaccount::GenerateApiTokenEvent,
+        event::{LdapApplicationAuthEvent, LdapTokenAuthEvent, UnixPasswordChangeEvent},
+        server::IdmServerTransaction,
+        serviceaccount::{DestroyApiTokenEvent, GenerateApiTokenEvent},
     };
+    use crate::value::{AuthType, Session, SessionState};
+    use kanidm_lib_crypto::CryptoPolicy;
 
     const TEST_PASSWORD: &str = "ntaoeuntnaoeuhraohuercahu😍";
 
@@ -2906,5 +2917,300 @@ mod tests {
             panic!("invalid result!");
         };
         assert!(searchresult.attributes.len() == 1)
+    }
+
+    const UUID_TOKEN_TEST_ACCOUNT: Uuid = uuid!("5b2f3a0e-63cf-4f0c-9d0c-0f6e6d2f8a41");
+
+    fn token_test_search() -> SearchRequest {
+        SearchRequest {
+            msgid: 1,
+            base: "dc=example,dc=com".to_string(),
+            scope: LdapSearchScope::Subtree,
+            filter: LdapFilter::Equality(Attribute::Name.to_string(), "token_test".to_string()),
+            attrs: vec!["name".to_string()],
+        }
+    }
+
+    /// Create a service account, and issue an api token to it.
+    async fn setup_ldap_api_token(
+        idms: &IdmServer,
+        ct: Duration,
+        expiry: Option<Duration>,
+        compact: bool,
+    ) -> JwsCompact {
+        let mut idms_prox_write = idms.proxy_write(ct).await.unwrap();
+
+        idms_prox_write
+            .qs_write
+            .internal_create(vec![entry_init!(
+                (Attribute::Class, EntryClass::Object.to_value()),
+                (Attribute::Class, EntryClass::Account.to_value()),
+                (Attribute::Class, EntryClass::ServiceAccount.to_value()),
+                (Attribute::Uuid, Value::Uuid(UUID_TOKEN_TEST_ACCOUNT)),
+                (Attribute::Name, Value::new_iname("token_test")),
+                (Attribute::DisplayName, Value::new_utf8s("token_test"))
+            )])
+            .expect("Failed to create service account");
+
+        let mut gte =
+            GenerateApiTokenEvent::new_internal(UUID_TOKEN_TEST_ACCOUNT, "TestToken", expiry);
+        gte.compact = compact;
+
+        let token = idms_prox_write
+            .service_account_generate_api_token(&gte, ct)
+            .expect("Failed to create api token");
+
+        idms_prox_write.commit().expect("Failed to commit");
+        token
+    }
+
+    /// Bind with a token at a chosen time, as [LdapServer::do_bind] always uses the current time.
+    async fn token_bind_at(idms: &IdmServer, token: JwsCompact, ct: Duration) -> LdapBoundToken {
+        let lae = LdapTokenAuthEvent::from_parts(token).unwrap();
+        let mut idms_auth = idms.auth().await.unwrap();
+        let lbt = idms_auth
+            .token_auth_ldap(&lae, ct)
+            .await
+            .expect("Failed to bind")
+            .expect("Bind was refused");
+        idms_auth.commit().expect("Failed to commit");
+        lbt
+    }
+
+    async fn validate_session_at(
+        idms: &IdmServer,
+        lbt: &LdapBoundToken,
+        ct: Duration,
+    ) -> Result<Uuid, OperationError> {
+        idms.proxy_read()
+            .await
+            .unwrap()
+            .validate_ldap_session(&lbt.effective_session, Source::Internal, ct)
+            .map(|ident| ident.get_uuid())
+    }
+
+    async fn check_api_token_expires_after_bind(idms: &IdmServer, compact: bool) {
+        let ldaps = LdapServer::new(idms).await.expect("failed to start ldap");
+
+        // Issued and bound an hour ago, and expired half an hour ago.
+        let now = duration_from_epoch_now();
+        let issued = Duration::from_secs(now.as_secs() - 3600);
+        let expiry = Duration::from_secs(now.as_secs() - 1800);
+
+        let token = setup_ldap_api_token(idms, issued, Some(expiry), compact).await;
+        let lbt = token_bind_at(idms, token, issued).await;
+
+        // The connection can be used until the moment of expiry.
+        assert_eq!(
+            validate_session_at(idms, &lbt, expiry - Duration::from_secs(1)).await,
+            Ok(UUID_TOKEN_TEST_ACCOUNT)
+        );
+        assert_eq!(
+            validate_session_at(idms, &lbt, expiry).await,
+            Err(OperationError::SessionExpired)
+        );
+
+        // The operations of the connection are refused.
+        assert_eq!(
+            ldaps
+                .do_search(idms, &token_test_search(), &lbt, Source::Internal)
+                .await
+                .expect_err("Search must be refused"),
+            OperationError::SessionExpired
+        );
+
+        let compare = CompareRequest {
+            msgid: 2,
+            entry: "name=token_test,dc=example,dc=com".to_string(),
+            atype: Attribute::Name.to_string(),
+            val: "token_test".to_string(),
+        };
+        assert_eq!(
+            ldaps
+                .do_compare(idms, &compare, &lbt, Source::Internal)
+                .await
+                .expect_err("Compare must be refused"),
+            OperationError::SessionExpired
+        );
+    }
+
+    #[idm_test]
+    async fn test_ldap_api_token_expires_after_bind(
+        idms: &IdmServer,
+        _idms_delayed: &IdmServerDelayed,
+    ) {
+        check_api_token_expires_after_bind(idms, false).await;
+    }
+
+    #[idm_test]
+    async fn test_ldap_compact_api_token_expires_after_bind(
+        idms: &IdmServer,
+        _idms_delayed: &IdmServerDelayed,
+    ) {
+        check_api_token_expires_after_bind(idms, true).await;
+    }
+
+    /// Bind with a token that was just issued, and then revoke it.
+    async fn bind_and_revoke_api_token(
+        idms: &IdmServer,
+        ldaps: &LdapServer,
+        ct: Duration,
+        compact: bool,
+    ) -> LdapBoundToken {
+        let token = setup_ldap_api_token(idms, ct, None, compact).await;
+
+        let lbt = ldaps
+            .do_bind(idms, "dn=token", &token.to_string())
+            .await
+            .expect("Failed to bind")
+            .expect("Bind was refused");
+
+        ldaps
+            .do_search(idms, &token_test_search(), &lbt, Source::Internal)
+            .await
+            .expect("Search must succeed before the token is revoked");
+
+        let mut idms_prox_write = idms.proxy_write(ct).await.unwrap();
+        idms_prox_write
+            .service_account_destroy_api_token(&DestroyApiTokenEvent::new_internal(
+                UUID_TOKEN_TEST_ACCOUNT,
+                lbt.session_id,
+            ))
+            .expect("Failed to revoke api token");
+        idms_prox_write.commit().expect("Failed to commit");
+
+        lbt
+    }
+
+    #[idm_test]
+    async fn test_ldap_compact_api_token_revoked_after_bind(
+        idms: &IdmServer,
+        _idms_delayed: &IdmServerDelayed,
+    ) {
+        let ldaps = LdapServer::new(idms).await.expect("failed to start ldap");
+        let ct = duration_from_epoch_now();
+        let lbt = bind_and_revoke_api_token(idms, &ldaps, ct, true).await;
+
+        // Compact tokens have no grace window, exactly as over HTTP.
+        assert_eq!(
+            ldaps
+                .do_search(idms, &token_test_search(), &lbt, Source::Internal)
+                .await
+                .expect_err("Search must be refused"),
+            OperationError::NotAuthenticated
+        );
+    }
+
+    #[idm_test]
+    async fn test_ldap_api_token_revoked_after_bind(
+        idms: &IdmServer,
+        _idms_delayed: &IdmServerDelayed,
+    ) {
+        let ldaps = LdapServer::new(idms).await.expect("failed to start ldap");
+        let ct = duration_from_epoch_now();
+        let lbt = bind_and_revoke_api_token(idms, &ldaps, ct, false).await;
+
+        // Standard tokens are accepted without a session record during the grace window, as the
+        // record may not have been replicated to this server yet.
+        assert_eq!(
+            validate_session_at(idms, &lbt, ct).await,
+            Ok(UUID_TOKEN_TEST_ACCOUNT)
+        );
+        assert_eq!(
+            validate_session_at(idms, &lbt, ct + AUTH_TOKEN_GRACE_WINDOW).await,
+            Err(OperationError::SessionExpired)
+        );
+    }
+
+    #[idm_test]
+    async fn test_ldap_user_auth_token_expires_after_bind(
+        idms: &IdmServer,
+        _idms_delayed: &IdmServerDelayed,
+    ) {
+        let ldaps = LdapServer::new(idms).await.expect("failed to start ldap");
+
+        // Longer ago than any session that the test policy allows.
+        let now = duration_from_epoch_now();
+        let policy = ResolvedAccountPolicy::test_policy();
+        let lifetime = Duration::from_secs(policy.authsession_expiry() as u64);
+        let issued = Duration::from_secs(now.as_secs()) - lifetime - Duration::from_secs(1800);
+
+        for target in [UUID_ANONYMOUS, UUID_ADMIN] {
+            let mut idms_prox_write = idms.proxy_write(issued).await.unwrap();
+            let session_id = Uuid::new_v4();
+            let entry = idms_prox_write
+                .qs_write
+                .internal_search_uuid(target)
+                .expect("account must exist");
+            let uat = Account::try_from_entry_rw(&entry, &mut idms_prox_write.qs_write)
+                .expect("Unable to load account")
+                .to_userauthtoken(session_id, SessionScope::ReadOnly, issued, &policy)
+                .expect("Unable to create uat");
+            let expiry = uat.expiry.expect("The uat must expire");
+
+            // Anonymous sessions aren't recorded.
+            if target != UUID_ANONYMOUS {
+                let cred = Credential::new_password_only(
+                    &CryptoPolicy::minimum(),
+                    TEST_PASSWORD,
+                    uat.issued_at,
+                )
+                .expect("Unable to create credential");
+
+                let session = Value::Session(
+                    session_id,
+                    Session {
+                        label: "label".to_string(),
+                        state: SessionState::ExpiresAt(expiry),
+                        issued_at: uat.issued_at,
+                        issued_by: IdentityId::Internal(UUID_SYSTEM),
+                        cred_id: cred.uuid,
+                        scope: SessionScope::ReadOnly,
+                        type_: AuthType::Password,
+                        ext_metadata: Default::default(),
+                    },
+                );
+
+                idms_prox_write
+                    .qs_write
+                    .internal_modify_uuid(
+                        target,
+                        &ModifyList::new_list(vec![
+                            Modify::Purged(Attribute::PrimaryCredential),
+                            Modify::Present(
+                                Attribute::PrimaryCredential,
+                                Value::new_credential("primary", cred),
+                            ),
+                            Modify::Present(Attribute::UserAuthTokenSession, session),
+                        ]),
+                    )
+                    .expect("Failed to record the session");
+            }
+
+            let jws = Jws::into_json(&uat).expect("Unable to serialise uat");
+            let token = idms_prox_write
+                .qs_write
+                .get_domain_key_object_handle()
+                .and_then(|key_object| key_object.jws_es256_sign(&jws, issued))
+                .expect("Unable to sign uat");
+            idms_prox_write.commit().expect("Failed to commit");
+
+            let lbt = token_bind_at(idms, token, issued).await;
+            let expiry = Duration::from_secs(expiry.unix_timestamp() as u64);
+
+            // As when the token is parsed, it is valid up to and including the moment of expiry.
+            assert_eq!(validate_session_at(idms, &lbt, expiry).await, Ok(target));
+            assert_eq!(
+                validate_session_at(idms, &lbt, expiry + Duration::from_secs(1)).await,
+                Err(OperationError::SessionExpired)
+            );
+            assert_eq!(
+                ldaps
+                    .do_search(idms, &token_test_search(), &lbt, Source::Internal)
+                    .await
+                    .expect_err("Search must be refused"),
+                OperationError::SessionExpired
+            );
+        }
     }
 }
