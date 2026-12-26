@@ -215,12 +215,13 @@ test("explanation distinguishes hidden, unknown and confirmed removal with no mu
   await expect(live).toBeEmpty();
   await live.evaluate((region) => region.setAttribute("data-existing-region", "true"));
   await explain.click();
+  await expect(live).toContainText(/not enough visible/);
   await expect(live).toHaveAttribute("data-existing-region", "true");
-  await expect(page.getByText(/not enough visible/)).toBeVisible();
   hidden = false;
   await explain.click();
-  await expect(page.getByText("Eligibility is unknown.")).toBeVisible();
-  await expect(page.getByText("Removal confirmed.")).toBeVisible();
+  await expect(live.getByText("Eligibility is unknown.")).toBeVisible();
+  await expect(live.getByText("Removal confirmed.")).toBeVisible();
+  await expect(live).toHaveAttribute("data-existing-region", "true");
   await expect(page.getByText("Provider evidence is incomplete.")).toBeVisible();
   await expect(page.getByText("A required custom person field is missing.")).toBeVisible();
   await expect(page.getByText(/2023-11-14/)).toHaveCount(2);
