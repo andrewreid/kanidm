@@ -481,12 +481,14 @@ schema or change discovery addresses.
 
 ### Disposable browser rehearsal
 
-On 26 December 2026, `server/ui/e2e/kanidmd/dynamic-consent.spec.ts` ran twice in Chromium with a single disposable
-daemon. The local debug harness loaded the validated draft schema in memory at 1.13, as in the `dynamic/tests.rs` setup.
-This required a temporary test build. No release installs the schema. In `server/ui`,
-`DCR_REHEARSAL=1 pnpm test:kanidmd dynamic-consent --trace=off` selects the test only.
+In `server/ui`, run `DCR_REHEARSAL=1 pnpm test:kanidmd dynamic-consent --trace=off`. The development launcher starts
+the core's isolated test process with the validated draft schema in memory. The test process serves the normal HTTPS
+API, and the built React client uses the same HTTPS proxy and origin as the ordinary development server. The 1.13
+release builds leave the draft schema uninstalled.
 
-The administrator created a public application, scope group and eligible person through HTTP. The daemon generated the
+Before this launcher existed, `server/ui/e2e/kanidmd/dynamic-consent.spec.ts` ran twice in Chromium on 26 December 2026.
+Those runs used a temporary debug build that loaded the validated draft schema in memory, as in the `dynamic/tests.rs`
+setup. The administrator created a public application, scope group and eligible person through HTTP. The daemon generated the
 registration keys. The browser approved one installation, denied a second with the same label, then approved the second.
 The two registration IDs differed. Remembered manual consent survived the denial. After code exchanges with PKCE, the
 administrator revoked one grant. The inventory showed one revoked and one active dynamic grant. Both the remaining
