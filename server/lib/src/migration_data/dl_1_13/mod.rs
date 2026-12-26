@@ -1,4 +1,4 @@
-mod access;
+pub(crate) mod access;
 pub(super) mod accounts;
 mod groups;
 mod key_providers;

@@ -1,6 +1,7 @@
 use super::{QueryServerReadV1, QueryServerWriteV1};
 use kanidm_proto::scim_v1::{
     client::{ScimEntryPostGeneric, ScimEntryPut, ScimEntryPutGeneric},
+    person_field::{PersonFieldCreate, PersonFieldUpdate},
     server::{ScimEntryKanidm, ScimListResponse},
     ScimApplicationPassword, ScimApplicationPasswordCreate, ScimEntryGetQuery, ScimFilter,
     ScimSyncRequest, ScimSyncState,
@@ -252,6 +253,57 @@ impl QueryServerWriteV1 {
             .qs_write
             .scim_delete(scim_delete_event)
             .and_then(|r| idms_prox_write.commit().map(|_| r))
+    }
+
+    #[instrument(
+        level = "info",
+        skip_all,
+        fields(uuid = ?eventid)
+    )]
+    pub async fn handle_person_field_create(
+        &self,
+        client_auth_info: ClientAuthInfo,
+        eventid: Uuid,
+        create: PersonFieldCreate,
+    ) -> Result<(), OperationError> {
+        let ct = duration_from_epoch_now();
+        let mut idms_prox_write = self.idms.proxy_write(ct).await?;
+        let ident = idms_prox_write
+            .validate_client_auth_info_to_ident(client_auth_info, ct)
+            .inspect_err(|err| {
+                error!(?err, "Invalid identity");
+            })?;
+
+        idms_prox_write
+            .qs_write
+            .person_field_create(&ident, &create)?;
+        idms_prox_write.commit()
+    }
+
+    #[instrument(
+        level = "info",
+        skip_all,
+        fields(uuid = ?eventid)
+    )]
+    pub async fn handle_person_field_update(
+        &self,
+        client_auth_info: ClientAuthInfo,
+        eventid: Uuid,
+        name: String,
+        update: PersonFieldUpdate,
+    ) -> Result<(), OperationError> {
+        let ct = duration_from_epoch_now();
+        let mut idms_prox_write = self.idms.proxy_write(ct).await?;
+        let ident = idms_prox_write
+            .validate_client_auth_info_to_ident(client_auth_info, ct)
+            .inspect_err(|err| {
+                error!(?err, "Invalid identity");
+            })?;
+
+        idms_prox_write
+            .qs_write
+            .person_field_update(&ident, &name, &update)?;
+        idms_prox_write.commit()
     }
 
     #[instrument(

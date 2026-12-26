@@ -310,6 +310,10 @@ pub trait BackendTransaction {
 
     fn get_idxmeta_ref(&self) -> &IdxMeta;
 
+    fn schema_publication_paused(&mut self) -> Result<bool, OperationError> {
+        self.get_idlayer().schema_publication_paused()
+    }
+
     /// Recursively apply a filter, transforming into IdList's on the way. This builds a query
     /// execution log, so that it can be examined how an operation proceeded.
     #[allow(clippy::cognitive_complexity)]
@@ -2258,10 +2262,6 @@ impl<'a> BackendWriteTransaction<'a> {
 
     fn set_db_index_version(&mut self, v: i64) -> Result<(), OperationError> {
         self.get_idlayer().set_db_index_version(v)
-    }
-
-    pub(crate) fn schema_publication_paused(&mut self) -> Result<bool, OperationError> {
-        self.get_idlayer().schema_publication_paused()
     }
 
     pub(crate) fn set_schema_publication_paused(

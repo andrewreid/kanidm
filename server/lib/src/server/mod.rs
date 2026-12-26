@@ -68,6 +68,7 @@ pub mod identity;
 pub(crate) mod keys;
 pub(crate) mod migrations;
 pub mod modify;
+pub mod person_field;
 pub(crate) mod recycle;
 pub mod scim;
 pub mod scim_outbound;
@@ -220,6 +221,8 @@ pub struct QueryServerReadTransaction<'a> {
     // The trim cid doesn't identify this server.
     pub(crate) s_uuid: Uuid,
     txn_name_to_uuid: BTreeMap<String, Uuid>,
+    schema_manifest_publisher: Option<&'a url::Url>,
+    can_publish_schema_manifest: bool,
 }
 
 unsafe impl Sync for QueryServerReadTransaction<'_> {}
@@ -2254,6 +2257,8 @@ impl QueryServer {
             trim_cid,
             s_uuid,
             txn_name_to_uuid: Default::default(),
+            schema_manifest_publisher: self.schema_manifest_publisher.as_ref(),
+            can_publish_schema_manifest: self.can_publish_schema_manifest,
         };
         let outer = capture();
         publication.check_ready()?;

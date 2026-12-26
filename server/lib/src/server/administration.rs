@@ -86,6 +86,7 @@ impl QueryServerReadTransaction<'_> {
                     ],
                 ),
             },
+            custom_field: self.person_field_permissions(ident)?.into(),
         })
     }
 
@@ -99,12 +100,30 @@ impl QueryServerReadTransaction<'_> {
         ident: &Identity,
         class: EntryClass,
     ) -> Result<bool, OperationError> {
-        let user_uuid = ident.get_uuid();
+        match self.can_read(
+            ident,
+            &Attribute::Name,
+            f_and(vec![
+                f_eq(Attribute::Class, class.into()),
+                f_andnot(f_eq(Attribute::Uuid, PartialValue::Uuid(ident.get_uuid()))),
+            ]),
+        ) {
+            // If there are too many candidates to look at, then it is likely that one matches.
+            Err(OperationError::ResourceLimit) => Ok(true),
+            result => result,
+        }
+    }
 
-        let others = Filter::new_ignore_hidden(f_and(vec![
-            f_eq(Attribute::Class, class.into()),
-            f_andnot(f_eq(Attribute::Uuid, PartialValue::Uuid(user_uuid))),
-        ]));
+    /// Whether the user can read this attribute of at least one of these entries, if it is there.
+    /// This is `ResourceLimit` if that is unknown, because there are too many candidates.
+    pub(super) fn can_read(
+        &mut self,
+        ident: &Identity,
+        attr: &Attribute,
+        among: FC,
+    ) -> Result<bool, OperationError> {
+        let user_uuid = ident.get_uuid();
+        let among = Filter::new_ignore_hidden(among);
 
         let managed = Filter::new(f_or(
             ident
@@ -119,10 +138,10 @@ impl QueryServerReadTransaction<'_> {
 
         let filters = self
             .get_accesscontrols()
-            .search_targets(ident, &Attribute::Name)
+            .search_targets(ident, attr)
             .into_iter()
             .map(|(only_managed, target)| {
-                let filter = Filter::join_parts_and(others.clone(), target.clone().invalidate());
+                let filter = Filter::join_parts_and(among.clone(), target.clone().invalidate());
                 if only_managed {
                     Filter::join_parts_and(filter, managed.clone())
                 } else {
@@ -131,6 +150,7 @@ impl QueryServerReadTransaction<'_> {
             })
             .collect::<Vec<_>>();
 
+        let mut is_unknown = false;
         for filter in filters {
             let filter = filter
                 .validate(self.get_schema())
@@ -142,18 +162,22 @@ impl QueryServerReadTransaction<'_> {
 
             match be_txn.exists(ident.limits(), &filter) {
                 Ok(false) => {}
-                // If there are too many candidates to look at, then it is likely that one matches.
-                Ok(true) | Err(OperationError::ResourceLimit) => return Ok(true),
+                Ok(true) => return Ok(true),
+                Err(OperationError::ResourceLimit) => is_unknown = true,
                 Err(err) => return Err(err),
             }
         }
 
-        Ok(false)
+        if is_unknown {
+            Err(OperationError::ResourceLimit)
+        } else {
+            Ok(false)
+        }
     }
 
     /// Whether the user can create an entry with these classes and attributes. A session without
     /// privileges can create nothing, so this answers for a session that has them.
-    fn can_create(
+    pub(super) fn can_create(
         &self,
         ident: &Identity,
         classes: &[EntryClass],
@@ -374,7 +398,8 @@ mod tests {
                     person,
                     group,
                     oauth2_client,
-                    service_account
+                    service_account,
+                    custom_field: NOTHING
                 },
                 "{groups:?}"
             );
@@ -408,7 +433,8 @@ mod tests {
                     person: NOTHING,
                     group: expected,
                     oauth2_client: NOTHING,
-                    service_account: expected
+                    service_account: expected,
+                    custom_field: NOTHING
                 },
                 "{manager}"
             );

@@ -742,6 +742,114 @@ async fn test_repl_domain_schema_manifest_restored_publisher_pauses_until_verifi
     transaction.commit().unwrap();
 }
 
+/// The label of a field reaches the replicas, and can change without changing the field.
+#[qs_pair_test(domain_level = DOMAIN_LEVEL_1_13)]
+async fn test_repl_domain_schema_manifest_labels(server_a: &QueryServer, server_b: &QueryServer) {
+    let ct = duration_from_epoch_now();
+    let publisher = schema_manifest_server(server_a, true);
+    let replica = schema_manifest_server(server_b, false);
+    let eye_colour = Attribute::from("ext_eyecolour");
+
+    let mut writer = publisher.write(ct).await.unwrap();
+    let person = create_manifest_test_person(&mut writer);
+    apply_person_schema_manifest(&mut writer, &person_schema_manifest(1, &["ext_eyeColour"]));
+    writer.commit().unwrap();
+    let mut writer = publisher.write(ct).await.unwrap();
+    writer
+        .internal_modify_uuid(
+            person,
+            &ModifyList::new_purge_and_set(eye_colour.clone(), Value::new_utf8s("green")),
+        )
+        .unwrap();
+    writer.commit().unwrap();
+    let mut consumer = replica.write(ct).await.unwrap();
+    repl_initialise(&mut publisher.read().await.unwrap(), &mut consumer).unwrap();
+    let plain = consumer.domain_schema_manifest().unwrap().unwrap();
+    consumer.commit().unwrap();
+    // Without a label the format is the one that older servers know.
+    let json = plain.to_json().unwrap();
+    assert!(json.contains("\"formatVersion\":1") && !json.contains("label"));
+
+    let label = |revision: u32, format: u32, label: Option<&str>| {
+        let mut edit: serde_json::Value =
+            serde_json::from_str(&person_schema_manifest(revision, &["ext_eyeColour"])).unwrap();
+        edit["formatVersion"] = format.into();
+        if let Some(label) = label {
+            edit["personAttributes"][0]["label"] = label.into();
+        }
+        edit.to_string()
+    };
+    let shown = |manifest: &crate::schema::manifest::DomainSchemaManifest| {
+        manifest.person_attributes()[0].label.clone()
+    };
+
+    // An edit in the first format can't have a label.
+    let mut writer = publisher.write(ct).await.unwrap();
+    let mut edit: serde_json::Value =
+        serde_json::from_str(&label(2, 1, Some("Eye colour"))).unwrap();
+    edit["expectedHash"] = plain.hash().into();
+    assert!(matches!(
+        submit_person_schema_manifest(&mut writer, &edit.to_string()),
+        Err(OperationError::SchemaViolation(_))
+    ));
+    drop(writer);
+
+    for (revision, format, text, expected) in [
+        (2, 2, Some("Eye colour"), "Eye colour"),
+        (3, 2, Some("Colour of the eyes"), "Colour of the eyes"),
+        // Files from before there were labels leave them alone.
+        (4, 1, None, "Colour of the eyes"),
+        (5, 2, None, "Colour of the eyes"),
+    ] {
+        let mut writer = publisher.write(ct).await.unwrap();
+        apply_person_schema_manifest(&mut writer, &label(revision, format, text));
+        writer.commit().unwrap();
+
+        let mut source = publisher.read().await.unwrap();
+        let mut consumer = replica.write(ct).await.unwrap();
+        repl_incremental(&mut source, &mut consumer);
+        let manifest = consumer.domain_schema_manifest().unwrap().unwrap();
+        assert_eq!(
+            source.domain_schema_manifest().unwrap().as_ref(),
+            Some(&manifest)
+        );
+        assert_eq!(manifest.revision(), revision);
+        assert_eq!(shown(&manifest).as_deref(), Some(expected));
+        assert!(manifest.to_json().unwrap().contains("\"formatVersion\":2"));
+        // It is still the same field.
+        assert_eq!(
+            manifest.person_attributes()[0].uuid,
+            plain.person_attributes()[0].uuid
+        );
+        assert_eq!(
+            consumer
+                .internal_search_uuid(person)
+                .unwrap()
+                .get_ava_single_utf8(&eye_colour),
+            Some("green")
+        );
+        consumer.commit().unwrap();
+    }
+
+    // A refresh brings the labels too, and a label that differs at the same revision is drift.
+    let misconfigured = schema_manifest_server(server_b, true);
+    let mut writer = misconfigured.write(ct).await.unwrap();
+    apply_person_schema_manifest(&mut writer, &label(6, 2, Some("Iris")));
+    writer.commit().unwrap();
+    let mut writer = publisher.write(ct).await.unwrap();
+    apply_person_schema_manifest(&mut writer, &label(6, 2, Some("Eyes")));
+    writer.commit().unwrap();
+    let mut source = publisher.read().await.unwrap();
+    let mut consumer = replica.write(ct).await.unwrap();
+    let batch = source
+        .supplier_provide_changes(consumer.consumer_get_state().unwrap())
+        .unwrap();
+    let error = consumer.consumer_apply_changes(batch).err().unwrap();
+    assert!(
+        matches!(error, OperationError::InvalidSchemaState(message) if message.contains("same revision"))
+    );
+}
+
 #[qs_pair_test(domain_level = DOMAIN_LEVEL_1_13)]
 async fn test_repl_domain_schema_manifest_rejects_same_revision_drift(
     server_a: &QueryServer,
