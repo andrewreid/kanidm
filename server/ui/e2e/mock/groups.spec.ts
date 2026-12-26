@@ -121,7 +121,7 @@ test("members", async ({ page, api }) => {
     `/v1/group/${STAFF.id}/_attr/member`,
     ["robot"],
   ]);
-  await expect(link(page, "Robot")).toHaveCount(0);
+  await expect(link(page, "Robot")).toHaveAttribute("href", `/ui/service-accounts/${ROBOT.id}`);
 
   await button(page, "Add member").click();
   // Those that are in the group already are not suggested, but the user can enter any name.
@@ -151,6 +151,8 @@ test("members", async ({ page, api }) => {
   );
   await button(page, "Remove").click();
   await expect(members(page)).toHaveCount(2);
+  // The button that had the focus is gone.
+  await expect(page.getByRole("heading", { name: "Members" })).toBeFocused();
   expect(api.directory.changes.at(-1)).toEqual([
     "DELETE",
     `/v1/group/${STAFF.id}/_attr/member`,

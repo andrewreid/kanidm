@@ -13,8 +13,10 @@ export function useKind(): (entry: Entry) => string | null {
         return t("groups.kind");
       case "oauth2_client":
         return t("clients.kind");
+      case "service_account":
+        return t("accounts.kind");
       case null:
-        return t("entries.serviceAccount");
+        return null;
     }
   };
 }
@@ -24,9 +26,10 @@ export const PAGES = {
   person: { list: "/people", entry: "/people/$id" },
   group: { list: "/groups", entry: "/groups/$id" },
   oauth2_client: { list: "/oauth2-clients", entry: "/oauth2-clients/$id" },
+  service_account: { list: "/service-accounts", entry: "/service-accounts/$id" },
 } as const satisfies Record<EntryType, { list: string; entry: string }>;
 
-/** The page of an entry. Service accounts have none yet. */
+/** The page of an entry, if it has one. */
 export function pageOf(entry: Entry) {
   const type = typeOf(entry);
   return type && PAGES[type].entry;

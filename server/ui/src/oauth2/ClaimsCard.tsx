@@ -51,7 +51,7 @@ export function ClaimsCard({ state }: { state: EntryState }) {
         }
         none={
           claims.length === 0 &&
-          (canSee("oauth2_rs_claim_map") ? t("clients.noClaims") : t("clients.hidden"))
+          (canSee("oauth2_rs_claim_map") ? t("clients.noClaims") : t("entries.hidden"))
         }
       >
         {claims.map((claim) => (

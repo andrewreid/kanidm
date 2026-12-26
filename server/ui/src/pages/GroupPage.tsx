@@ -1,21 +1,12 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import type { Entry } from "@/api/entry";
 import { EntryHeader, EntryPage, UuidDetail, type EntryState } from "@/administration/EntryPage";
 import { MembersCard } from "@/administration/MembersCard";
-import { NameField } from "@/administration/NameField";
-import { ReferenceLink } from "@/administration/ReferenceLink";
+import { useManagerField } from "@/administration/managerField";
 import { Badge } from "@/components/Badge";
 import { DetailsCard } from "@/entry/DetailsCard";
 import { isBuiltIn, isDynamic, isSynced, titleOf } from "@/entry/describe";
-import {
-  customFields,
-  useDescriptionField,
-  useMailField,
-  useNameField,
-  type InputProps,
-  type TextField,
-} from "@/entry/fields";
+import { customFields, useDescriptionField, useMailField, useNameField } from "@/entry/fields";
 
 export function GroupPage({ id }: { id: string }) {
   const { t } = useTranslation();
@@ -42,13 +33,7 @@ function Group({ state }: { state: EntryState }) {
     useNameField({ label: t("entries.name"), hint: t("groups.nameHint") }),
     useDescriptionField(),
     useMailField(t("groups.mailHint")),
-    {
-      attribute: "entry_managed_by",
-      label: t("groups.managedBy"),
-      hint: t("groups.managedByHint"),
-      format: managerLink,
-      Input: ManagerInput,
-    } satisfies TextField,
+    useManagerField(t("groups.managedByHint")),
     ...customFields(group.customFields),
   ];
 
@@ -95,8 +80,3 @@ function Group({ state }: { state: EntryState }) {
     </>
   );
 }
-
-const ManagerInput = (props: InputProps) => <NameField type="any" {...props} />;
-
-const managerLink = (name: string, { managedBy }: Entry) =>
-  managedBy ? <ReferenceLink reference={managedBy} /> : name;

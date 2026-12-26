@@ -26,6 +26,8 @@ import { ProfilePage } from "@/pages/ProfilePage";
 import { RecoverPage } from "@/pages/RecoverPage";
 import { ResetPage } from "@/pages/ResetPage";
 import { RevokePage } from "@/pages/RevokePage";
+import { ServiceAccountPage } from "@/pages/ServiceAccountPage";
+import { ServiceAccountsPage } from "@/pages/ServiceAccountsPage";
 import { SignupPage } from "@/pages/SignupPage";
 import { VerifySignupPage } from "@/pages/VerifySignupPage";
 import { SessionGate } from "@/session/SessionGate";
@@ -112,6 +114,22 @@ const clientRoute = createRoute({
     return <OAuth2ClientPage key={id} id={id} />;
   },
   staticData: { parent: { to: "/oauth2-clients", title: (t) => t("clients.title") } },
+});
+
+const accountsRoute = createRoute({
+  getParentRoute: () => sessionRoute,
+  path: "/service-accounts",
+  component: ServiceAccountsPage,
+});
+
+const accountRoute = createRoute({
+  getParentRoute: () => sessionRoute,
+  path: "/service-accounts/$id",
+  component: () => {
+    const { id } = accountRoute.useParams();
+    return <ServiceAccountPage key={id} id={id} />;
+  },
+  staticData: { parent: { to: "/service-accounts", title: (t) => t("accounts.title") } },
 });
 
 const notFoundRoute = createRoute({
@@ -202,6 +220,8 @@ export function createAppRouter() {
         groupRoute,
         clientsRoute,
         clientRoute,
+        accountsRoute,
+        accountRoute,
         notFoundRoute,
       ]),
       loginRoute,
@@ -230,6 +250,9 @@ declare module "@tanstack/react-router" {
   }
   interface StaticDataRouteOption {
     /** The list that the page belongs to, for a link in the top bar. */
-    parent?: { to: "/people" | "/groups" | "/oauth2-clients"; title: (t: TFunction) => string };
+    parent?: {
+      to: "/people" | "/groups" | "/oauth2-clients" | "/service-accounts";
+      title: (t: TFunction) => string;
+    };
   }
 }

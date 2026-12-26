@@ -9,7 +9,7 @@ import { Field, SelectField } from "@/components/Field";
 import { focusFirstInvalid } from "@/components/focus";
 import { useSay } from "@/components/Toast";
 import { ChangeError, useFieldErrors } from "@/entry/ChangeError";
-import { isTextField, type EntryField } from "@/entry/fields";
+import { isTextField, type EntryField, type TextField } from "@/entry/fields";
 import { useChange } from "@/entry/useChange";
 import { Note } from "@/layout/Note";
 import { useSession } from "@/session/SessionGate";
@@ -120,20 +120,30 @@ export function CreateDialog({
       onClose={onClose}
     >
       <div ref={form} className="contents">
-        {fields.map(({ attribute, label, hint, ...field }) => (
-          <Field
-            key={attribute}
-            label={label}
-            {...(hint && { hint })}
-            error={errors[attribute]}
-            name={attribute}
-            autoComplete="off"
-            {...("input" in field && field.input)}
-            readOnly={change.isPending}
-            value={values[attribute] ?? ""}
-            onChange={(event) => setValues({ ...values, [attribute]: event.target.value })}
-          />
-        ))}
+        {fields.map((field) => {
+          const { attribute, label, hint } = field;
+          const { input, Input }: Partial<TextField> = isTextField(field) ? field : {};
+          const props = {
+            label,
+            ...(hint && { hint }),
+            error: errors[attribute],
+            name: attribute,
+            readOnly: change.isPending,
+            value: values[attribute] ?? "",
+          };
+          const set = (value: string) => setValues({ ...values, [attribute]: value });
+          return Input ? (
+            <Input key={attribute} {...props} onValueChange={set} />
+          ) : (
+            <Field
+              key={attribute}
+              autoComplete="off"
+              {...input}
+              {...props}
+              onChange={(event) => set(event.target.value)}
+            />
+          );
+        })}
         {kinds && (
           <SelectField
             {...kinds}

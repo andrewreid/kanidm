@@ -8,7 +8,6 @@ import { ValidityBadge } from "@/administration/ValidityBadge";
 import { Badge } from "@/components/Badge";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { DetailsCard } from "@/entry/DetailsCard";
-import { LAST_LOCAL_INPUT, formatDateTime } from "@/entry/dates";
 import { isSynced, titleOf } from "@/entry/describe";
 import {
   customFields,
@@ -16,6 +15,7 @@ import {
   useDisplayNameField,
   useMailField,
   useNameField,
+  useValidityFields,
   type TextField,
 } from "@/entry/fields";
 import { usePageView } from "@/layout/usePageView";
@@ -61,7 +61,7 @@ function Person({ state }: { state: EntryState }) {
             <ValidityBadge
               // New dates are compared to the time at which they were saved.
               key={`${person.texts.account_valid_from} ${person.texts.account_expire}`}
-              person={person}
+              entry={person}
             />
           )
         }
@@ -79,7 +79,15 @@ function Person({ state }: { state: EntryState }) {
           <Details state={state} isSynced={isManagedElsewhere} onEditing={setIsEditing} />
         </TabsContent>
         <TabsContent value="groups">
-          <GroupsCard person={person} title={title} />
+          <GroupsCard
+            entry={person}
+            title={title}
+            texts={{
+              description: t("groups.ofEntry", { name: title }),
+              denied: t("groups.ofPersonDenied"),
+              removeText: t("groups.removeText"),
+            }}
+          />
         </TabsContent>
         <TabsContent value="credentials">
           <ResetCard state={state} title={title} />
@@ -108,7 +116,7 @@ function Details({
     { attribute: "legalname", label: t("people.legalName") } satisfies TextField,
     useMailField(t("profile.mailHint")),
     ...(person.texts.description ? [description] : []),
-    ...useValidityFields(),
+    ...useValidityFields(t("people.validUntilHint")),
     ...customFields(person.customFields),
   ];
   return (
@@ -131,32 +139,4 @@ function Details({
       <UuidDetail uuid={person.uuid} />
     </DetailsCard>
   );
-}
-
-function useValidityFields(): TextField[] {
-  const { t } = useTranslation();
-  const date = {
-    input: { type: "datetime-local", max: LAST_LOCAL_INPUT },
-    format: formatDateTime,
-  } as const;
-  return [
-    {
-      ...date,
-      attribute: "account_valid_from",
-      label: t("people.validFrom"),
-      hint: t("people.validFromHint"),
-      none: t("people.noStart"),
-    },
-    {
-      ...date,
-      attribute: "account_expire",
-      label: t("people.validUntil"),
-      hint: t("people.validUntilHint"),
-      none: t("people.noEnd"),
-      checkedWith: "account_valid_from",
-      // Both are from the same kind of input, so the text has the same order as the time.
-      check: (until, { account_valid_from: from }) =>
-        from && until && until <= from ? t("people.endBeforeStart") : null,
-    },
-  ];
 }

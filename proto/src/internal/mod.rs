@@ -64,6 +64,7 @@ pub struct AdministrationAccess {
     pub person: EntryTypeAccess,
     pub group: EntryTypeAccess,
     pub oauth2_client: EntryTypeAccess,
+    pub service_account: EntryTypeAccess,
 }
 
 #[derive(

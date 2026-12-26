@@ -67,6 +67,7 @@ export function MembersCard({ state }: { state: EntryState }) {
         <RemoveMembershipDialog
           group={{ uuid: group.uuid, title }}
           member={{ uuid: dialog.reference.uuid, title: linkTitle(dialog) }}
+          text={t("groups.removeText")}
           onClose={close}
         />
       )}

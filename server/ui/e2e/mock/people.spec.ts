@@ -130,7 +130,7 @@ test.describe("list", () => {
 
   test("what the user can't do", async ({ page, api }) => {
     const none = { view: false, create: false };
-    const others = { group: none, oauth2_client: none };
+    const others = { group: none, oauth2_client: none, service_account: none };
     api.directory.administration = { person: { view: true, create: false }, ...others };
     await page.goto("/ui/people");
     await expect(rows(page)).toHaveCount(2);

@@ -2,6 +2,7 @@ import { useTranslation } from "react-i18next";
 import type { ComponentProps, ComponentType, ReactNode } from "react";
 import { USERNAME } from "@/account/formats";
 import type { CustomField, Entry, TextAttribute } from "@/api/entry";
+import { LAST_LOCAL_INPUT, formatDateTime } from "./dates";
 
 export interface InputProps {
   label: string;
@@ -87,4 +88,33 @@ export const customFields = (names: CustomField[]): TextField[] =>
 export function useDescriptionField(): TextField {
   const { t } = useTranslation();
   return { attribute: "description", label: t("entries.description") };
+}
+
+/** From when and until when an account can be used. */
+export function useValidityFields(untilHint: string): TextField[] {
+  const { t } = useTranslation();
+  const date = {
+    input: { type: "datetime-local", max: LAST_LOCAL_INPUT },
+    format: formatDateTime,
+  } as const;
+  return [
+    {
+      ...date,
+      attribute: "account_valid_from",
+      label: t("people.validFrom"),
+      hint: t("people.validFromHint"),
+      none: t("people.noStart"),
+    },
+    {
+      ...date,
+      attribute: "account_expire",
+      label: t("people.validUntil"),
+      hint: untilHint,
+      none: t("people.noEnd"),
+      checkedWith: "account_valid_from",
+      // Both are from the same kind of input, so the text has the same order as the time.
+      check: (until, { account_valid_from: from }) =>
+        from && until && until <= from ? t("people.endBeforeStart") : null,
+    },
+  ];
 }

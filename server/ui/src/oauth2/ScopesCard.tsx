@@ -42,7 +42,7 @@ export function ScopesCard({ client, map, dialogs: { dialog, isOffered, open, cl
             </AddButton>
           )
         }
-        none={entries.length === 0 && (canSee ? none : t("clients.hidden"))}
+        none={entries.length === 0 && (canSee ? none : t("entries.hidden"))}
       >
         {entries.map((scopes) => {
           const { group } = scopes;
