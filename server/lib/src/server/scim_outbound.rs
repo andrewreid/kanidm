@@ -81,6 +81,7 @@ pub fn has_destinations(
 pub(crate) fn is_progress(before: &EntrySealedCommitted, after: &EntrySealedCommitted) -> bool {
     let config = |entry: &EntrySealedCommitted| entry.get_ava_set(Attribute::from(CONFIG)).cloned();
     after.attribute_equality(Attribute::Class, &PartialValue::new_iutf8(DESTINATION))
+        && before.get_ava_set(Attribute::Class) == after.get_ava_set(Attribute::Class)
         && config(before).is_some()
         && config(before) == config(after)
 }
@@ -124,12 +125,14 @@ fn provider<'a>(id: &Uuid, user: &'a User) -> Provider<'a> {
 
 /// One destination, with everyone who does or did qualify for one of its rules.
 pub struct Snapshot {
+    pub read_at: Duration,
     pub config: Config,
     pub health: Health,
     pub assignments: BTreeMap<Uuid, Assignment>,
     /// This includes recycled people. Nothing is known about a person without an entry.
     people: BTreeMap<Uuid, Option<Arc<EntrySealedCommitted>>>,
     inputs: BTreeMap<(Uuid, Uuid), Inputs>,
+    approver_change: Option<Duration>,
     /// The person and rule of each assignment.
     candidates: BTreeMap<Uuid, (Uuid, Uuid)>,
 }
@@ -138,6 +141,15 @@ impl Snapshot {
     pub fn read<'a>(
         tx: &mut impl QueryServerTransaction<'a>,
         destination: Uuid,
+    ) -> Result<Self, OperationError> {
+        Self::read_at(tx, destination, duration_from_epoch_now())
+    }
+
+    /// Evaluate people and their approving accounts against the same clock.
+    pub fn read_at<'a>(
+        tx: &mut impl QueryServerTransaction<'a>,
+        destination: Uuid,
+        now: Duration,
     ) -> Result<Self, OperationError> {
         let config = Config::read(tx, destination)?;
         let health = Health::read(tx, destination)?;
@@ -177,7 +189,7 @@ impl Snapshot {
             }
         }
 
-        let mut policy = Revalidation::new(&config, duration_from_epoch_now());
+        let mut policy = Revalidation::new(&config, now);
         let inputs = candidates
             .iter()
             .filter_map(|&(person, rule)| {
@@ -185,8 +197,11 @@ impl Snapshot {
                 Some(((person, rule), policy.inputs(tx, rule, entry)))
             })
             .collect();
+        let approver_change = policy.next_validity_change();
         Ok(Snapshot {
+            read_at: now,
             inputs,
+            approver_change,
             candidates: candidates
                 .into_iter()
                 .map(|(person, rule)| (assignment_id(config.id, person, rule), (person, rule)))
@@ -206,7 +221,7 @@ impl Snapshot {
         now: Duration,
         only: Option<Uuid>,
     ) -> Result<(Self, bool), OperationError> {
-        let mut snapshot = Self::read(tx, destination)?;
+        let mut snapshot = Self::read_at(tx, destination, now)?;
         let changes = snapshot.evaluate(now, &BTreeMap::new(), None, |all| {
             let mut changes = BTreeMap::new();
             for (id, found) in all {
@@ -433,6 +448,7 @@ impl Snapshot {
                     .filter_map(|attribute| entry.get_ava_single_datetime(attribute))
             })
             .filter_map(|time| (time - OffsetDateTime::UNIX_EPOCH).try_into().ok())
+            .chain(self.approver_change)
             .filter(|time| *time > now)
             .min()
     }
