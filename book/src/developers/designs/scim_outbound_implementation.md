@@ -694,7 +694,7 @@ revalidates the actual domain, server and approval-process identity and executes
 ALPN and wire version 2 bound frames at 64 KiB. The explicit `oauth2_relay.peers` directory replaces the earlier
 `MutualPull` adapter. Omission or an empty list disables relay with no fallback to replication roles. TLS trust, narrow
 relay permission and entry-read permission remain independent, with separate exact leaf checks. The
-[deployment guide](../../repl/deployment.md#explicit-public-oauth-relay-peers-downstream-development) describes startup
+[deployment guide](https://github.com/andrewreid/kanidm/blob/60a8f5af773c21c74870a78dae4627ce6ebd3f3f/book/src/repl/deployment.md#explicit-public-oauth-relay-peers-downstream-development) describes startup
 validation, bounded peers and the existing listener and certificate. SIGHUP reuses the validated startup snapshot;
 changing peers or remote pins requires restart. Revoking both permissions requires removing the leaf from both sections
 where applicable and restarting the receivers that trusted it. Already authorised work cannot be retracted.
