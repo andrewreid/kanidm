@@ -11,7 +11,7 @@ const STATUS = {
   can_commit: true,
   warnings: [],
   dirty: false,
-  primary: { type_: "Password" } as unknown,
+  primary: { uuid: "a", type_: "Password" } as unknown,
   primary_state: "Modifiable",
   passkeys: [{ uuid: "1", tag: "Laptop" }],
   passkeys_state: "Modifiable",
@@ -24,6 +24,10 @@ const STATUS = {
   sshkeys_state: "AccessDeny",
 };
 const DIRTY = { ...STATUS, dirty: true };
+const WITH_CODES = {
+  ...DIRTY,
+  primary: { uuid: "b", type_: { PasswordMfa: [["Phone"], [], 8] } },
+};
 
 type Answer = () => Promise<Response>;
 const answer =
@@ -145,6 +149,73 @@ describe("CredentialEditor", () => {
     expect(editor.getState()).toEqual({ name: "ended", reason: "timeout" });
   });
 
+  it("ends when the server says that the time is over", async () => {
+    const editor = await openEditor(answer("sessionexpired", 401), answer("sessionexpired", 401));
+    await editor.save();
+    expect(editor.getState()).toEqual({ name: "ended", reason: "timeout" });
+  });
+
+  it("ends if the credentials were changed elsewhere", async () => {
+    const editor = await openEditor(answer("cu0011credentialschanged", 409));
+    await editor.save();
+    expect(editor.getState()).toEqual({ name: "ended", reason: "changedElsewhere" });
+  });
+
+  it("does not save while a change is in progress", async () => {
+    const change = Promise.withResolvers<Response>();
+    const editor = await openEditor(async () => change.promise);
+    const applied = editor.apply({ passkeyremove: "1" });
+    expect(editor.getState()).toMatchObject({ isPreparing: true });
+    await editor.save();
+    change.resolve(await answer(DIRTY)());
+    await applied;
+    expect(actions()).toEqual(["_update"]);
+    expect(editor.getState()).toMatchObject({ isPreparing: false, isSaving: false });
+  });
+
+  it("shows a change whose answer was lost before it is saved", async () => {
+    const removed = { ...DIRTY, passkeys: [] };
+    const editor = await openEditor(unreachable, answer(removed));
+    await editor.apply({ passkeyremove: "1" });
+    expect(editor.getState()).toMatchObject({ changes: [] });
+    await editor.save();
+    expect(actions()).toEqual(["_update", "_status"]);
+    expect(editor.getState()).toMatchObject({
+      changes: [{ kind: "passkeysRemoved", count: 1 }],
+      hasAnotherChange: true,
+      isSaving: false,
+      error: null,
+    });
+    await editor.save();
+    expect(editor.getState().name).toBe("saved");
+  });
+
+  it("knows whether a password whose answer was lost was replaced", async () => {
+    const replaced = { ...DIRTY, primary: { uuid: "b", type_: "Password" } };
+    const editor = await openEditor(unreachable, answer(replaced));
+    await expect(editor.prepare({ password: "a" })).rejects.toThrow("The server did not answer");
+    await editor.save();
+    expect(editor.getState()).toMatchObject({ changes: [{ kind: "passwordChanged", count: 1 }] });
+
+    const other = await openEditor(unreachable, answer(STATUS));
+    await expect(other.prepare({ password: "a" })).rejects.toThrow("The server did not answer");
+    await other.save();
+    expect(actions()).toEqual(["_update", "_status", "_commit"]);
+  });
+
+  it("does not save backup codes that the user has not seen", async () => {
+    const editor = await openEditor(unreachable, answer(WITH_CODES), answer(WITH_CODES));
+    await expect(editor.prepare("backupcodegenerate")).rejects.toThrow("The server did not answer");
+    await editor.save();
+    expect(editor.getState()).toMatchObject({ hasUnseenCodes: true });
+    await editor.save();
+    expect(actions()).toEqual(["_update", "_status"]);
+    await editor.prepare("backupcodegenerate");
+    expect(editor.getState()).toMatchObject({ hasUnseenCodes: false });
+    await editor.save();
+    expect(editor.getState().name).toBe("saved");
+  });
+
   it("cancels the session when the user leaves", async () => {
     const editor = await openEditor();
     editor.stop();
@@ -166,7 +237,7 @@ describe("CredentialEditor", () => {
     const saved = editor.save();
     editor.stop();
     await saved;
-    expect(actions()).not.toContain("_cancel");
+    expect(actions()).toEqual(["_commit"]);
   });
 
   it("ends the session by saving", async () => {

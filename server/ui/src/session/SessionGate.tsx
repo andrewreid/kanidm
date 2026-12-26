@@ -1,6 +1,14 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Navigate } from "@tanstack/react-router";
-import { createContext, use, useEffect, useState, type ReactNode } from "react";
+import {
+  createContext,
+  use,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { useTranslation } from "react-i18next";
 import { ServerUnreachableError } from "@/api/request";
 import type { AuthenticatedSession, Session } from "@/api/session";
@@ -11,6 +19,7 @@ import { UnlockEditing } from "@/login/UnlockEditing";
 import { loginSearch } from "@/login/returnTo";
 import { SignedOutPage } from "@/pages/SignedOutPage";
 import { SessionCheck } from "./SessionCheck";
+import { LeaveGuardContext, type LeaveGuard } from "./leaveGuard";
 import { sessionQuery, signOutMutation } from "./queries";
 
 const SessionContext = createContext<AuthenticatedSession | null>(null);
@@ -51,6 +60,10 @@ function SessionPages({ session, children }: { session: Session; children: React
   const client = useQueryClient();
   const { dataUpdatedAt, error } = useQuery(sessionQuery);
   const signOut = useMutation(signOutMutation(client));
+  const leaveGuard = useRef<LeaveGuard>(null);
+  const setLeaveGuard = useCallback((guard: LeaveGuard | null) => {
+    leaveGuard.current = guard;
+  }, []);
 
   const account = session.state === "authenticated" ? session.uuid : null;
   const [hadSession, setHadSession] = useState(false);
@@ -99,18 +112,27 @@ function SessionPages({ session, children }: { session: Session; children: React
     // The key discards everything that components hold for the previous account.
     <SessionContext key={session.uuid} value={session}>
       <CredentialsSavedContext value={setHasSavedCredentials}>
-        <UnlockEditing session={session}>
-          <AppLayout
-            session={session}
-            checkedAt={dataUpdatedAt}
-            isSigningOut={signOut.isPending}
-            onSignOut={() => signOut.mutate()}
-          >
-            {error && <CheckError error={error} />}
-            {signOut.error && <SignOutError error={signOut.error} />}
-            {children}
-          </AppLayout>
-        </UnlockEditing>
+        <LeaveGuardContext value={setLeaveGuard}>
+          <UnlockEditing session={session}>
+            <AppLayout
+              session={session}
+              checkedAt={dataUpdatedAt}
+              isSigningOut={signOut.isPending}
+              onSignOut={() => {
+                const leave = () => signOut.mutate();
+                if (leaveGuard.current) {
+                  leaveGuard.current(leave);
+                } else {
+                  leave();
+                }
+              }}
+            >
+              {error && <CheckError error={error} />}
+              {signOut.error && <SignOutError error={signOut.error} />}
+              {children}
+            </AppLayout>
+          </UnlockEditing>
+        </LeaveGuardContext>
       </CredentialsSavedContext>
     </SessionContext>
   );

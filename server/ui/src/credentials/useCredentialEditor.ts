@@ -1,28 +1,27 @@
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useEffectEvent, useState, useSyncExternalStore } from "react";
 import type { Opened } from "@/api/credentials";
 import { CredentialEditor, type EditorState } from "./CredentialEditor";
 
-/** An editor that ends when the user leaves the page. `open` can't change. */
-export function useCredentialEditor(open: () => Promise<Opened>): {
+/**
+ * An editor that ends when the user leaves the page. `open` can't change. The browser can keep the
+ * page as it was, and calls `onReturn` when it shows it again.
+ */
+export function useCredentialEditor(
+  open: () => Promise<Opened>,
+  onReturn: (editor: CredentialEditor) => void,
+): {
   editor: CredentialEditor;
   state: EditorState;
 } {
   const [editor] = useState(() => new CredentialEditor(open));
   const state = useSyncExternalStore(editor.subscribe, editor.getState);
 
+  const returned = useEffectEvent(() => onReturn(editor));
   useEffect(() => {
-    let wasOpen = false;
-    const hide = () => {
-      const { name } = editor.getState();
-      wasOpen = name === "opening" || name === "open";
-      if (wasOpen) {
-        editor.stop();
-      }
-    };
-    // The browser can keep the page as it was, and show it again later.
+    const hide = () => editor.stop();
     const show = ({ persisted }: PageTransitionEvent) => {
-      if (persisted && wasOpen) {
-        void editor.start();
+      if (persisted) {
+        returned();
       }
     };
     window.addEventListener("pagehide", hide);

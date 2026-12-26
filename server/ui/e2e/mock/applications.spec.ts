@@ -9,7 +9,12 @@ test("applications", async ({ page }) => {
   await expect(forgejo).toHaveAttribute("href", "https://forgejo.example/");
   await expect(forgejo).toHaveAttribute("target", "_blank");
   await expect(forgejo).toHaveAttribute("rel", "noreferrer");
-  await expect(forgejo.locator("img")).toHaveJSProperty("complete", true);
+  const image = forgejo.locator("img");
+  await expect(image).toHaveAttribute("src", /\/v1\/oauth2\/[^/]+\/_image$/);
+  // This is 0 if the image could not be loaded.
+  await expect
+    .poll(() => image.evaluate((img: HTMLImageElement) => img.naturalWidth))
+    .toBeGreaterThan(0);
 });
 
 test("search", async ({ page }) => {

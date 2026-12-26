@@ -3,7 +3,10 @@ import { sha256 } from "@noble/hashes/sha2.js";
 import { getChallenge, type Challenge, type Solution } from "@/api/accountRequest";
 import { encodeHex } from "@/api/hex";
 
-/** The server accepts a solution for 30 seconds after it created the challenge. */
+/**
+ * How long to get and solve a challenge. The server accepts the solution for 30 seconds after it
+ * created the challenge, and does not say if it was too late.
+ */
 const TIME_LIMIT_MS = 20_000;
 /** How long to keep the page from doing anything else. */
 const CHUNK_MS = 8;
@@ -11,13 +14,14 @@ const HASHES_BETWEEN_CHECKS = 64;
 
 /**
  * Find a number for which the HMAC of the email address, the number and the time begins with zeros
- * wherever the mask has ones. This is null if it took too long.
+ * wherever the mask has ones. This is null at the deadline, which `performance.now()` reaches.
  *
  * The hashes are not from WebCrypto, which takes much longer as each one is asynchronous.
  */
 export async function solve(
   { nonce, mask, timestamp }: Challenge,
   email: string,
+  deadline: number,
   signal: AbortSignal,
 ): Promise<Solution | null> {
   const start = hmac.create(sha256, nonce).update(new TextEncoder().encode(email));
@@ -29,7 +33,6 @@ export async function solve(
   const digest = new Uint8Array(sha256.outputLen);
   const digestView = new DataView(digest.buffer);
 
-  const deadline = performance.now() + TIME_LIMIT_MS;
   let nextPause = performance.now() + CHUNK_MS;
   for (let number = 0; number <= 0xffffffff; number += 1) {
     messageView.setUint32(0, number);
@@ -69,6 +72,7 @@ function nextTask(): Promise<void> {
 
 /** Get a challenge from the server and solve it, with another one whenever that takes too long. */
 export async function solveChallenge(email: string, signal: AbortSignal): Promise<Solution> {
-  const solution = await solve(await getChallenge(signal), email, signal);
+  const deadline = performance.now() + TIME_LIMIT_MS;
+  const solution = await solve(await getChallenge(signal), email, deadline, signal);
   return solution ?? solveChallenge(email, signal);
 }

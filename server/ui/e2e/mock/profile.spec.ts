@@ -99,7 +99,7 @@ test("email addresses", async ({ page, api }) => {
   expect(api.profile.changes).toEqual([]);
 
   await field(page, "Email address 2").fill("alice@example.net");
-  await page.getByRole("radio", { name: "Main" }).last().check();
+  await page.getByRole("radio", { name: "Main: email address 2" }).check();
   await button(page, "Save").click();
   await expect(details(page).last()).toHaveText("alice@example.net Mainalice@example.org");
   expect(api.profile.changes).toEqual([
@@ -123,6 +123,17 @@ test("custom fields", async ({ page, api }) => {
   await button(page, "Save").click();
   await expect(details(page)).toHaveText([/^Alice/, "alice", "Fixed", "3", "None", /^alice@/]);
   expect(api.profile.changes).toEqual([{ ext_floor: "3", ext_team: null }]);
+});
+
+test("only sends what the user changed", async ({ page, api }) => {
+  api.unlock();
+  api.profile.values = { ...api.profile.values, displayname: " Alice ", ext_team: "A" };
+  api.profile.changeable.push("ext_team");
+  await edit(page);
+  await field(page, "ext_team").fill("B");
+  await button(page, "Save").click();
+  await expect(page.getByText("Saved", { exact: true })).toBeVisible();
+  expect(api.profile.changes).toEqual([{ ext_team: "B" }]);
 });
 
 test("values that can't be used", async ({ page, api }) => {

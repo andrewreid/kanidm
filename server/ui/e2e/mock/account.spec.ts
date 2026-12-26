@@ -102,6 +102,25 @@ test.describe("recovery", () => {
     await expect(heading(page)).toHaveText("Check your email");
   });
 
+  test("another tab waits for its challenge", async ({ page, api, context }) => {
+    api.accountRequests.answers.push(
+      json({ nonce_hex: "00".repeat(32), mask_hex: "ffffffff", timestamp_hex: "00".repeat(8) }),
+    );
+    await page.goto("/ui/recover");
+    await field(page, "Email address").fill("alice@example.com");
+    await button(page, "Send link").click();
+    await expect.poll(() => api.accountRequests.requests).toHaveLength(1);
+
+    const other = await context.newPage();
+    await other.goto("/ui/recover");
+    await field(other, "Email address").fill("bob@example.com");
+    await button(other, "Send link").click();
+    await expect(button(other, "Sending…")).toBeDisabled();
+    expect(api.accountRequests.requests).toHaveLength(1);
+    await page.close();
+    await expect(heading(other)).toHaveText("Check your email");
+  });
+
   test("leaving while the challenge is solved", async ({ page, api }) => {
     await page.goto("/ui/recover");
     await field(page, "Email address").fill("alice@example.com");
@@ -190,6 +209,18 @@ test.describe("signup", () => {
     await button(page, "Create account").click();
     await expect(heading(page)).toHaveText("This link can't be used");
   });
+
+  test("the answer to creating the account is lost", async ({ page, api }) => {
+    await page.goto(LINKS.verify);
+    await expect(button(page, "Create account")).toBeVisible();
+    api.accountRequests.answers.push(unreachable, json("nomatchingentries", 404));
+    await button(page, "Create account").click();
+    await expect(alert(page)).toContainText("Can't reach the server");
+    await button(page, "Create account").click();
+    await expect(page.getByText("Your account may exist already.")).toBeVisible();
+    await link(page, "Recover your account").click();
+    await expect(field(page, "Email address")).toBeFocused();
+  });
 });
 
 test.describe("setting credentials", () => {
@@ -220,8 +251,38 @@ test.describe("setting credentials", () => {
     await page.goBack();
     await expect(heading(page)).toHaveText("Set your credentials");
     await expectNoToken(page);
+    // Somebody else can be there now.
+    await expect(field(page, "Code")).toHaveValue("");
     await page.reload();
     await expect(field(page, "Code")).toHaveValue("");
+  });
+
+  test("a page that the browser has kept", async ({ page, api }) => {
+    await page.goto(LINKS.reset);
+    await button(page, "Continue").click();
+    await expect(page.getByRole("heading", { name: "Passkeys" })).toBeVisible();
+    await page.evaluate(() => {
+      window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true }));
+      window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
+    });
+    await expect(field(page, "Code")).toHaveValue("");
+    expect(api.credentials.requests.map(({ action }) => action)).toEqual([
+      "_exchange_intent",
+      "_cancel",
+    ]);
+  });
+
+  test("no request has the address with the link", async ({ page }) => {
+    const referrers: (string | undefined)[] = [];
+    page.on("request", (request) => {
+      if (!request.isNavigationRequest()) {
+        referrers.push(request.headers()["referer"]);
+      }
+    });
+    await page.goto(LINKS.reset);
+    await expect(field(page, "Code")).toHaveValue(INTENT_CODE);
+    expect(referrers.length).toBeGreaterThan(2);
+    expect(referrers.join()).not.toContain("token");
   });
 
   test("codes that can't be used", async ({ page, api }) => {

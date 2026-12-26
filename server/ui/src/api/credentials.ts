@@ -31,6 +31,8 @@ const CreationOptions = v.pipe(
           userVerification: v.exactOptional(Requirement),
         }),
       ),
+      /** The formats that the server can check, which the browser then prefers. */
+      attestationFormats: v.exactOptional(v.array(v.string())),
       attestation: v.exactOptional(v.picklist(["none", "indirect", "direct", "enterprise"])),
       hints: v.exactOptional(v.array(v.string())),
       extensions: v.exactOptional(v.record(v.string(), v.unknown())),
@@ -93,6 +95,7 @@ export type Policy = v.InferOutput<typeof Policy>;
 /** The password, and everything that only works together with it. */
 const Primary = v.pipe(
   v.object({
+    uuid: v.string(),
     type_: v.union([
       v.picklist(["Password", "GeneratedPassword"]),
       v.strictObject({ Passkey: v.array(v.string()) }),
@@ -101,10 +104,12 @@ const Primary = v.pipe(
       }),
     ]),
   }),
-  v.transform(({ type_ }) => {
+  v.transform(({ uuid, type_ }) => {
     const [totp, securityKeys, backupCodes] =
       typeof type_ === "object" && "PasswordMfa" in type_ ? type_.PasswordMfa : [[], [], 0];
     return {
+      /** Changes whenever the password or anything else here does. */
+      uuid,
       /** The names of authenticators. */
       totp: totp.toSorted(),
       /** The names of keys from before there were passkeys. */
@@ -152,7 +157,7 @@ const Status = v.pipe(
     attested_passkeys: Passkeys,
     attested_passkeys_state: Policy,
     attested_passkeys_allowed_devices: v.array(v.string()),
-    unixcred: v.nullable(v.object({})),
+    unixcred: v.nullable(v.object({ uuid: v.string() })),
     unixcred_state: Policy,
     sshkeys: v.record(v.string(), v.string()),
     sshkeys_state: Policy,
@@ -175,7 +180,8 @@ const Status = v.pipe(
       attestedPasskeys: status.attested_passkeys,
       /** The names of the devices that passkeys have to be on. */
       allowedDevices: status.attested_passkeys_allowed_devices,
-      hasUnixPassword: status.unixcred !== null,
+      /** Changes whenever the password does. Null without one. */
+      unixPassword: status.unixcred?.uuid ?? null,
       /** The public keys by their name. */
       sshKeys: status.sshkeys,
       policy: {
@@ -255,7 +261,8 @@ export function prepare(token: string, change: Change): Promise<Status> {
 
 /** Save everything that was prepared. This ends the credential session. */
 export function commit(token: string): Promise<null> {
-  return request("POST", "/v1/credential/_commit", v.null(), { body: { token } });
+  const options = { body: { token }, keepalive: true };
+  return request("POST", "/v1/credential/_commit", v.null(), options);
 }
 
 /** End the credential session, and change nothing. */
@@ -288,7 +295,11 @@ const hasCode = (error: unknown, codes: string[]) =>
 
 /** The credential session has ended, or the server doesn't expect the request now. */
 export const isOutOfStep = (error: unknown) =>
-  hasCode(error, ["invalidstate", "invalidrequeststate"]);
+  // This is the credential session, and not that of the user.
+  hasCode(error, ["invalidstate", "invalidrequeststate", "sessionexpired"]);
+
+/** Another session, a command line tool or the use of a backup code changed the credentials. */
+export const wasChangedElsewhere = (error: unknown) => hasCode(error, ["cu0011credentialschanged"]);
 
 /** Somebody opened the link again, or turned it off. */
 export const wasLinkTaken = (error: unknown) =>

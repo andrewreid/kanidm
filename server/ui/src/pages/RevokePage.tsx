@@ -1,9 +1,8 @@
 import { useMutation } from "@tanstack/react-query";
-import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { BackToSignIn } from "@/account/BackToSignIn";
 import { PublicMessage } from "@/account/PublicMessage";
-import { forgetLinkToken, linkToken } from "@/account/linkToken";
+import { useLinkToken } from "@/account/useLinkToken";
 import { isUnknownToken, revokeIntent } from "@/api/accountRequest";
 import { Button } from "@/components/ui/button";
 import { Message } from "@/layout/Message";
@@ -13,7 +12,7 @@ import { PublicLayout } from "@/layout/PublicLayout";
 /** The user got a link to set credentials that they did not ask for. */
 export function RevokePage() {
   const { t } = useTranslation();
-  const [token] = useState(() => linkToken("/ui/revoke"));
+  const token = useLinkToken("/ui/revoke");
   return (
     <PublicLayout>
       {token === null ? (
@@ -33,7 +32,6 @@ function Revoke({ token }: { token: string }) {
   const { t } = useTranslation();
   const { mutate, error, isPending, isSuccess, reset } = useMutation({
     mutationFn: () => revokeIntent(token),
-    onSuccess: forgetLinkToken,
     gcTime: 0,
   });
   if (isSuccess) {

@@ -4,13 +4,11 @@ import type { Change, Status } from "@/api/credentials";
 export interface Replaced {
   password: boolean;
   backupCodes: boolean;
-  unixPassword: boolean;
 }
 
 export const NOTHING_REPLACED: Replaced = {
   password: false,
   backupCodes: false,
-  unixPassword: false,
 };
 
 /** Keep what was replaced up to date after the server has prepared a change. */
@@ -18,13 +16,8 @@ export function addReplaced(replaced: Replaced, change: Change): Replaced {
   if (change === "backupcodegenerate") {
     return { ...replaced, backupCodes: true };
   }
-  if (typeof change === "object") {
-    if ("password" in change) {
-      return { ...replaced, password: true };
-    }
-    if ("unixpassword" in change) {
-      return { ...replaced, unixPassword: true };
-    }
+  if (typeof change === "object" && "password" in change) {
+    return { ...replaced, password: true };
   }
   return replaced;
 }
@@ -72,8 +65,11 @@ export function summarise(before: Status, after: Status, replaced: Replaced): Su
     ["backupCodesRemoved", Boolean(before.primary?.backupCodes) && !hasBackupCodes],
     ["sshKeysAdded", missingFrom(sshKeys(before), sshKeys(after))],
     ["sshKeysRemoved", missingFrom(sshKeys(after), sshKeys(before))],
-    ["unixPasswordChanged", after.hasUnixPassword && replaced.unixPassword],
-    ["unixPasswordRemoved", before.hasUnixPassword && !after.hasUnixPassword],
+    [
+      "unixPasswordChanged",
+      after.unixPassword !== null && after.unixPassword !== before.unixPassword,
+    ],
+    ["unixPasswordRemoved", before.unixPassword !== null && after.unixPassword === null],
   ];
   return all
     .map(([kind, count]) => ({ kind, count: Number(count) }))

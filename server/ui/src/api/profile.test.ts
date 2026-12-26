@@ -21,9 +21,9 @@ function answerWith(body: unknown, status = 200) {
   vi.stubGlobal("fetch", fetch);
   return fetch;
 }
-const withAccess = (modifyPresent: unknown, modifyRemove: unknown) => ({
+const withAccess = (modifyPresent: unknown, modifyRemove: unknown, search: unknown = "Grant") => ({
   ...PERSON,
-  extAccessCheck: { ident: PERSON.id, delete: false, search: "Grant", modifyPresent, modifyRemove },
+  extAccessCheck: { ident: PERSON.id, delete: false, search, modifyPresent, modifyRemove },
 });
 
 afterEach(() => vi.unstubAllGlobals());
@@ -31,7 +31,11 @@ afterEach(() => vi.unstubAllGlobals());
 describe("getProfile", () => {
   it("has the primary address first, and the custom fields", async () => {
     answerWith(
-      withAccess({ Allow: ["name", "ext_floor", "mail"] }, { Allow: ["name", "ext_floor"] }),
+      withAccess(
+        { Allow: ["name", "ext_floor", "mail", "ext_hidden"] },
+        { Allow: ["name", "ext_floor", "ext_hidden"] },
+        { Allow: ["name", "ext_floor", "ext_desk", "ext_team"] },
+      ),
     );
     const { values, canChange, customFields } = await getProfile(PERSON.id, signal);
     expect(values.mail.map(({ value }) => value)).toEqual([
@@ -39,9 +43,9 @@ describe("getProfile", () => {
       "alice@example.org",
     ]);
     expect(values.custom).toEqual({ ext_team: "A" });
-    expect(customFields).toEqual(["ext_floor", "ext_team"]);
-    // Changing a value needs both.
-    expect(["name", "mail", "ext_floor", "ext_team"].filter(canChange)).toEqual([
+    expect(customFields).toEqual(["ext_desk", "ext_floor", "ext_team"]);
+    // Changing a value needs both, and to see what it replaces.
+    expect(["name", "mail", "ext_floor", "ext_team", "ext_hidden"].filter(canChange)).toEqual([
       "name",
       "ext_floor",
     ]);

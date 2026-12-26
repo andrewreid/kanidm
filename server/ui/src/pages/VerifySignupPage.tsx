@@ -2,8 +2,9 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { PublicMessage } from "@/account/PublicMessage";
-import { forgetLinkToken, linkToken } from "@/account/linkToken";
+import { useLinkToken } from "@/account/useLinkToken";
 import { getSignupInfo, isTurnedOff, isUnknownToken, verifySignup } from "@/api/accountRequest";
+import { ApiError } from "@/api/request";
 import { Button } from "@/components/ui/button";
 import { SetCredentials } from "@/credentials/SetCredentials";
 import { Loading } from "@/layout/Loading";
@@ -16,7 +17,7 @@ import { SignupOff } from "./SignupPage";
 /** The user opened the link to confirm their address. Only they can decide to create the account. */
 export function VerifySignupPage() {
   const { t } = useTranslation();
-  const [token] = useState(() => linkToken("/ui/signup/verify"));
+  const token = useLinkToken("/ui/signup/verify");
   if (token === null) {
     return (
       <PublicLayout>
@@ -33,6 +34,8 @@ export function VerifySignupPage() {
 
 function ConfirmSignup({ token }: { token: string }) {
   const { t } = useTranslation();
+  // The answer to creating the account was lost.
+  const [mayExist, setMayExist] = useState(false);
   const {
     data: info,
     error,
@@ -47,7 +50,11 @@ function ConfirmSignup({ token }: { token: string }) {
   });
   const create = useMutation({
     mutationFn: () => verifySignup(token),
-    onSuccess: forgetLinkToken,
+    onError: (reason) => {
+      if (!(reason instanceof ApiError)) {
+        setMayExist(true);
+      }
+    },
     gcTime: 0,
   });
 
@@ -65,12 +72,21 @@ function ConfirmSignup({ token }: { token: string }) {
   if (isUnknownToken(refusal)) {
     return (
       <PublicLayout>
-        <PublicMessage
-          title={t("signup.badLinkTitle")}
-          description={t("signup.badLink")}
-          action={t("login.requestAccount")}
-          to="/signup"
-        />
+        {mayExist ? (
+          <PublicMessage
+            title={t("signup.maybeCreatedTitle")}
+            description={t("signup.maybeCreated")}
+            action={t("recover.title")}
+            to="/recover"
+          />
+        ) : (
+          <PublicMessage
+            title={t("signup.badLinkTitle")}
+            description={t("signup.badLink")}
+            action={t("login.requestAccount")}
+            to="/signup"
+          />
+        )}
       </PublicLayout>
     );
   }

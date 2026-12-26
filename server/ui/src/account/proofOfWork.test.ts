@@ -15,7 +15,7 @@ describe("solve", () => {
     ["test", "000000fb"],
     ["foo", "00000add"],
   ])("finds the solution for %s", async (email, solution_hex) => {
-    expect(await solve(challenge(0x003ff), email, signal)).toEqual({
+    expect(await solve(challenge(0x003ff), email, Infinity, signal)).toEqual({
       timestamp_hex: "0000000000000000",
       solution_hex,
     });
@@ -26,7 +26,7 @@ describe("solve", () => {
     const timestamp = decodeHex("0000019b2f3c4d5e");
     const mask = 0x8000_0fff;
     const email = "lena.fischer+ünï@example.com";
-    const solution = await solve({ nonce, mask, timestamp }, email, signal);
+    const solution = await solve({ nonce, mask, timestamp }, email, Infinity, signal);
     expect(solution?.timestamp_hex).toBe("0000019b2f3c4d5e");
     // WebCrypto is another implementation.
     const algorithm = { name: "HMAC", hash: "SHA-256" };
@@ -43,10 +43,9 @@ describe("solve", () => {
   it("lets the page do other things, and can be stopped", async () => {
     const controller = new AbortController();
     setTimeout(() => controller.abort(), 50);
-    await expect(solve(challenge(0xffff_ffff), "test", controller.signal)).rejects.toHaveProperty(
-      "name",
-      "AbortError",
-    );
+    await expect(
+      solve(challenge(0xffff_ffff), "test", Infinity, controller.signal),
+    ).rejects.toHaveProperty("name", "AbortError");
   });
 });
 
@@ -68,6 +67,21 @@ describe("solveChallenge", () => {
     masks.push("ffffffff", "000003ff");
     let time = 0;
     const now = vi.spyOn(performance, "now").mockImplementation(() => (time += 5));
+    expect(await solveChallenge("test", signal)).toHaveProperty("solution_hex", "000000fb");
+    expect(masks).toEqual([]);
+    now.mockRestore();
+  });
+
+  it("counts the time that it takes to get a challenge", async () => {
+    let time = 0;
+    const now = vi.spyOn(performance, "now").mockImplementation(() => (time += 5));
+    const { fetch } = globalThis;
+    vi.stubGlobal("fetch", async (...request: Parameters<typeof fetch>) => {
+      time += masks.length === 2 ? 20_000 : 10;
+      return fetch(...request);
+    });
+    // The first one could be solved, but the server might not accept that any more.
+    masks.push("00007fff", "000003ff");
     expect(await solveChallenge("test", signal)).toHaveProperty("solution_hex", "000000fb");
     expect(masks).toEqual([]);
     now.mockRestore();

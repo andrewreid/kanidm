@@ -21,7 +21,9 @@ export function changesOf({ values, canChange, customFields }: Profile, draft: D
   const changes: ProfileChanges = {};
   for (const attribute of ["name", "displayname"] as const) {
     const value = draft[attribute].trim();
-    if (canChange(attribute) && value !== values[attribute]) {
+    // What the user did not change can have spaces around it.
+    const isEdited = draft[attribute] !== values[attribute] && value !== values[attribute];
+    if (canChange(attribute) && isEdited) {
       changes[attribute] = value;
     }
   }

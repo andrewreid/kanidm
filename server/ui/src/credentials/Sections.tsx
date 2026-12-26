@@ -135,13 +135,13 @@ export function CredentialSections({ status, onOpen, onChange }: Props) {
           {sshKeys.length === 0 && <EmptyRow>{t("credentials.ssh.empty")}</EmptyRow>}
         </Section>
       )}
-      {isShown(policy.unixPassword, status.hasUnixPassword) && (
+      {isShown(policy.unixPassword, status.unixPassword !== null) && (
         <Section
           title={t("credentials.unix.title")}
           description={t("credentials.unix.description")}
           action={
             <>
-              {status.hasUnixPassword && (
+              {status.unixPassword && (
                 <RemoveButton
                   label={t("credentials.unix.remove")}
                   onRemove={() => onChange("unixpasswordremove")}
@@ -151,13 +151,13 @@ export function CredentialSections({ status, onOpen, onChange }: Props) {
                 <Button
                   variant="outline"
                   aria-label={
-                    status.hasUnixPassword
+                    status.unixPassword
                       ? t("credentials.unix.changeLabel")
                       : t("credentials.unix.setLabel")
                   }
                   onClick={() => onOpen("unixPassword")}
                 >
-                  {status.hasUnixPassword ? t("actions.change") : t("credentials.unix.set")}
+                  {status.unixPassword ? t("actions.change") : t("credentials.unix.set")}
                 </Button>
               )}
             </>
@@ -415,8 +415,8 @@ function RemoveButton({ label, onRemove }: { label: string; onRemove: () => Prom
     await onRemove();
     setIsBusy(false);
     if (document.activeElement === document.body) {
-      // The button is gone.
-      heading?.focus();
+      // The button is gone, and maybe everything else of its kind.
+      (heading?.isConnected ? heading : document.querySelector<HTMLElement>("h1"))?.focus();
     }
   };
   return (

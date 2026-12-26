@@ -1,9 +1,7 @@
-import { useState } from "react";
-import { linkToken } from "@/account/linkToken";
+import { useLinkToken } from "@/account/useLinkToken";
 import { SetCredentials } from "@/credentials/SetCredentials";
 
 /** Set credentials with a code from an administrator or an email, with or without a session. */
 export function ResetPage() {
-  const [code] = useState(() => linkToken("/ui/reset") ?? "");
-  return <SetCredentials initialCode={code} />;
+  return <SetCredentials initialCode={useLinkToken("/ui/reset") ?? ""} />;
 }

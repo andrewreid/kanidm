@@ -444,17 +444,24 @@ export function BackupCodesDialog({ editor, onClose }: DialogProps) {
       );
   }, [editor]);
   useEffect(begin, [begin]);
+  // The server shows the codes only once, so the user has to wait for them.
+  const isWaiting = !codes && error === null;
+  const close = () => {
+    if (!isWaiting) {
+      onClose();
+    }
+  };
 
   if (!codes) {
     return (
-      <PageDialog step="opening" title={t("credentials.backupCodes.listTitle")} onClose={onClose}>
+      <PageDialog step="opening" title={t("credentials.backupCodes.listTitle")} onClose={close}>
         {error === null ? (
           <output className="text-muted-foreground">{t("app.loading")}</output>
         ) : (
           <ErrorNote error={error} />
         )}
         <DialogActions>
-          <CancelButton onClick={onClose} />
+          <CancelButton onClick={close} disabled={isWaiting} />
           {error !== null && (
             <Button
               onClick={() => {

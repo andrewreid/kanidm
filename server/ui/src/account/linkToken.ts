@@ -2,6 +2,7 @@
 export type LinkPath = "/ui/reset" | "/ui/revoke" | "/ui/signup/verify";
 const PATHS: readonly string[] = ["/ui/reset", "/ui/revoke", "/ui/signup/verify"];
 
+/** Only until the page takes it. */
 let link: { path: string; token: string } | null = null;
 
 /**
@@ -20,12 +21,12 @@ export function takeLinkToken(
   }
 }
 
-/** The token that the page was opened with. It is lost when the page is reloaded. */
+/** The token that the page was opened with. */
 export function linkToken(path: LinkPath): string | null {
   return link?.path === path ? link.token : null;
 }
 
-/** The token was used, or doesn't work. */
+/** Nothing else can use the token from here on. */
 export function forgetLinkToken(): void {
   link = null;
 }

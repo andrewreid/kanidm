@@ -42,9 +42,9 @@ export interface ProfileValues {
 
 export interface Profile {
   values: ProfileValues;
-  /** Whether the caller can set and remove an attribute now. */
+  /** Whether the caller can see, set and remove an attribute now. */
   canChange: (attribute: string) => boolean;
-  /** The custom fields that have a value or that the caller can change, by the name. */
+  /** The custom fields that the caller can see, with or without a value, by the name. */
   customFields: CustomField[];
 }
 
@@ -53,7 +53,7 @@ const Person = v.pipe(
     name: v.string(),
     displayname: v.string(),
     mail: v.optional(v.array(v.object({ value: v.string(), primary: v.boolean() })), []),
-    extAccessCheck: v.object({ modifyPresent: Access, modifyRemove: Access }),
+    extAccessCheck: v.object({ search: Access, modifyPresent: Access, modifyRemove: Access }),
   }),
   v.rawTransform(({ dataset: { value }, addIssue, NEVER }): Profile => {
     const { name, displayname, mail, extAccessCheck, ...other } = value;
@@ -67,11 +67,12 @@ const Person = v.pipe(
         custom[attribute] = text;
       }
     }
-    const { modifyPresent, modifyRemove } = extAccessCheck;
+    const { search, modifyPresent, modifyRemove } = extAccessCheck;
+    // Without seeing the value, the caller would replace it unknowingly.
     const canChange = (attribute: string) =>
-      allows(modifyPresent, attribute) && allows(modifyRemove, attribute);
-    const changeable = modifyPresent === "all" ? [] : modifyPresent.filter(canChange);
-    const customFields = new Set([...Object.keys(custom), ...changeable].filter(isCustom));
+      [search, modifyPresent, modifyRemove].every((access) => allows(access, attribute));
+    const readable = search === "all" ? [] : search;
+    const customFields = new Set([...Object.keys(custom), ...readable].filter(isCustom));
     return {
       values: {
         name,

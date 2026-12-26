@@ -2,7 +2,6 @@ import { useEffect, useRef, useState, type SubmitEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { BackToSignIn } from "@/account/BackToSignIn";
 import { PublicMessage } from "@/account/PublicMessage";
-import { forgetLinkToken } from "@/account/linkToken";
 import { isCodeRefused, openWithCode } from "@/api/credentials";
 import { Field } from "@/components/Field";
 import { Button } from "@/components/ui/button";
@@ -31,19 +30,22 @@ export function SetCredentials({ initialCode, startsAtOnce = false }: Props) {
   // The editor keeps the first function that it gets.
   const latestCode = useRef(initialCode);
   const [hasLeft, setHasLeft] = useState(false);
-  const { editor, state } = useCredentialEditor(() => openWithCode(latestCode.current));
+  const [returns, setReturns] = useState(0);
+  const { editor, state } = useCredentialEditor(
+    () => openWithCode(latestCode.current),
+    () => {
+      // This can be somebody else, who must not get the code or use it by going back.
+      latestCode.current = "";
+      setCode("");
+      setReturns((count) => count + 1);
+    },
+  );
 
   useEffect(() => {
     if (startsAtOnce) {
       void editor.start();
     }
   }, [editor, startsAtOnce]);
-  const { name } = state;
-  useEffect(() => {
-    if (name === "saved") {
-      forgetLinkToken();
-    }
-  }, [name]);
 
   if (state.name === "open") {
     return (
@@ -90,6 +92,7 @@ export function SetCredentials({ initialCode, startsAtOnce = false }: Props) {
   return (
     <PublicLayout>
       <CodeForm
+        key={returns}
         initialCode={code}
         state={state}
         onSubmit={(value) => {

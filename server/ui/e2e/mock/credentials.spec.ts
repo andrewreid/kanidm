@@ -180,6 +180,26 @@ test("a new passkey", async ({ page, api }) => {
   ]);
 });
 
+test("the options for a new passkey", async ({ page, api }) => {
+  api.unlock();
+  await open(page);
+  await page.evaluate(() => {
+    navigator.credentials.create = async (options) => {
+      document.title = JSON.stringify(options?.publicKey);
+      throw new DOMException("Synthetic", "NotAllowedError");
+    };
+  });
+  await button(page, "Add passkey").click();
+  await field(page, "Name").fill("Phone");
+  await button(page, "Create passkey").click();
+  await expect(alert(page)).toHaveText("The passkey wasn't created. Try again.");
+  expect(JSON.parse(await page.title())).toMatchObject({
+    attestation: "direct",
+    attestationFormats: ["packed", "tpm"],
+    authenticatorSelection: { userVerification: "required" },
+  });
+});
+
 test("a passkey that can't be created or used", async ({ page, api }) => {
   api.unlock();
   await Authenticator.create(page);
@@ -336,6 +356,25 @@ test("backup codes", async ({ page, api }) => {
   await expect(button(page, "Create backup codes")).toBeVisible();
 });
 
+test("backup codes take a while", async ({ page, api }) => {
+  api.unlock();
+  await open(page);
+  const { promise, resolve } = Promise.withResolvers<void>();
+  api.credentials.answers.push(async (route) => {
+    await promise;
+    await unreachable(route);
+  });
+  await button(page, "Create backup codes").click();
+  // Closing now would lose them.
+  await expect(button(page, "Cancel")).toBeDisabled();
+  await page.keyboard.press("Escape");
+  await expect(dialog(page)).toBeVisible();
+  resolve();
+  await expect(alert(page)).toContainText("Can't reach the server");
+  await button(page, "Try again").click();
+  await expect(dialog(page).getByRole("listitem")).toHaveText(BACKUP_CODES);
+});
+
 test("a new SSH key", async ({ page, api }) => {
   api.unlock();
   api.credentials.saved.sshkeys = { laptop: SSH_KEY };
@@ -385,6 +424,48 @@ test("a change that fails", async ({ page, api }) => {
   await button(page, "Remove passkey MacBook").click();
   await expect(alert(page)).toHaveCount(0);
   await expect(section(page, "Passkeys")).toContainText("No passkeys yet.");
+});
+
+test("changes in progress can't be saved yet", async ({ page, api }) => {
+  api.unlock();
+  api.credentials.saved.sshkeys = { laptop: SSH_KEY };
+  await open(page);
+  await button(page, "Remove passkey MacBook").click();
+  await expect(button(page, "Save changes")).toBeEnabled();
+  const { promise, resolve } = Promise.withResolvers<void>();
+  api.credentials.answers.push(async (route) => {
+    await promise;
+    await unreachable(route);
+  });
+  await button(page, "Remove SSH key laptop").click();
+  await expect(button(page, "Save changes")).toBeDisabled();
+  resolve();
+  await expect(alert(page)).toContainText("Can't reach the server");
+
+  // The server did it, and only the answer was lost.
+  const status = { ...api.credentials.saved, passkeys: [], sshkeys: {}, dirty: true };
+  api.credentials.answers.push(json({ ...status, can_commit: true }));
+  await button(page, "Save changes").click();
+  await expect(alert(page)).toHaveText(
+    "Your last change went through after all. Check the changes, then save again.",
+  );
+  await expect(changes(page)).toContainText("1 passkey removed, 1 SSH key removed");
+  expect(api.credentials.requests.map(({ action }) => action)).not.toContain("_commit");
+  await button(page, "Save changes").click();
+  await expect(page.getByText("Credentials saved")).toBeVisible();
+});
+
+test("credentials that were changed elsewhere", async ({ page, api }) => {
+  api.unlock();
+  await open(page);
+  await button(page, "Remove passkey MacBook").click();
+  api.credentials.answers.push(json("cu0011credentialschanged", 409));
+  await button(page, "Save changes").click();
+  await expect(alert(page)).toHaveText(
+    "Your credentials were changed somewhere else, so your changes weren't saved. Start again.",
+  );
+  await button(page, "Start again").click();
+  await expect(button(page, "Remove passkey MacBook")).toBeVisible();
 });
 
 test.describe("rules for the account", () => {
@@ -502,6 +583,42 @@ test.describe("leaving", () => {
     await expectSignedIn(page);
     await expect.poll(() => api.credentials.requests.at(-1)?.action).toBe("_cancel");
     expect(api.credentials.saved.passkeys).toHaveLength(1);
+  });
+
+  test("signing out with changes", async ({ page, api }) => {
+    await open(page);
+    await button(page, "Remove passkey MacBook").click();
+    await expect(changes(page)).toBeVisible();
+    await button(page, "Sign out").click();
+    await expect(dialog(page)).toHaveAccessibleName("Discard your changes?");
+    await button(page, "Keep editing").click();
+    await expect(changes(page)).toBeVisible();
+
+    await button(page, "Sign out").click();
+    api.session = json({ state: "anonymous" });
+    await dialog(page).getByRole("button", { name: "Discard" }).click();
+    await expect(page.getByRole("heading", { level: 1 })).toHaveText("You're signed out");
+    await expect.poll(() => api.credentials.requests.at(-1)?.action).toBe("_cancel");
+  });
+
+  test("while the changes are saved", async ({ page, api }) => {
+    await open(page);
+    await button(page, "Remove passkey MacBook").click();
+    const { promise, resolve } = Promise.withResolvers<void>();
+    api.credentials.answers.push(async (route) => {
+      await promise;
+      await json(null)(route);
+    });
+    await button(page, "Save changes").click();
+    await expect(button(page, "Saving…")).toBeDisabled();
+    await page.getByRole("link", { name: "Applications" }).click();
+    await expect(dialog(page)).toHaveAccessibleName("Your changes are being saved");
+    await button(page, "Stay").click();
+    await page.getByRole("link", { name: "Applications" }).click();
+    await button(page, "Leave").click();
+    await expectSignedIn(page);
+    resolve();
+    expect(api.credentials.requests.map(({ action }) => action)).not.toContain("_cancel");
   });
 
   test("closing the page with changes", async ({ page }) => {
@@ -625,7 +742,7 @@ for (const colorScheme of ["light", "dark"] as const) {
       api.unlock();
       api.credentials.needsMfa = true;
       api.credentials.saved.sshkeys = { ["x".repeat(60)]: SSH_KEY };
-      api.credentials.saved.unixcred = {};
+      api.credentials.saved.unixcred = { uuid: "synthetic", type_: "Password" };
       await open(page);
       await button(page, "Remove authenticator Phone").click();
       await expect(changes(page)).toBeVisible();

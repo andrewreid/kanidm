@@ -2,7 +2,8 @@ import { useBlocker } from "@tanstack/react-router";
 import { useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
-import { ErrorNote } from "@/layout/Note";
+import { ErrorNote, Note } from "@/layout/Note";
+import { useLeaveGuard } from "@/session/leaveGuard";
 import type { CredentialEditor, EditorState } from "./CredentialEditor";
 import { CredentialSections, Requirement, type DialogName } from "./Sections";
 import type { Summary } from "./changes";
@@ -27,7 +28,7 @@ interface Props {
 /** Credentials that the user can change. Leaving asks before it loses any changes. */
 export function OpenEditor({ editor, state, onDiscard, children }: Props) {
   const { t } = useTranslation();
-  const { status, isSaving, error } = state;
+  const { status, isSaving, isPreparing, hasUnseenCodes, error } = state;
   const [dialog, setDialog] = useState<DialogName | "discard" | null>(null);
   const close = () => setDialog(null);
   const blocker = useBlocker({
@@ -35,6 +36,17 @@ export function OpenEditor({ editor, state, onDiscard, children }: Props) {
     enableBeforeUnload: () => status.isDirty,
     withResolver: true,
   });
+  // Signing out does not change the address, but also ends the editor.
+  const [signOut, setSignOut] = useState<(() => void) | null>(null);
+  useLeaveGuard(status.isDirty ? (leave) => setSignOut(() => leave) : null);
+  const isBlocked = blocker.status === "blocked";
+  const leave = isBlocked ? blocker.proceed : signOut;
+  const stay = () => {
+    setSignOut(null);
+    if (isBlocked) {
+      blocker.reset();
+    }
+  };
   return (
     <>
       {/* Nothing can change while the server saves. */}
@@ -48,6 +60,8 @@ export function OpenEditor({ editor, state, onDiscard, children }: Props) {
       </div>
       <Requirement warnings={status.warnings} />
       {error !== null && <ErrorNote error={error} />}
+      {hasUnseenCodes && <Note>{t("credentials.backupCodes.notShown")}</Note>}
+      {state.hasAnotherChange && <Note>{t("credentials.changes.another")}</Note>}
       {status.isDirty && (
         <div className="sticky bottom-4 flex flex-wrap items-center gap-3 rounded-xl border bg-card px-5 py-3.5 shadow-floating">
           <output className="flex-[1_1_12.5rem]">
@@ -59,7 +73,7 @@ export function OpenEditor({ editor, state, onDiscard, children }: Props) {
           </Button>
           <Button
             focusableWhenDisabled
-            disabled={isSaving || !status.canCommit}
+            disabled={isSaving || isPreparing || hasUnseenCodes || !status.canCommit}
             onClick={() => void editor.save()}
           >
             {isSaving ? t("actions.saving") : t("credentials.changes.save")}
@@ -69,14 +83,26 @@ export function OpenEditor({ editor, state, onDiscard, children }: Props) {
       {dialog && dialog !== "discard" && (
         <EditorDialog name={dialog} editor={editor} state={state} onClose={close} />
       )}
-      {(dialog === "discard" || blocker.status === "blocked") && (
+      {leave && isSaving && (
         <ConfirmDialog
+          key="saving"
+          title={t("credentials.leaveSaving.title")}
+          description={t("credentials.leaveSaving.description")}
+          action={t("credentials.leaveSaving.action")}
+          cancel={t("credentials.leaveSaving.stay")}
+          onClose={stay}
+          onConfirm={leave}
+        />
+      )}
+      {(leave || dialog === "discard") && !isSaving && (
+        <ConfirmDialog
+          key="discard"
           title={t("credentials.discard.title")}
           description={t("credentials.discard.description")}
           action={t("credentials.discard.action")}
           cancel={t("credentials.discard.keep")}
-          onClose={blocker.status === "blocked" ? blocker.reset : close}
-          onConfirm={blocker.status === "blocked" ? blocker.proceed : onDiscard}
+          onClose={leave ? stay : close}
+          onConfirm={leave ?? onDiscard}
         />
       )}
     </>
@@ -116,9 +142,7 @@ function EditorDialog({
           kind="unixpassword"
           username={status.spn}
           title={
-            status.hasUnixPassword
-              ? t("credentials.unix.changeTitle")
-              : t("credentials.unix.setTitle")
+            status.unixPassword ? t("credentials.unix.changeTitle") : t("credentials.unix.setTitle")
           }
         />
       );
@@ -195,6 +219,8 @@ export function useEndText(): (
         return t("credentials.timeout");
       case "linkTaken":
         return t("credentials.linkTaken");
+      case "changedElsewhere":
+        return t("credentials.changedElsewhere");
       case "unconfirmed":
         return t("credentials.unconfirmed");
     }

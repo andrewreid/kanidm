@@ -12,7 +12,7 @@ export function PublicMessage({
   title: string;
   description: string;
   action: string;
-  to?: "/login" | "/signup";
+  to?: "/login" | "/recover" | "/signup";
 }) {
   return (
     <Message title={title} description={<p>{description}</p>}>

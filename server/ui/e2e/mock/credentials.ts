@@ -1,4 +1,5 @@
 import type { Route } from "@playwright/test";
+import { randomUUID } from "node:crypto";
 import * as v from "valibot";
 
 type Handler = (route: Route) => Promise<void>;
@@ -16,9 +17,11 @@ export const SSH_KEY =
   "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f";
 
 const mfa = (totp: string[], backupCodes = 0) => ({
+  uuid: randomUUID(),
   type_: { PasswordMfa: [totp, [] as string[], backupCodes] as const },
 });
 interface Primary {
+  uuid: string;
   type_: "Password" | { PasswordMfa: readonly [string[], string[], number] };
 }
 
@@ -80,6 +83,7 @@ export class MockCredentials {
   /** The credential session, which ends after saving or if the user leaves. */
   #current: { token: string; status: Status } | null = null;
   #sessions = 0;
+  #hasExpired = false;
   readonly #json: Answer;
 
   constructor(json: Answer) {
@@ -96,6 +100,7 @@ export class MockCredentials {
   /** The credential session ends, as it does after 15 minutes. */
   expire(): void {
     this.#current = null;
+    this.#hasExpired = true;
   }
 
   handle: Handler = async (route) => {
@@ -146,10 +151,13 @@ export class MockCredentials {
   #withSession(token: string, answer: (status: Status) => Handler): Handler {
     return this.#current?.token === token
       ? answer(this.#current.status)
-      : this.#json("invalidstate", 409);
+      : this.#hasExpired
+        ? this.#json("sessionexpired", 401)
+        : this.#json("invalidstate", 409);
   }
 
   #open(): Handler {
+    this.#hasExpired = false;
     this.#sessions += 1;
     const token = `synthetic-session-${this.#sessions}`;
     this.#current = { token, status: structuredClone(this.saved) };
@@ -203,7 +211,8 @@ export class MockCredentials {
           const problems = ["addanotherwordortwo", "avoidyearsthatareassociatedwithyou"];
           return this.#json({ passwordquality: problems }, 400);
         }
-        status.primary = totp.length > 0 ? mfa(totp, backupCodes) : { type_: "Password" };
+        status.primary =
+          totp.length > 0 ? mfa(totp, backupCodes) : { uuid: randomUUID(), type_: "Password" };
         break;
       case "primaryremove":
         status.primary = null;
@@ -238,7 +247,8 @@ export class MockCredentials {
         return this.#addTotp(status, this.#label);
       case "totpremove": {
         const rest = totp.filter((label) => label !== value);
-        status.primary = rest.length > 0 ? mfa(rest, backupCodes) : { type_: "Password" };
+        status.primary =
+          rest.length > 0 ? mfa(rest, backupCodes) : { uuid: randomUUID(), type_: "Password" };
         break;
       }
       case "cancelmfareg":
@@ -283,7 +293,7 @@ export class MockCredentials {
         );
         break;
       case "unixpassword":
-        status.unixcred = { type_: "Password" };
+        status.unixcred = { uuid: randomUUID(), type_: "Password" };
         break;
       case "unixpasswordremove":
         status.unixcred = null;
@@ -317,7 +327,8 @@ function creationOptions() {
       challenge: "c3ludGhldGljLWNoYWxsZW5nZQ",
       pubKeyCredParams: [{ type: "public-key", alg: -7 }],
       timeout: 60_000,
-      attestation: "none",
+      attestation: "direct",
+      attestationFormats: ["packed", "tpm"],
       authenticatorSelection: {
         residentKey: "discouraged",
         requireResidentKey: false,

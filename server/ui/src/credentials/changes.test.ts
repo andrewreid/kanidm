@@ -11,11 +11,11 @@ const status: Status = {
   canCommit: true,
   isDirty: false,
   warnings: [],
-  primary: { totp: ["Phone"], securityKeys: [], backupCodes: 8 },
+  primary: { uuid: "a", totp: ["Phone"], securityKeys: [], backupCodes: 8 },
   passkeys: [{ uuid: "1", tag: "Laptop" }],
   attestedPasskeys: [],
   allowedDevices: [],
-  hasUnixPassword: true,
+  unixPassword: "b",
   sshKeys: { laptop: "ssh-ed25519 A" },
   policy: {
     primary: policy,
@@ -39,7 +39,7 @@ describe("summarise", () => {
         { uuid: "2", tag: "Laptop" },
         { uuid: "3", tag: "Phone" },
       ],
-      hasUnixPassword: false,
+      unixPassword: null,
       sshKeys: {},
     };
     expect(summarise(status, after, NOTHING_REPLACED)).toEqual([
@@ -56,11 +56,14 @@ describe("summarise", () => {
   it("knows what was replaced", () => {
     let replaced = addReplaced(NOTHING_REPLACED, { password: "a" });
     replaced = addReplaced(replaced, "backupcodegenerate");
-    replaced = addReplaced(replaced, { unixpassword: "a" });
     const kinds = (after: Status) => summarise(status, after, replaced).map(({ kind }) => kind);
-    expect(kinds(status)).toEqual(["passwordChanged", "backupCodesCreated", "unixPasswordChanged"]);
+    expect(kinds({ ...status, unixPassword: "c" })).toEqual([
+      "passwordChanged",
+      "backupCodesCreated",
+      "unixPasswordChanged",
+    ]);
     // They were removed again.
-    expect(kinds({ ...status, primary: null, hasUnixPassword: false })).toEqual([
+    expect(kinds({ ...status, primary: null, unixPassword: null })).toEqual([
       "passwordRemoved",
       "totpRemoved",
       "backupCodesRemoved",

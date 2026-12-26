@@ -346,7 +346,7 @@ class MockProfile {
         extAccessCheck: {
           ident: ALICE.uuid,
           delete: false,
-          search: "Grant",
+          search: { Allow: [...Object.keys(this.values), ...this.changeable] },
           modifyPresent: access,
           modifyRemove: access,
         },
@@ -441,7 +441,8 @@ export class MockApi {
   }
 
   async start(page: Page) {
-    await page.route(/^[^?]*\/(?:scim\/)?v1\//, async (route, request) => {
+    // For every tab.
+    await page.context().route(/^[^?]*\/(?:scim\/)?v1\//, async (route, request) => {
       const { pathname } = new URL(request.url());
       if (
         pathname.startsWith(`/v1/person/${ALICE.uuid}/`) ||

@@ -264,6 +264,7 @@ function MailFields({
                 <input
                   type="radio"
                   name="main-mail"
+                  aria-label={t("profile.mainMailNumber", { number: index + 1 })}
                   checked={primary}
                   onChange={() =>
                     onChange(mail.map((other) => ({ ...other, primary: other.id === id })))
