@@ -795,7 +795,8 @@ Administration is delivered in four parts. Each has its own contract, and its se
 {
   "person": { "view": true, "create": true },
   "group": { "view": true, "create": false },
-  "oauth2_client": { "view": false, "create": false }
+  "oauth2_client": { "view": false, "create": false },
+  "service_account": { "view": false, "create": false }
 }
 ```
 
@@ -977,6 +978,57 @@ These currently return `500`. Their JSON form does not change unless stated:
 | `invalidattribute` of `image`      | `400`      | The image is not acceptable. This was `invalidrequeststate` |
 
 The error for an image also applies to the content of the image of the site, at `/v1/domain/_image`.
+
+### Service accounts
+
+A service account is for software and not for a person. Software signs in as one with an API token.
+
+| Endpoint                                                | Purpose                                              | New |
+| ------------------------------------------------------- | ---------------------------------------------------- | --- |
+| `GET /scim/v1/ServiceAccount`                           | List or search the service accounts that a user sees | Yes |
+| `GET /scim/v1/ServiceAccount/{id}`                      | One service account, with a summary of its tokens    | Yes |
+| `POST /scim/v1/ServiceAccount`                          | Create a service account, and return it              | Yes |
+| `PUT /scim/v1/Entry`                                    | Change the details                                   |     |
+| `DELETE /scim/v1/Entry/{id}`                            | Move a service account to the recycle bin            |     |
+| `POST /v1/service_account/{id}/_api_token`              | Create a token, and return it                        |     |
+| `DELETE /v1/service_account/{id}/_api_token/{token_id}` | Revoke a token                                       |     |
+
+- These endpoints follow the rules for [people and groups](#people-and-groups). The body for creating a service account
+  has `name`, `displayname` and `entry_managed_by`. `create` of `service_account` is `true` if the user can create one
+  with these three.
+- `api_token_session` has the tokens of an account. Each has an `id`, `label`, `issuedBy`, `issuedAt`, `scope`, which is
+  `read_only` or `read_write`, and `expires` unless it never expires. It never contains the token itself.
+- The body for creating a token has `label`, `expiry` in seconds since 1970 or `null`, `read_write`, and `compact` for a
+  token of at most 128 characters.
+- The default access controls separate two tasks. Administrators of service accounts create and delete them, change who
+  manages them, and revoke tokens. Only whoever manages an account, which is one person or the members of one group, can
+  create tokens and set when the account is valid. An administrator can still get there by making themself the manager.
+  Applications are service accounts too, and their administrators can create tokens for them.
+
+#### Pages
+
+`/ui/service-accounts` lists the accounts, and `/ui/service-accounts/{uuid}` shows one. They follow the rules for
+[people and groups](#pages), and in addition:
+
+- The client requires a manager for a new account, and does not remove one, because nobody could create tokens
+  otherwise.
+- If a user who can't create tokens unlocks editing, the page names who manages the account.
+- A new token is shown once, and kept only in the memory of the page while it is shown. The client never logs it or puts
+  it in an address.
+- If the answer to creating a token is lost, the client says that the token can exist, and that it then has to be
+  revoked because nobody has seen it. It does not send the request again by itself. The user can't leave the page while
+  they wait for the answer.
+- The client asks for a label and does not offer a time in the past. The server accepts an empty label and a past time.
+  It also accepts any kind of entry as the manager, although only a person, a service account or the members of a group
+  can use this.
+- An expired token stays in the list until somebody revokes it.
+- The server accepts a token for five minutes after creating it, even if it has been revoked, because other servers may
+  not know it yet. This does not apply to short tokens. The client says so when the user revokes a new token.
+- A short token only has the ID of the token. Other servers accept it once they have received the change, for which the
+  client allows five minutes.
+- The accounts that came with the server are in the list if the user can see them. Their names can't change, and they
+  can't be deleted.
+- These stay in the command line tool: generated passwords, SSH keys, the UNIX account and sessions.
 
 ## Custom person fields
 
@@ -1173,6 +1225,8 @@ Slice 5 requires tests for:
 - filters that begin with a group or `not`, and deeply nested filters
 - the errors that no longer return `500`, and dates with another time zone
 - creating a reset link with editing locked, and for an account whose credentials the user can't reset
+- API tokens: creating one as an administrator who doesn't manage the account and as a manager, using it, revoking it,
+  and using it outside of the time in which the account is valid
 
 Later slices require tests for:
 
