@@ -25,6 +25,7 @@ use uuid::Uuid;
 include!("../opt/kanidm.rs");
 
 mod common;
+mod dcr;
 mod domain;
 mod graph;
 mod group;

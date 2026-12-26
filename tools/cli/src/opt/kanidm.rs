@@ -1,6 +1,7 @@
 use clap::{builder::PossibleValue, Args, Subcommand, ValueEnum};
 use kanidm_proto::constants::CLIENT_TOKEN_CACHE;
 use kanidm_proto::internal::ImageType;
+use kanidm_proto::oauth2_registration::{Cursor, DynamicProfile};
 use kanidm_proto::scim_v1::{
     ScimAsymmetricAlg,
     ScimFilter
@@ -993,8 +994,112 @@ pub enum ApplicationOpt {
     },
 }
 
+fn parse_dcr_profile(value: &str) -> Result<DynamicProfile, &'static str> {
+    DynamicProfile::parse(value).ok_or("expected interactive or background_dpop")
+}
+
+fn parse_dcr_cursor(value: &str) -> Result<Cursor, &'static str> {
+    let invalid = "expected three UUIDs in the form REGISTRATION,PERSON,GRANT";
+    let mut fields = value.split(',');
+    let mut next_uuid = || fields.next().and_then(|field| field.parse().ok()).ok_or(invalid);
+    let registration = next_uuid()?;
+    let person = next_uuid()?;
+    let grant = next_uuid()?;
+    if fields.next().is_some() {
+        return Err(invalid);
+    }
+    Ok(Cursor {
+        registration,
+        person,
+        grant,
+    })
+}
+
+#[derive(Debug, Subcommand, Clone)]
+pub enum DcrOpt {
+    /// Show the current policy and generation for a resource server
+    Status { resource_server: String },
+    /// List observed grants and registration totals on the answering replica
+    Grants {
+        resource_server: String,
+        /// Filter by registration UUID
+        #[arg(long)]
+        registration: Option<Uuid>,
+        /// Filter by person UUID. Omit for a registration-wide revocation review
+        #[arg(long)]
+        person: Option<Uuid>,
+        /// Include blocked, expired and revoked records that are still retained
+        #[arg(long)]
+        include_inactive: bool,
+        /// Continue with the next cursor from the previous page using the same filters
+        #[arg(long, value_name = "REGISTRATION,PERSON,GRANT", value_parser = parse_dcr_cursor)]
+        after: Option<Cursor>,
+        /// Maximum number of grants in this page
+        #[arg(long, default_value_t = 100, value_parser = clap::value_parser!(u8).range(1..=100))]
+        limit: u8,
+    },
+    /// Enable an explicit policy. Eligibility is empty unless you supply eligible UUIDs
+    Enable {
+        resource_server: String,
+        /// Allowed profile. Repeat for both interactive and background_dpop
+        #[arg(long = "profile", required = true, value_parser = parse_dcr_profile)]
+        profiles: Vec<DynamicProfile>,
+        /// Allowed scope. Repeat for each scope
+        #[arg(long = "scope", required = true, value_parser = clap::builder::NonEmptyStringValueParser::new())]
+        scopes: Vec<String>,
+        /// Eligible person or group UUID. Repeat for each entry
+        #[arg(long = "eligible")]
+        eligible: Vec<Uuid>,
+    },
+    /// Replace the scope allowlist in the reviewed policy generation
+    SetScopes {
+        resource_server: String,
+        /// Policy generation from status
+        #[arg(long)]
+        generation: Uuid,
+        /// Allowed scope in the replacement list. Repeat for each scope
+        #[arg(long = "scope", required = true, value_parser = clap::builder::NonEmptyStringValueParser::new())]
+        scopes: Vec<String>,
+    },
+    /// Add or remove eligible people and groups in the reviewed generation
+    #[command(group(clap::ArgGroup::new("eligibility_change").args(["add", "remove"]).required(true).multiple(true)))]
+    UpdateEligible {
+        resource_server: String,
+        /// Policy generation from status
+        #[arg(long)]
+        generation: Uuid,
+        /// Person or group UUID to add. Repeat for each entry
+        #[arg(long)]
+        add: Vec<Uuid>,
+        /// Person or group UUID to remove. Repeat for each entry
+        #[arg(long)]
+        remove: Vec<Uuid>,
+    },
+    /// Disable the reviewed policy generation and end its outstanding dynamic grants
+    Disable {
+        resource_server: String,
+        /// Policy generation from status
+        #[arg(long)]
+        generation: Uuid,
+    },
+    /// Revoke the exact set of reviewed open grants for one registration
+    #[command(long_about = "Revoke the exact set of reviewed open grants for one registration. Before submitting, list every page of `grants RESOURCE_SERVER --registration UUID --include-inactive` without a person filter. Supply the UUIDs of all pending, active and blocked grants. The registration remains eligible for fresh authorisation.")]
+    RevokeRegistration {
+        resource_server: String,
+        /// Registration UUID from the grant inventory
+        #[arg(long)]
+        registration: Uuid,
+        /// Reviewed open grant UUID. Repeat for each reviewed grant
+        #[arg(long = "reviewed-grant", required = true)]
+        reviewed_grants: Vec<Uuid>,
+    },
+}
+
 #[derive(Debug, Subcommand, Clone)]
 pub enum Oauth2Opt {
+    /// Administer experimental OAuth2 dynamic client registration
+    #[command(subcommand)]
+    Dcr(DcrOpt),
     #[clap(name = "list")]
     /// List all configured oauth2 clients
     List,

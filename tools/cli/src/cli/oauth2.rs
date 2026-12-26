@@ -8,6 +8,7 @@ use std::{fs::read, process::exit};
 impl Oauth2Opt {
     pub async fn exec(&self, opt: KanidmClientParser) {
         match self {
+            Oauth2Opt::Dcr(command) => command.exec(&opt).await,
             #[cfg(feature = "dev-oauth2-device-flow")]
             Oauth2Opt::DeviceFlowDisable(nopt) => {
                 // TODO: finish the CLI bits for DeviceFlowDisable
