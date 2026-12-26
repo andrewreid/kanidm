@@ -47,11 +47,16 @@ use uri::{OAUTH2_TOKEN_ENDPOINT, OAUTH2_TOKEN_INTROSPECT_ENDPOINT, OAUTH2_TOKEN_
 
 // == Oauth2 Configuration Endpoints ==
 
-/// Get a filter matching a given OAuth2 Resource Server
-pub(crate) fn oauth2_id(rs_name: &str) -> Filter<FilterInvalid> {
+/// Get a filter matching a given OAuth2 Resource Server, by its name or UUID. No name has the form of
+/// a UUID.
+pub(crate) fn oauth2_id(id: &str) -> Filter<FilterInvalid> {
+    let id = match Uuid::parse_str(id) {
+        Ok(uuid) => f_eq(Attribute::Uuid, PartialValue::Uuid(uuid)),
+        Err(_) => f_eq(Attribute::Name, PartialValue::new_iname(id)),
+    };
     filter_all!(f_and!([
         f_eq(Attribute::Class, EntryClass::OAuth2ResourceServer.into()),
-        f_eq(Attribute::Name, PartialValue::new_iname(rs_name))
+        id
     ]))
 }
 

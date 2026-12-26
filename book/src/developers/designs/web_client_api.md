@@ -794,7 +794,8 @@ Administration is delivered in four parts. Each has its own contract, and its se
 ```json
 {
   "person": { "view": true, "create": true },
-  "group": { "view": true, "create": false }
+  "group": { "view": true, "create": false },
+  "oauth2_client": { "view": false, "create": false }
 }
 ```
 
@@ -895,6 +896,87 @@ These currently return `500`. Their JSON form does not change:
 | `notauthorised`                      | `403`      | The user can't reset the credentials of this account |
 
 A date with a time zone other than UTC is now stored in UTC, as dates from other sources are.
+
+### OAuth2 clients
+
+| Endpoint                                                            | Purpose                                          | New |
+| ------------------------------------------------------------------- | ------------------------------------------------ | --- |
+| `GET /scim/v1/OAuth2Service`                                        | List or search the clients that the user sees    |     |
+| `GET /scim/v1/OAuth2Service/{id}`                                   | One client                                       | Yes |
+| `POST /scim/v1/OAuth2Service/_basic`, `/_public`                    | Create a confidential or public client           | Yes |
+| `PUT /scim/v1/Entry`                                                | Change the details and settings                  |     |
+| `DELETE /scim/v1/Entry/{id}`                                        | Move a client to the recycle bin                 |     |
+| `POST`, `DELETE /v1/oauth2/{id}/_attr/oauth2_rs_origin`             | Add or remove redirect addresses                 |     |
+| `GET /v1/oauth2/{id}/_basic_secret`                                 | Show the client secret                           |     |
+| `DELETE /v1/oauth2/{id}/_attr/oauth2_rs_basic_secret`               | Replace the client secret                        |     |
+| `GET`, `POST`, `DELETE /v1/oauth2/{id}/_image`                      | Show, set or remove the image                    |     |
+| `POST`, `DELETE /v1/oauth2/{id}/_scopemap/{group}`                  | Choose who can sign in, and with which scopes    |     |
+| `POST`, `DELETE /v1/oauth2/{id}/_sup_scopemap/{group}`              | Give members of a group extra scopes             |     |
+| `POST /v1/oauth2/{id}/_claimmap/{claim}`                            | Set the format of an extra claim                 |     |
+| `POST`, `DELETE /v1/oauth2/{id}/_claimmap/{claim}/{group}`          | Give members of a group values of an extra claim |     |
+| `POST /v1/oauth2/{id}/_attr/key_action_rotate`, `key_action_revoke` | Replace the keys at a time, or revoke one        |     |
+
+- `{id}` is a UUID or name. The `/v1/oauth2` endpoints only accepted a name, which could belong to another client by the
+  time that a request arrives. The web client always uses the UUID.
+- `GET /scim/v1/OAuth2Service/{id}` returns `404` for an entry of another type, or one that the user can't see.
+- Creating a client works as for [people and groups](#people-and-groups). The body has `name`, `displayname` and
+  `oauth2_rs_origin_landing`. The type is chosen once and can't change, because the server treats the two differently
+  from the start.
+- `create` of `oauth2_client` is `true` if the user can create either type. `view` does not count clients that the user
+  can see only because they can sign in to them.
+- The endpoints that give scopes and claims accept only a group. For any other entry, they return `404` as for a name
+  that doesn't exist, if the user can change the client. Before, they accepted it, and it had no effect.
+- Adding and removing one address, group or claim at a time does not undo what another administrator changes meanwhile.
+- The client sets the format of a claim before it adds the first group. If the second request fails, the claim has no
+  values, so that no application receives it and no page shows it. If another administrator removes a claim from the
+  same client between the two, the new claim is a list. The page then shows this.
+
+#### Pages
+
+`/ui/oauth2-clients` lists the clients, and `/ui/oauth2-clients/{uuid}` shows one. They follow the rules for
+[people and groups](#pages), and in addition:
+
+- The search covers the name and the display name. The server can't search in addresses.
+- The client secret is only requested when the user asks for it. It is kept in the memory of the page while it is shown,
+  and never logged or put in an address. Showing it does not need editing to be unlocked, because the server lets every
+  user who may read the secret do so with any session. Replacing it does.
+- After replacing the secret, the client requests the new one. If only that fails, the old secret no longer works, and
+  the client says so. If the answer to replacing it is lost, the client says that the secret can have changed.
+- The setting for the token signature is `oauth2_id_token_algorithm`, with `ES256` or `RS256`. The server ignores the
+  older `oauth2_jwt_legacy_crypto_enable`.
+- Redirect addresses always have to match exactly. The home page is one of them. If any address uses `https`, the server
+  refuses to redirect to `http` ones except on the same device. The client does not add those, and marks any that the
+  server now refuses. It does not add addresses with a fragment either, because the server ignores that part. The home
+  page can have either, because people also open it from their applications page. The list shows addresses without their
+  fragment.
+- A user can open the page of a client that they can sign in to. It says which parts they don't have permission to see.
+- A user who can't see groups can still give access to one by its exact name. The server names the groups that a client
+  already has.
+- The server gives a replaced key the same status as the one in use, since it chooses by the time from which they are
+  valid. The client works out which one is in use, for each purpose. To replace keys now, it sends a time in the past,
+  for which the server uses its own clock.
+- The addresses for connecting an application use the origin of the page, which has to be the configured origin of the
+  server.
+- The server writes some claims itself, such as `name`. The client does not add claims with these names, because the
+  token would contain them twice. The server gives the scopes `groups` and `ssh_publickeys` precedence over a claim with
+  the same name.
+- A refresh token has to work for some time, so the client does not offer `0`.
+- These stay in the command line tool: tags, which the web client does not use, RFC 9068 tokens, which are deprecated,
+  and the device flow, which is only in development builds. The setting for strict redirect addresses has no effect.
+
+#### Errors
+
+These currently return `500`. Their JSON form does not change unless stated:
+
+| Error                              | New status | Meaning                                                     |
+| ---------------------------------- | ---------- | ----------------------------------------------------------- |
+| `sc0005boolsyntaxinvalid`          | `400`      | A setting is neither on nor off                             |
+| `sc0006uint32syntaxinvalid`        | `400`      | A number is out of range                                    |
+| `sc0007urlsyntaxinvalid`           | `400`      | An address is not valid                                     |
+| `sc0035asymmetricalgsyntaxinvalid` | `400`      | An algorithm is not known                                   |
+| `invalidattribute` of `image`      | `400`      | The image is not acceptable. This was `invalidrequeststate` |
+
+The error for an image also applies to the content of the image of the site, at `/v1/domain/_image`.
 
 ## Custom person fields
 

@@ -136,11 +136,15 @@ impl IntoResponse for WebError {
                     | OperationError::Plugin(PluginError::ReferentialIntegrity(_))
                     | OperationError::ResourceLimit
                     | OperationError::SC0003MailSyntaxInvalid
+                    | OperationError::SC0005BoolSyntaxInvalid
+                    | OperationError::SC0006Uint32SyntaxInvalid
+                    | OperationError::SC0007UrlSyntaxInvalid
                     | OperationError::SC0010DateTimeSyntaxInvalid
                     | OperationError::SC0016InameSyntaxInvalid
                     | OperationError::SC0026Utf8SyntaxInvalid
                     | OperationError::SC0027ClassSetInvalid
                     | OperationError::SC0029PaginationOutOfBounds
+                    | OperationError::SC0035AsymmetricAlgSyntaxInvalid
                     | OperationError::VL0001ValueSshPublicKeyString => {
                         (StatusCode::BAD_REQUEST, None)
                     }

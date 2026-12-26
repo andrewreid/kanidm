@@ -1,4 +1,4 @@
-//! Tests of the endpoints that the web client administers people and groups with.
+//! Tests of the endpoints that the web client administers entries with.
 
 use crate::testkit::session::{create_person, recorded_sessions, Browser, SAME_ORIGIN};
 use kanidm_client::{KanidmClient, StatusCode};
@@ -111,19 +111,28 @@ impl<'a> Administrator<'a> {
 const NO_ACCESS: (bool, bool) = (false, false);
 const ALL_ACCESS: (bool, bool) = (true, true);
 
-fn access(person: (bool, bool), group: (bool, bool)) -> Value {
+fn access(person: (bool, bool), group: (bool, bool), oauth2_client: (bool, bool)) -> Value {
     json!({
         "person": { "view": person.0, "create": person.1 },
-        "group": { "view": group.0, "create": group.1 }
+        "group": { "view": group.0, "create": group.1 },
+        "oauth2_client": { "view": oauth2_client.0, "create": oauth2_client.1 }
+    })
+}
+
+fn wiki() -> Value {
+    json!({
+        "name": "wiki",
+        "displayname": "Team Wiki",
+        "oauth2_rs_origin_landing": "https://wiki.example.com"
     })
 }
 
 #[kanidmd_testkit::test]
 async fn test_administration_of_nothing(rsclient: &KanidmClient) {
     let mut user = Administrator::new(rsclient, &[]).await;
-    assert_eq!(user.access().await, access(NO_ACCESS, NO_ACCESS));
+    assert_eq!(user.access().await, access(NO_ACCESS, NO_ACCESS, NO_ACCESS));
     user.unlock().await;
-    assert_eq!(user.access().await, access(NO_ACCESS, NO_ACCESS));
+    assert_eq!(user.access().await, access(NO_ACCESS, NO_ACCESS, NO_ACCESS));
 
     // The user sees only themself.
     assert_eq!(
@@ -136,6 +145,8 @@ async fn test_administration_of_nothing(rsclient: &KanidmClient) {
             json!({ "name": "lena", "displayname": "Lena" }),
         ),
         ("/scim/v1/Group", json!({ "name": "team" })),
+        ("/scim/v1/OAuth2Service/_basic", wiki()),
+        ("/scim/v1/OAuth2Service/_public", wiki()),
     ] {
         let (status, body) = user.post(path, body).await;
         assert_eq!(status, StatusCode::FORBIDDEN);
@@ -148,6 +159,8 @@ async fn test_administration_of_nothing(rsclient: &KanidmClient) {
         "/scim/v1/Person",
         "/scim/v1/Group",
         "/scim/v1/Group/idm_admins",
+        "/scim/v1/OAuth2Service",
+        "/scim/v1/OAuth2Service/wiki",
     ] {
         let response = user.browser.send(Method::GET, path, None).await;
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{path}");
@@ -180,7 +193,10 @@ async fn test_administration_of_people(rsclient: &KanidmClient) {
         created["class"],
         json!(["account", "memberof", "object", "person"])
     );
-    assert_eq!(user.access().await, access(ALL_ACCESS, NO_ACCESS));
+    assert_eq!(
+        user.access().await,
+        access(ALL_ACCESS, NO_ACCESS, NO_ACCESS)
+    );
 
     let path = format!("/scim/v1/Person/{}", created["id"].as_str().expect("No id"));
     let (status, person) = user.get(&path).await;
@@ -260,7 +276,10 @@ async fn test_administration_of_people(rsclient: &KanidmClient) {
 #[kanidmd_testkit::test]
 async fn test_administration_of_groups(rsclient: &KanidmClient) {
     let mut user = Administrator::new(rsclient, &["idm_group_admins"]).await;
-    assert_eq!(user.access().await, access(NO_ACCESS, ALL_ACCESS));
+    assert_eq!(
+        user.access().await,
+        access(NO_ACCESS, ALL_ACCESS, NO_ACCESS)
+    );
 
     let ops = json!({ "name": "operations", "description": "Runs the Servers" });
     assert_eq!(
@@ -336,7 +355,10 @@ async fn test_administration_credential_reset(rsclient: &KanidmClient) {
         .idm_person_account_create("lena", "Lena")
         .await
         .expect("Failed to create the person");
-    assert_eq!(user.access().await, access((true, false), NO_ACCESS));
+    assert_eq!(
+        user.access().await,
+        access((true, false), NO_ACCESS, NO_ACCESS)
+    );
 
     let reset = "/v1/person/lena/_credential/_update_intent/3600";
     let (status, body) = user.get(reset).await;
@@ -356,4 +378,278 @@ async fn test_administration_credential_reset(rsclient: &KanidmClient) {
     let (status, body) = user.get(reset).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     assert_eq!(body, "notauthorised");
+}
+
+#[kanidmd_testkit::test]
+async fn test_administration_of_oauth2_clients(rsclient: &KanidmClient) {
+    let mut user = Administrator::new(rsclient, &["idm_oauth2_admins"]).await;
+    // There are none yet.
+    assert_eq!(
+        user.access().await,
+        access(NO_ACCESS, NO_ACCESS, (false, true))
+    );
+    let create = "/scim/v1/OAuth2Service/_basic";
+    assert_eq!(
+        user.post(create, wiki()).await.0,
+        StatusCode::FORBIDDEN,
+        "Editing is locked"
+    );
+
+    user.unlock().await;
+    let (status, created) = user.post(create, wiki()).await;
+    assert_eq!(status, StatusCode::OK, "{created}");
+    assert_eq!(
+        created["oauth2_rs_origin_landing"],
+        "https://wiki.example.com/"
+    );
+    let has_class = |entry: &Value, class: &str| {
+        entry["class"]
+            .as_array()
+            .expect("No classes")
+            .contains(&json!(class))
+    };
+    assert!(has_class(&created, "oauth2_resource_server_basic"));
+    let (status, app) = user
+        .post(
+            "/scim/v1/OAuth2Service/_public",
+            json!({
+                "name": "notes",
+                "displayname": "Notes",
+                "oauth2_rs_origin_landing": "https://notes.example.com"
+            }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{app}");
+    assert!(has_class(&app, "oauth2_resource_server_public"));
+    assert_eq!(
+        user.access().await,
+        access(NO_ACCESS, NO_ACCESS, ALL_ACCESS)
+    );
+    assert_eq!(
+        user.list(
+            "/scim/v1/OAuth2Service",
+            r#"name co "wiki" or displayname co "TEAM""#
+        )
+        .await,
+        ["wiki"]
+    );
+
+    let (status, body) = user.post(create, wiki()).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(body["conflicting_attributes"]
+        .as_array()
+        .expect("No attributes")
+        .contains(&json!("name")));
+    let mut invalid = wiki();
+    invalid["oauth2_rs_origin_landing"] = json!("wiki");
+    let (status, body) = user.post(create, invalid).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body, "sc0007urlsyntaxinvalid");
+
+    let id = created["id"].as_str().expect("No id");
+    let path = format!("/scim/v1/OAuth2Service/{id}");
+    let api = format!("/v1/oauth2/{id}");
+    let (status, client) = user.get(&format!("{path}?extAccessCheck=true")).await;
+    assert_eq!(status, StatusCode::OK);
+    for (allowed, attribute) in [
+        ("modifyPresent", "oauth2_rs_scope_map"),
+        ("modifyPresent", "oauth2_consent_prompt_enable"),
+        ("modifyPresent", "key_action_rotate"),
+        ("modifyPresent", "key_action_revoke"),
+        ("modifyRemove", "oauth2_rs_basic_secret"),
+        ("search", "oauth2_rs_basic_secret"),
+        ("search", "key_internal_data"),
+    ] {
+        assert!(
+            client["extAccessCheck"][allowed]["Allow"]
+                .as_array()
+                .expect("Not a list")
+                .contains(&json!(attribute)),
+            "{allowed} {attribute}"
+        );
+    }
+    // The secret is only in the answer to a request for it.
+    assert!(client.get("oauth2_rs_basic_secret").is_none());
+
+    // A person is not a client.
+    let person = format!("/scim/v1/OAuth2Service/{NOT_ADMIN_TEST_USERNAME}");
+    assert_eq!(user.get(&person).await.0, StatusCode::NOT_FOUND);
+
+    // Settings.
+    let (status, client) = user
+        .put(json!({
+            "id": id,
+            "oauth2_prefer_short_username": true,
+            "oauth2_consent_prompt_enable": false,
+            "oauth2_refresh_token_expiry": 7200
+        }))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{client}");
+    assert_eq!(client["oauth2_prefer_short_username"], true);
+    assert_eq!(client["oauth2_consent_prompt_enable"], false);
+    assert_eq!(client["oauth2_refresh_token_expiry"], 7200);
+    for (attribute, value, error) in [
+        (
+            "oauth2_prefer_short_username",
+            json!("yes"),
+            "sc0005boolsyntaxinvalid",
+        ),
+        (
+            "oauth2_refresh_token_expiry",
+            json!(-1),
+            "sc0006uint32syntaxinvalid",
+        ),
+    ] {
+        let (status, body) = user.put(json!({ "id": id, attribute: value })).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(body, error);
+    }
+
+    // The other endpoints accept the UUID.
+    let ok = |(status, body): (StatusCode, Value)| assert_eq!(status, StatusCode::OK, "{body}");
+    let address = json!(["https://wiki.example.com/callback"]);
+    ok(user
+        .post(&format!("{api}/_attr/oauth2_rs_origin"), address)
+        .await);
+    ok(user
+        .post(&format!("{api}/_scopemap/test_group"), json!(["openid"]))
+        .await);
+    ok(user
+        .post(&format!("{api}/_sup_scopemap/test_group"), json!(["admin"]))
+        .await);
+    // The format is set before the first value.
+    ok(user
+        .post(&format!("{api}/_claimmap/role"), json!("csv"))
+        .await);
+    assert!(user
+        .get(&path)
+        .await
+        .1
+        .get("oauth2_rs_claim_map")
+        .is_none_or(|claims| claims == &json!([])));
+    ok(user
+        .post(
+            &format!("{api}/_claimmap/role/test_group"),
+            json!(["editor"]),
+        )
+        .await);
+    let (_, client) = user.get(&path).await;
+    assert_eq!(
+        client["oauth2_rs_origin"],
+        json!(["https://wiki.example.com/callback"])
+    );
+    // This user can't see the group itself.
+    let group = &client["oauth2_rs_scope_map"][0];
+    assert_eq!(group["group"], "test_group@localhost");
+    assert_eq!(group["scopes"], json!(["openid"]));
+    let group = group["groupUuid"].as_str().expect("No group");
+    assert_eq!(
+        client["oauth2_rs_sup_scope_map"][0]["scopes"],
+        json!(["admin"])
+    );
+    let claim = &client["oauth2_rs_claim_map"][0];
+    assert_eq!(claim["claim"], "role");
+    assert_eq!(claim["joinChar"], ",");
+    assert_eq!(claim["values"], json!(["editor"]));
+    let (status, _) = user
+        .post(&format!("{api}/_scopemap/no_such_group"), json!(["openid"]))
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    // Only a group has members to give access to.
+    for (map, value) in [
+        ("_scopemap", "openid"),
+        ("_sup_scopemap", "admin"),
+        ("_claimmap/role", "editor"),
+    ] {
+        let (status, body) = user
+            .post(&format!("{api}/{map}/{id}"), json!([value]))
+            .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(body, "nomatchingentries");
+    }
+    assert_eq!(user.get(&path).await.1, client);
+    // A user who can't change the client does not learn which entries are groups.
+    let locked = user
+        .browser
+        .cookie_login(NOT_ADMIN_TEST_USERNAME, NOT_ADMIN_TEST_PASSWORD)
+        .await;
+    let unlocked = std::mem::replace(&mut user.bearer, locked);
+    for target in ["test_group", id] {
+        let (status, _) = user
+            .post(&format!("{api}/_scopemap/{target}"), json!(["openid"]))
+            .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+    }
+    user.bearer = unlocked;
+    ok(user
+        .send(Method::DELETE, &format!("{api}/_scopemap/{group}"), None)
+        .await);
+    assert!(user.get(&path).await.1.get("oauth2_rs_scope_map").is_none());
+
+    // The secret.
+    let secret = format!("{api}/_basic_secret");
+    let (status, before) = user.get(&secret).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(before.is_string());
+    ok(user
+        .send(
+            Method::DELETE,
+            &format!("{api}/_attr/oauth2_rs_basic_secret"),
+            None,
+        )
+        .await);
+    let (_, after) = user.get(&secret).await;
+    assert!(after.is_string());
+    assert_ne!(before, after);
+
+    // Keys.
+    let keys = client["key_internal_data"].as_array().expect("No keys");
+    let key = keys[0]["keyId"].as_str().expect("No ID");
+    ok(user
+        .post(&format!("{api}/_attr/key_action_revoke"), json!([key]))
+        .await);
+    ok(user
+        .post(
+            &format!("{api}/_attr/key_action_rotate"),
+            json!(["2099-01-01T00:00:00Z"]),
+        )
+        .await);
+    let (_, client) = user.get(&path).await;
+    let new_keys = client["key_internal_data"].as_array().expect("No keys");
+    let status_of = |id: &str| {
+        new_keys
+            .iter()
+            .find(|key| key["keyId"] == id)
+            .expect("The key is gone")["status"]
+            .clone()
+    };
+    assert_eq!(status_of(key), "revoked");
+    assert!(new_keys
+        .iter()
+        .any(|key| key["validFrom"] == "2099-01-01T00:00:00Z" && key["status"] == "valid"));
+
+    // An image that is not one.
+    let form = reqwest::multipart::Form::new().part(
+        "image",
+        reqwest::multipart::Part::text("not an image")
+            .file_name("image.png")
+            .mime_str("image/png")
+            .expect("Invalid type"),
+    );
+    let response = user
+        .browser
+        .bare(Method::POST, &format!("{api}/_image"), Some(&user.bearer))
+        .header(SAME_ORIGIN.0, SAME_ORIGIN.1)
+        .multipart(form)
+        .send()
+        .await
+        .expect("Failed to send the image");
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let body: Value = response.json().await.expect("Not JSON");
+    assert_eq!(body, json!({ "invalidattribute": "image" }));
+
+    ok(user
+        .send(Method::DELETE, &format!("/scim/v1/Entry/{id}"), None)
+        .await);
+    assert_eq!(user.get(&path).await.0, StatusCode::NOT_FOUND);
 }

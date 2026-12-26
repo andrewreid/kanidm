@@ -1280,7 +1280,7 @@ impl QueryServerWriteV1 {
         if let Some(image) = &image {
             image.validate_image().map_err(|err| {
                 error!(?err, "Invalid image in handle_image_update");
-                OperationError::InvalidRequestState
+                OperationError::InvalidAttribute(Attribute::Image.to_string())
             })?;
         }
 
@@ -1364,7 +1364,9 @@ impl QueryServerWriteV1 {
         idms_prox_write
             .qs_write
             .modify(&mdf)
-            .and_then(|_| idms_prox_write.commit().map(|_| ()))
+            // After the access check, so that a refused user learns nothing about the entry.
+            .and_then(|()| idms_prox_write.qs_write.require_group(group_uuid))
+            .and_then(|()| idms_prox_write.commit())
     }
 
     #[instrument(
@@ -1481,7 +1483,9 @@ impl QueryServerWriteV1 {
         idms_prox_write
             .qs_write
             .modify(&mdf)
-            .and_then(|_| idms_prox_write.commit().map(|_| ()))
+            // After the access check, so that a refused user learns nothing about the entry.
+            .and_then(|()| idms_prox_write.qs_write.require_group(group_uuid))
+            .and_then(|()| idms_prox_write.commit())
     }
 
     #[instrument(
@@ -1656,7 +1660,9 @@ impl QueryServerWriteV1 {
         idms_prox_write
             .qs_write
             .modify(&mdf)
-            .and_then(|_| idms_prox_write.commit().map(|_| ()))
+            // After the access check, so that a refused user learns nothing about the entry.
+            .and_then(|()| idms_prox_write.qs_write.require_group(group_uuid))
+            .and_then(|()| idms_prox_write.commit())
     }
 
     #[instrument(
