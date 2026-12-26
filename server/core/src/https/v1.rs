@@ -1444,9 +1444,12 @@ pub async fn credential_update_status(
         ApiResponseWithout200,
         (status = 409, description = "The credential update session has ended, or can't do this now"),
     ),
-    security(("token_jwt" = [])),
+    request_body(
+        content = Vec<serde_json::Value>,
+        description = "Two values: the change, which is a `CURequest`, and the `CUSessionToken`",
+    ),
     tag = "credential",
-)] // TODO: post body
+)]
 #[instrument(level = "debug", skip(state, kopid))]
 pub async fn credential_update_update(
     State(state): State<ServerState>,
@@ -1521,7 +1524,6 @@ pub async fn credential_update_commit(
         DefaultApiResponse,
         (status = 409, description = "The credential update session has ended, or can't do this now"),
     ),
-    security(("token_jwt" = [])),
     tag = "credential",
 )]
 pub async fn credential_update_cancel(

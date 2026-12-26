@@ -14,7 +14,8 @@ use kanidm_proto::{
         CUCredState, CUExtPortal, CUIntentToken, CURegState, CURegWarning, CUSessionToken,
         CUStatus, CredentialDetail, CredentialDetailType,
         OperationError::{
-            DuplicateKey, DuplicateLabel, InvalidLabel, NoMatchingEntries, PasswordQuality,
+            CU0011CredentialsChanged, DuplicateKey, DuplicateLabel, InvalidLabel,
+            NoMatchingEntries, PasswordQuality,
         },
         SshPublicKey, TotpSecret,
     },
@@ -1820,6 +1821,10 @@ async fn credential_update_exec(
                     {
                         eprintln!("An error occurred -> {e:?}");
                         println!("Changes have NOT been saved.");
+                        if let ClientError::Http(_, Some(CU0011CredentialsChanged), _) = e {
+                            println!("The credentials were changed somewhere else since you began. Run this command again to start with the current ones.");
+                            break;
+                        }
                     } else {
                         println!("Success - Changes have been saved.");
                         break;

@@ -341,11 +341,21 @@ pub(crate) async fn commit(
 ) -> axum::response::Result<Response> {
     let cu_session_token: CUSessionToken = get_cu_session(&jar).await?;
 
-    state
+    let result = state
         .qe_w_ref
         .handle_idmcredentialupdatecommit(cu_session_token, kopid.eventid)
-        .map_err(|op_err| HtmxError::new(&kopid, op_err, domain_info))
-        .await?;
+        .await;
+
+    if let Err(op_err) = result {
+        let can_retry = op_err != OperationError::CU0011CredentialsChanged;
+        let error = HtmxError::new(&kopid, op_err, domain_info);
+        if can_retry {
+            return Err(error.into());
+        }
+        // This session can never be saved. Without the cookie, the user starts with a new one.
+        let jar = cookies::destroy(jar, COOKIE_CU_SESSION_TOKEN, &state);
+        return Ok((jar, error).into_response());
+    }
 
     // No longer need the cookie jar.
     let jar = cookies::destroy(jar, COOKIE_CU_SESSION_TOKEN, &state);
