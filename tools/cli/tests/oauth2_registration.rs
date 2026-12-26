@@ -1,6 +1,6 @@
 use clap::{CommandFactory, Parser};
 use compact_jwt::{Jws, JwsEs256Signer, JwsSigner};
-use kanidm_cli::{DcrOpt, KanidmClientOpt, KanidmClientParser, Oauth2Opt, SystemOpt};
+use kanidm_cli::{DcrOpt, KanidmClientOpt, KanidmClientParser, Oauth2Commands, SystemOpt};
 use kanidm_proto::{
     constants::{KOPID, KVERSION},
     internal::{OperationError, UatPurpose, UserAuthToken},
@@ -56,7 +56,7 @@ fn command_tree_builds_and_parses_on_a_small_stack() {
                 parsed.commands,
                 KanidmClientOpt::System {
                     commands: SystemOpt::Oauth2 {
-                        commands: Oauth2Opt::Dcr(DcrOpt::RevokeRegistration { .. })
+                        commands: Oauth2Commands::Dcr(DcrOpt::RevokeRegistration { .. })
                     }
                 }
             ));
@@ -125,7 +125,19 @@ impl Cli {
         let address = listener.local_addr().expect("get local fixture address");
         listener.set_nonblocking(true).expect("poll local fixture");
 
-        let mut command = Command::new(env!("CARGO_BIN_EXE_kanidm"));
+        let mut command = if cfg!(unix) {
+            // Exercise the executable's runtime within a 1 MiB main stack, too.
+            let mut shell = Command::new("/bin/sh");
+            shell.args([
+                "-c",
+                "ulimit -s 1024 && exec \"$@\"",
+                "sh",
+                env!("CARGO_BIN_EXE_kanidm"),
+            ]);
+            shell
+        } else {
+            Command::new(env!("CARGO_BIN_EXE_kanidm"))
+        };
         for (name, _) in std::env::vars_os() {
             if name.to_string_lossy().starts_with("KANIDM_") {
                 command.env_remove(name);

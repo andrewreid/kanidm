@@ -1099,10 +1099,18 @@ pub enum DcrOpt {
 }
 
 #[derive(Debug, Subcommand, Clone)]
-pub enum Oauth2Opt {
+pub enum Oauth2Commands {
     /// Administer experimental OAuth2 dynamic client registration
     #[command(subcommand)]
     Dcr(DcrOpt),
+    // Keep the existing commands at the same CLI level while dispatching DCR
+    // without the large stack frame used to execute those commands.
+    #[command(flatten)]
+    Client(Oauth2Opt),
+}
+
+#[derive(Debug, Subcommand, Clone)]
+pub enum Oauth2Opt {
     #[clap(name = "list")]
     /// List all configured oauth2 clients
     List,
@@ -1677,7 +1685,7 @@ pub enum SystemOpt {
     /// Configure and display oauth2/oidc client configuration
     Oauth2 {
         #[clap(subcommand)]
-        commands: Oauth2Opt,
+        commands: Oauth2Commands,
     },
 
     #[clap(name = "application")]
