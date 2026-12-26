@@ -258,6 +258,28 @@ impl CredentialUpdateSession {
                     .eq(now.attested_passkeys.keys()))
     }
 
+    /// When the password of the account was last changed, once this session is saved.
+    fn password_changed_time(&self, now: &Account) -> OffsetDateTime {
+        let unixcred = match self.unixcred_state {
+            CredentialState::DeleteOnly | CredentialState::Modifiable => self.unixcred.as_ref(),
+            CredentialState::PolicyDeny => None,
+            // This keeps what the account has now.
+            CredentialState::AccessDeny => now.unix_extn().and_then(|unix| unix.ucred()),
+        };
+        let primary = match self.primary_state {
+            CredentialState::Modifiable => self.primary.as_ref(),
+            CredentialState::DeleteOnly | CredentialState::PolicyDeny => None,
+            CredentialState::AccessDeny => now.primary.as_ref(),
+        };
+        // Only a password that is used on UNIX-like systems counts.
+        let can_fall_back =
+            self.resolved_account_policy.allow_primary_cred_fallback() == Some(true);
+
+        unixcred
+            .or(primary.filter(|_| can_fall_back))
+            .map_or(OffsetDateTime::UNIX_EPOCH, |cred| cred.timestamp())
+    }
+
     // Vec of the issues with the current session so that UI's can highlight properly how to proceed.
     fn can_commit(&self) -> (bool, Vec<CredentialUpdateSessionStatusWarnings>) {
         let mut warnings = Vec::with_capacity(0);
@@ -1687,8 +1709,6 @@ impl IdmServerProxyWriteTransaction<'_> {
             return Err(OperationError::CU0011CredentialsChanged);
         }
 
-        let mut cred_changed: Option<OffsetDateTime> = None;
-
         match session.unixcred_state {
             CredentialState::DeleteOnly | CredentialState::Modifiable => {
                 modlist.push_mod(Modify::Purged(Attribute::UnixPassword));
@@ -1696,7 +1716,6 @@ impl IdmServerProxyWriteTransaction<'_> {
                 if let Some(ncred) = &session.unixcred {
                     let vcred = Value::new_credential("unix", ncred.clone());
                     modlist.push_mod(Modify::Present(Attribute::UnixPassword, vcred));
-                    cred_changed = Some(ncred.timestamp());
                 }
             }
             CredentialState::PolicyDeny => {
@@ -1705,25 +1724,12 @@ impl IdmServerProxyWriteTransaction<'_> {
             CredentialState::AccessDeny => {}
         };
 
-        // If we cannot fall back
-        if cred_changed.is_none()
-            && session
-                .resolved_account_policy
-                .allow_primary_cred_fallback()
-                != Some(true)
-        {
-            // then we don't need to update the password changed time
-            cred_changed = Some(OffsetDateTime::UNIX_EPOCH);
-        }
-
         match session.primary_state {
             CredentialState::Modifiable => {
                 modlist.push_mod(Modify::Purged(Attribute::PrimaryCredential));
                 if let Some(ncred) = &session.primary {
                     let vcred = Value::new_credential("primary", ncred.clone());
                     modlist.push_mod(Modify::Present(Attribute::PrimaryCredential, vcred));
-
-                    cred_changed.get_or_insert(ncred.timestamp());
                 };
             }
             CredentialState::DeleteOnly | CredentialState::PolicyDeny => {
@@ -1732,15 +1738,11 @@ impl IdmServerProxyWriteTransaction<'_> {
             CredentialState::AccessDeny => {}
         };
 
-        cred_changed.get_or_insert(OffsetDateTime::UNIX_EPOCH);
-
-        if let Some(timestamp) = cred_changed {
-            modlist.push_mod(Modify::Purged(Attribute::PasswordChangedTime));
-            modlist.push_mod(Modify::Present(
-                Attribute::PasswordChangedTime,
-                Value::DateTime(timestamp),
-            ));
-        }
+        modlist.push_mod(Modify::Purged(Attribute::PasswordChangedTime));
+        modlist.push_mod(Modify::Present(
+            Attribute::PasswordChangedTime,
+            Value::DateTime(session.password_changed_time(&account)),
+        ));
 
         match session.passkeys_state {
             CredentialState::DeleteOnly | CredentialState::Modifiable => {
@@ -5926,6 +5928,21 @@ mod tests {
             .expect("PasswordChangedTime should be updated on second update");
         assert_eq!(pwd_changed_2, OffsetDateTime::UNIX_EPOCH + ct);
         assert!(pwd_changed_2 > pwd_changed);
+
+        // A session without access to the unix password keeps the time that the account has.
+        let (cust, _) = renew_test_session(idms, ct).await;
+        let mut idms_prox_write = idms.proxy_write(ct).await.unwrap();
+        let (_, mut session, _) = idms_prox_write
+            .credential_update_commit_common(&cust, ct)
+            .expect("Failed to get the session");
+        let account = session.account.clone();
+        session.unixcred = None;
+        assert_eq!(
+            session.password_changed_time(&account),
+            OffsetDateTime::UNIX_EPOCH
+        );
+        session.unixcred_state = CredentialState::AccessDeny;
+        assert_eq!(session.password_changed_time(&account), pwd_changed_2);
     }
 
     #[idm_test]
