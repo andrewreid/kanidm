@@ -826,7 +826,11 @@ async fn introspection_authentication_challenge_has_basic_realm_and_oauth_error(
     let request = http.fixture.manual_request(&http.server, now).await;
     let mut tx = http.server.proxy_write(now).await.unwrap();
     let issued = tx
-        .check_oauth2_token_exchange(&ClientAuthInfo::none(), &request, now)
+        .check_oauth2_token_exchange(
+            &ClientAuthInfo::new(Source::Internal, None, None, None, None),
+            &request,
+            now,
+        )
         .unwrap();
     tx.commit().unwrap();
     let response = http
