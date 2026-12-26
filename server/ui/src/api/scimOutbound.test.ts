@@ -22,6 +22,7 @@ const status: Status = {
   outstanding: 0,
   access: {
     configure: true,
+    enable: true,
     endpoint: false,
     group: false,
     routing: false,
@@ -342,4 +343,20 @@ it("submits the complete reviewed recovery and both explicit attestations", asyn
   await expect(commit(status, { test_credential: { revision } })).rejects.toThrow(
     InvalidResponseError,
   );
+});
+
+it.each([undefined, null, "true", 0])(
+  "requires an explicit boolean enable capability (%j)",
+  async (enable) => {
+    respond({ status: { ...status, access: { ...status.access, enable } } });
+    await expect(getStatus(destination, new AbortController().signal)).rejects.toThrow(
+      InvalidResponseError,
+    );
+  },
+);
+
+it("keeps stop authority independent of saved-rule enable/recovery authority", async () => {
+  const repair = { ...status, access: { ...status.access, configure: true, enable: false } };
+  respond({ status: repair });
+  await expect(getStatus(destination, new AbortController().signal)).resolves.toEqual(repair);
 });
