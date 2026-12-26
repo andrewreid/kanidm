@@ -1,7 +1,9 @@
 import { Link } from "@tanstack/react-router";
-import { KeyIcon, LayoutGridIcon, UserIcon } from "lucide-react";
+import { useQuery } from "@tanstack/react-query";
+import { KeyIcon, LayersIcon, LayoutGridIcon, UserIcon, UsersIcon } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import type { AuthenticatedSession } from "@/api/session";
+import { administrationQuery, isOffered } from "@/entry/queries";
 import { navItem } from "./navItem";
 
 interface Props {
@@ -15,7 +17,8 @@ interface Props {
  */
 export function Navigation({ session, onNavigate }: Props) {
   const { t } = useTranslation();
-  const items = [
+  const { data } = useQuery(administrationQuery);
+  const own = [
     { to: "/", label: t("applications.title"), icon: LayoutGridIcon, visible: true },
     { to: "/profile", label: t("profile.title"), icon: UserIcon, visible: true },
     {
@@ -25,26 +28,39 @@ export function Navigation({ session, onNavigate }: Props) {
       visible: session.ui_hints.includes("credentialupdate"),
     },
   ] as const;
+  const administration = [
+    { to: "/people", label: t("people.title"), icon: UsersIcon, visible: isOffered(data?.person) },
+    { to: "/groups", label: t("groups.title"), icon: LayersIcon, visible: isOffered(data?.group) },
+  ] as const;
+  const listOf = (items: typeof own | typeof administration) => (
+    <ul className="flex flex-col gap-0.5">
+      {items
+        .filter(({ visible }) => visible)
+        .map(({ to, label, icon: Icon }) => (
+          <li key={to}>
+            <Link
+              to={to}
+              activeOptions={{ exact: to === "/" }}
+              {...(onNavigate && { onClick: onNavigate })}
+              className={navItem}
+            >
+              <Icon className="size-4.5" strokeWidth={1.8} aria-hidden />
+              {label}
+            </Link>
+          </li>
+        ))}
+    </ul>
+  );
 
   return (
     <nav aria-label={t("app.navigation")}>
-      <ul className="flex flex-col gap-0.5">
-        {items
-          .filter(({ visible }) => visible)
-          .map(({ to, label, icon: Icon }) => (
-            <li key={to}>
-              <Link
-                to={to}
-                activeOptions={{ exact: to === "/" }}
-                {...(onNavigate && { onClick: onNavigate })}
-                className={navItem}
-              >
-                <Icon className="size-4.5" strokeWidth={1.8} aria-hidden />
-                {label}
-              </Link>
-            </li>
-          ))}
-      </ul>
+      {listOf(own)}
+      {administration.some(({ visible }) => visible) && (
+        <>
+          <p className="px-3 pt-5 pb-1.5 text-sm text-sidebar-muted">{t("app.administration")}</p>
+          {listOf(administration)}
+        </>
+      )}
     </nav>
   );
 }

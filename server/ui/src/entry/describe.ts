@@ -1,0 +1,44 @@
+import { shortName, type Entry } from "@/api/entry";
+
+/** What to call an entry, from what the user can see of it. */
+export function titleOf({ texts, uuid }: Pick<Entry, "texts" | "uuid">): string {
+  return texts.displayname ?? texts.name ?? (texts.spn ? shortName(texts.spn) : uuid);
+}
+
+export type Validity = { name: "active" | "expired" } | { name: "starts" | "ends"; date: string };
+
+/** Whether a person can sign in now, or null if the user can't see that. */
+export function validityOf({ texts, canSee }: Entry, now: number): Validity | null {
+  if (!canSee("account_valid_from") || !canSee("account_expire")) {
+    return null;
+  }
+  const { account_valid_from: from, account_expire: until } = texts;
+  if (until && Date.parse(until) <= now) {
+    return { name: "expired" };
+  }
+  if (from && Date.parse(from) > now) {
+    return { name: "starts", date: from };
+  }
+  return until ? { name: "ends", date: until } : { name: "active" };
+}
+
+const hasClass = (name: string) => (entry: Pick<Entry, "classes">) => entry.classes.includes(name);
+
+/** The entry came with the server. */
+export const isBuiltIn = hasClass("builtin");
+/** The server decides who is in the group. */
+export const isDynamic = hasClass("dyngroup");
+/** The entry comes from another directory, which overwrites changes. */
+export const isSynced = hasClass("sync_object");
+export const isGroup = hasClass("group");
+export const isPerson = hasClass("person");
+
+const CREDENTIALS = ["attested_passkeys", "passkeys", "primary_credential"];
+/** Only people with a UNIX account have these. */
+const UNIX_CREDENTIALS = ["ssh_publickey", "unix_password"];
+const hasUnixAccount = hasClass("posixaccount");
+
+/** Whether the server lets the user create a link to set the credentials of a person. */
+export const canResetCredentials = (person: Entry): boolean =>
+  CREDENTIALS.some(person.canChange) ||
+  (hasUnixAccount(person) && UNIX_CREDENTIALS.some(person.canChange));

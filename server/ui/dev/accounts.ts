@@ -170,6 +170,16 @@ export class Accounts {
     return result;
   }
 
+  /** Create a group with these members. */
+  async createGroup(name: string, members: string[] = []): Promise<void> {
+    await this.#send("POST", "/v1/group", { attrs: { name: [name], member: members } });
+  }
+
+  /** Add an account to a group, such as one that lets it administer others. */
+  async addToGroup({ username }: Login, group: string): Promise<void> {
+    await this.#send("POST", `/v1/group/${group}/_attr/member`, [username]);
+  }
+
   /** Give a person a POSIX account. */
   async enablePosix({ username }: Login): Promise<void> {
     await this.#send("POST", `/v1/person/${username}/_unix`, {});

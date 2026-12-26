@@ -18,7 +18,8 @@ only at build time.
 The new client replaces the current UI completely. They are never released together. The fork has no connected
 applications or outstanding links to preserve, so addresses are chosen for clarity and not for compatibility.
 
-The browser security rules and the first three server slices are specified in detail. Slice 4 is an outline.
+The browser security rules and the first three server slices are specified in detail. Slice 4 is an outline. Slice 5
+specifies each part of administration when that part is built.
 
 ## Goals
 
@@ -777,6 +778,124 @@ after the 15 minutes of a credential session. The client must not treat this as 
   address of the image, and requires the same access.
 - The `consent` step of [OAuth2 sign-in](#steps) gains `email`, so that the client can show the address itself.
 
+## Slice 5: administration
+
+Administration is delivered in four parts. Each has its own contract, and its server half comes first:
+
+1. people and groups
+2. OAuth2 clients
+3. service accounts and their API tokens
+4. adding and labelling [custom person fields](#custom-person-fields)
+
+### What the user can administer
+
+`GET /v1/self/_administration` tells the client which areas to offer:
+
+```json
+{
+  "person": { "view": true, "create": true },
+  "group": { "view": true, "create": false }
+}
+```
+
+- `view` is `true` if the user can see the name of at least one such entry other than their own.
+- `create` is `true` if the user can create such an entry when editing is unlocked. It does not depend on the current
+  [privilege](#get-v1session) of the session, which the client already knows. A `read_only` session can't create
+  anything whatever the value is.
+
+The server derives both from the access controls of the user, and never from the names of their groups. They only decide
+what the client offers. Every request is checked by itself, so a wrong value can't permit anything.
+
+A custom access control profile can permit creating only entries with certain names. The server can't tell this before
+there is a name, so `create` is `false` for such a user. They can create the entry with the API instead.
+
+An API token can use the endpoint, and the answer applies to its account.
+
+### People and groups
+
+| Endpoint                                               | Purpose                                       | New |
+| ------------------------------------------------------ | --------------------------------------------- | --- |
+| `GET /scim/v1/Person`, `GET /scim/v1/Group`            | List or search the entries that the user sees | Yes |
+| `POST /scim/v1/Person`, `POST /scim/v1/Group`          | Create an entry, and return it                | Yes |
+| `GET /scim/v1/Person/{id}`                             | One person                                    |     |
+| `GET /scim/v1/Group/{id}`                              | One group                                     | Yes |
+| `PUT /scim/v1/Entry`                                   | Change attributes of an entry                 |     |
+| `DELETE /scim/v1/Entry/{id}`                           | Move an entry to the recycle bin              |     |
+| `POST`, `DELETE /v1/group/{id}/_attr/member`           | Add or remove direct members                  |     |
+| `GET /v1/person/{id}/_credential/_update_intent/{ttl}` | Create a credential reset link                |     |
+
+- `{id}` is a UUID, name or SPN. `/scim/v1/Person/{id}` and `/scim/v1/Group/{id}` return `404` for an entry of another
+  type, or one that the user can't see.
+- The lists accept the query parameters of `/scim/v1/Entry`.
+- Creating an entry sets its classes, whatever the body says about them. The body contains the attributes, as in
+  `{"name": "lena.fischer", "displayname": "Lena Fischer"}`. The generic `POST /scim/v1/Entry` has always failed,
+  because nothing says which classes to use. It now returns `400`.
+- Creating an entry returns it, so it fails for a user who could create the entry but not see it.
+- Adding and removing single members means that two administrators can change a group at the same time without undoing
+  each other's change. The client therefore never sends the full list of members.
+- A reset link gives access to the account. The client shows it once, keeps it only in the memory of the page, and does
+  not log it or put it in an address.
+
+#### Searching
+
+The server refuses to tell a user whether an entry matches a filter with an attribute that they can't read, so that
+entry is missing from the result. The client therefore searches only the attributes that the user can read. It knows
+these from `extAccessCheck` on the entries of an unfiltered list.
+
+The filter parser accepted only a single comparison to the left of `and` and `or`. It now also accepts a group in
+parentheses and `not (…)` there, as [RFC 7644](https://www.rfc-editor.org/rfc/rfc7644#section-3.4.2.2) requires. This
+allows a search for groups without the built-in ones:
+
+```text
+(name co "ops" or description co "ops") and not (class eq "builtin")
+```
+
+`and` and `or` continue to have no precedence over each other, which departs from the standard. Mixed terms need
+parentheses.
+
+An interactive session can by default not list more than 1024 entries, which
+[account policy](../../accounts/account_policy.md) can raise. The client then asks the user to search instead of showing
+a part of the list as if it were everything.
+
+Email addresses can't be searched for a part of an address, so the search of the client covers names, and the
+description of groups. It includes the display name or the description only if the user can read it on every entry of
+the first page. If access differs between entries, the search can miss some.
+
+#### Pages
+
+`/ui/people` and `/ui/groups` are lists, and `/ui/people/{uuid}` and `/ui/groups/{uuid}` show one entry.
+
+- The search, page and tab that the user chose are in the history of the browser and not in the address. They return
+  when the user goes back, and are not visible to others.
+- The server states that nothing can be changed until editing is unlocked. Until then, the client offers what could be
+  possible. Afterwards it offers only what `extAccessCheck` allows.
+- The details of a group name every direct member, also those that the user can't see. The client shows these without a
+  link.
+- A dynamic group is a group whose members the server decides. The client never offers to change them, although access
+  controls can allow it, because someone who is added by hand stays even if the filter excludes them. Changing such a
+  group could also add members that are in the recycle bin, and restoring an entry added it as a permanent member. Now
+  the filter only adds entries that are not deleted, and restoring an entry only adds it to groups that somebody had
+  added it to.
+- The client asks for an entry again each time that editing is unlocked, and acts on that answer.
+- Responses of `/scim/v1` must not be cached. They now use `no-store`, as those of `/v1` do.
+- Saving replaces the whole value of each attribute that the user changed. If two administrators change the same
+  attribute at the same time, such as the email addresses, the later change wins, as in the current UI.
+
+#### Errors
+
+These currently return `500`. Their JSON form does not change:
+
+| Error                                | New status | Meaning                                              |
+| ------------------------------------ | ---------- | ---------------------------------------------------- |
+| `sc0010datetimesyntaxinvalid`        | `400`      | A date is not valid                                  |
+| `sc0027classsetinvalid`              | `400`      | The generic endpoint can't create entries            |
+| `sc0029paginationoutofbounds`        | `400`      | The page begins after the end of the list            |
+| `resourcelimit`                      | `400`      | Too many entries match, or the filter is too complex |
+| `plugin` with `referentialintegrity` | `400`      | A member or manager doesn't exist                    |
+| `notauthorised`                      | `403`      | The user can't reset the credentials of this account |
+
+A date with a time zone other than UTC is now stored in UTC, as dates from other sources are.
+
 ## Custom person fields
 
 An operator can extend every person with text fields, whose names begin with `ext_`. See
@@ -962,6 +1081,16 @@ Slice 3 requires tests for:
 - a request that does not fit in the cookie
 - the origin check of each endpoint, and logout during a transaction
 - the current UI and JSON API remaining unchanged
+
+Slice 5 requires tests for:
+
+- what the user can administer: for no access, access to people only, and access to groups only, with editing locked and
+  unlocked
+- each new endpoint without a session, without access and with it, confirming that a refused request changes nothing
+- an entry of another type, one that the user can't see, and the classes of a new entry
+- filters that begin with a group or `not`, and deeply nested filters
+- the errors that no longer return `500`, and dates with another time zone
+- creating a reset link with editing locked, and for an account whose credentials the user can't reset
 
 Later slices require tests for:
 

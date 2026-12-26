@@ -1,8 +1,37 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  createContext,
+  use,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 
 const DURATION_MS = 3500;
 
-/** A message that disappears by itself, and a function to show one. */
+const SayContext = createContext<(text: string) => void>(() => undefined);
+
+/** Shows the messages of `useSay`, also while the user goes to another page. */
+export function ToastProvider({ children }: { children: ReactNode }) {
+  const [text, say] = useToast();
+  return (
+    <SayContext value={say}>
+      {children}
+      <Toast text={text} />
+    </SayContext>
+  );
+}
+
+/** Show a message that disappears by itself. */
+export function useSay(): (text: string) => void {
+  return use(SayContext);
+}
+
+/**
+ * The same for a dialog, which has to contain its messages. While it is open, screen readers ignore
+ * everything else.
+ */
 export function useToast(): [string, (text: string) => void] {
   const [text, setText] = useState("");
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);

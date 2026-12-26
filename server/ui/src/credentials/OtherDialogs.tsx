@@ -1,6 +1,11 @@
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { createCode, getNetworkPassword, replaceNetworkPassword } from "@/api/credentials";
+import {
+  createCode,
+  getNetworkPassword,
+  replaceNetworkPassword,
+  resetLink,
+} from "@/api/credentials";
 import { CopyText } from "@/components/CopyButton";
 import { PageDialog } from "@/components/PageDialog";
 import { QrCode } from "@/components/QrCode";
@@ -27,8 +32,7 @@ export function DeviceDialog({ uuid, onClose }: Props) {
     createCode(uuid).then(
       (code) => {
         if (isCurrent) {
-          const query = new URLSearchParams({ token: code });
-          setLink(`${window.location.origin}/ui/reset?${query}`);
+          setLink(resetLink(code));
         }
       },
       (reason: unknown) => isCurrent && setError(reason),

@@ -6,7 +6,10 @@ import { Button } from "@/components/ui/button";
 const DURATION_MS = 2000;
 
 /** Copy text, and say so for a moment. Browsers can refuse this, which leaves the text to select. */
-export function useCopy(text: string): { isCopied: boolean; copy: () => void } {
+export function useCopy(
+  text: string,
+  onCopied?: () => void,
+): { isCopied: boolean; copy: () => void } {
   const [isCopied, setIsCopied] = useState(false);
   useEffect(() => {
     if (!isCopied) {
@@ -17,7 +20,10 @@ export function useCopy(text: string): { isCopied: boolean; copy: () => void } {
   }, [isCopied]);
   const copy = () => {
     navigator.clipboard.writeText(text).then(
-      () => setIsCopied(true),
+      () => {
+        setIsCopied(true);
+        onCopied?.();
+      },
       () => setIsCopied(false),
     );
   };

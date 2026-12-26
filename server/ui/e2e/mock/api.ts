@@ -1,7 +1,8 @@
-import type { Page, Route } from "@playwright/test";
+import type { Page, Request, Route } from "@playwright/test";
 import * as v from "valibot";
 import { expect, test as base } from "../test.ts";
 import { INTENT_CODE, MockCredentials } from "./credentials.ts";
+import { MockDirectory } from "./directory.ts";
 
 export { expect, returnToPage } from "../test.ts";
 
@@ -396,6 +397,9 @@ const application = (name: string, display_name: string, has_image = false) => (
   Oauth2: { name, display_name, redirect_url: `https://${name}.example/`, has_image },
 });
 
+const isProfileChange = (request: Request) =>
+  request.method() === "PUT" && v.is(CHANGES, request.postDataJSON());
+
 /** The parts of the HTTP API that the client uses. Assign to a member to change its behaviour. */
 export class MockApi {
   session = json(ALICE);
@@ -409,6 +413,7 @@ export class MockApi {
   /** Whether the user can change their profile. */
   isUnlocked = false;
   readonly profile = new MockProfile();
+  readonly directory = new MockDirectory(json);
   readonly credentials = new MockCredentials(json);
   readonly accountRequests = new MockAccountRequests();
   readonly authorise = new MockAuthorise();
@@ -453,6 +458,13 @@ export class MockApi {
       if (pathname.startsWith("/v1/account_request/")) {
         return this.accountRequests.handle(route);
       }
+      if (pathname === `/scim/v1/Person/${ALICE.uuid}` || isProfileChange(request)) {
+        return this.profile.handle(this.isUnlocked)(route);
+      }
+      const answer = this.directory.handle(request, this.isUnlocked);
+      if (answer) {
+        return answer(route);
+      }
       switch (`${request.method()} ${pathname}`) {
         case "POST /v1/credential/_revoke_intent":
           return this.accountRequests.handle(route);
@@ -460,9 +472,6 @@ export class MockApi {
           return this.applications(route);
         case "GET /v1/oauth2/forgejo/_image":
           return this.image(route);
-        case `GET /scim/v1/Person/${ALICE.uuid}`:
-        case "PUT /scim/v1/Entry":
-          return this.profile.handle(this.isUnlocked)(route);
         case "GET /v1/session":
           return this.session(route);
         case "GET /v1/site":

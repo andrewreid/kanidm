@@ -27,9 +27,10 @@ use compact_jwt::{Jwk, Jws, JwsSigner};
 use kanidm_proto::{
     constants::uri::V1_AUTH_VALID,
     internal::{
-        ApiToken, AppLink, CUIntentSend, CUIntentToken, CURequest, CUSessionToken, CUStatus,
-        CreateRequest, CredentialStatus, DeleteRequest, IdentifyUserRequest, IdentifyUserResponse,
-        ModifyRequest, RadiusAuthToken, SearchRequest, SearchResponse, COOKIE_LOGIN,
+        AdministrationAccess, ApiToken, AppLink, CUIntentSend, CUIntentToken, CURequest,
+        CUSessionToken, CUStatus, CreateRequest, CredentialStatus, DeleteRequest,
+        IdentifyUserRequest, IdentifyUserResponse, ModifyRequest, RadiusAuthToken, SearchRequest,
+        SearchResponse, COOKIE_LOGIN,
     },
     v1::{
         AccountUnixExtend, ApiTokenGenerate, AuthIssueSession, AuthRequest, AuthResponse,
@@ -2936,6 +2937,32 @@ pub async fn applinks_get(
 }
 
 #[utoipa::path(
+    get,
+    path = "/v1/self/_administration",
+    responses(
+        (status=200, body=AdministrationAccess, content_type=APPLICATION_JSON),
+        ApiResponseWithout200,
+    ),
+    security(("token_jwt" = [])),
+    tag = "self",
+    operation_id = "self_administration_get",
+)]
+/// Which types of entries you can see and create. This only tells a client what to offer, and
+/// every operation is checked by itself.
+pub async fn administration_get(
+    State(state): State<ServerState>,
+    Extension(kopid): Extension<KOpId>,
+    VerifiedClientInformation(client_auth_info): VerifiedClientInformation,
+) -> Result<Json<AdministrationAccess>, WebError> {
+    state
+        .qe_r_ref
+        .handle_administration_access(client_auth_info, kopid.eventid)
+        .await
+        .map(Json::from)
+        .map_err(WebError::from)
+}
+
+#[utoipa::path(
     post,
     path = "/v1/reauth",
     responses(
@@ -3373,6 +3400,7 @@ pub(crate) fn route_setup(state: ServerState) -> Router<ServerState> {
         // )
         // Applinks are the list of apps this account can access.
         .route("/v1/self/_applinks", get(applinks_get))
+        .route("/v1/self/_administration", get(administration_get))
         // Person routes
         .route("/v1/person", get(person_get).post(person_post))
         .route("/v1/person/_search/{id}", get(person_search_id))

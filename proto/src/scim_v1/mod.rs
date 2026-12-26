@@ -280,48 +280,39 @@ peg::parser! {
             {? if max_depth == 0 { Err("too deeply nested") } else { Ok(()) } }
 
         // WARNING: We specifically break infix precedency rules to allow recursion
-        // limits to function correctly.
-        rule parse_inner(max_depth: usize) -> ScimFilter = precedence!{
-            "not" separator()+ "(" e:parse_depth(max_depth) ")" {
-                ScimFilter::Not(Box::new(e))
+        // limits to function correctly. Operators of the same expression are right
+        // associative, whichever they are.
+        //
+        // The left term must be parsed once only, and not once for each operator that
+        // could follow it. Terms can be nested, so the time would otherwise be
+        // exponential in the depth.
+        rule parse_inner(max_depth: usize) -> ScimFilter =
+            a:parse_term(max_depth) rest:parse_operation(max_depth)? {
+                match rest {
+                    Some((true, b)) => ScimFilter::And(Box::new(a), Box::new(b)),
+                    Some((false, b)) => ScimFilter::Or(Box::new(a), Box::new(b)),
+                    None => a,
+                }
             }
-            --
-            a:parse_inner_attr(max_depth) separator()+ "or" separator()+ b:parse_depth(max_depth) {
-                ScimFilter::Or(
-                    Box::new(a),
-                    Box::new(b)
-                )
-            }
-            --
-            a:parse_inner_attr(max_depth) separator()+ "and" separator()+ b:parse_depth(max_depth) {
-                ScimFilter::And(
-                    Box::new(a),
-                    Box::new(b)
-                )
-            }
-            --
-            "(" e:parse_depth(max_depth) ")" { e }
-            --
-            a:attrname()"[" e:parse_complex_depth(max_depth) "]" {
-                ScimFilter::Complex(
-                    a,
-                    Box::new(e)
-                )
-            }
-            --
-            a:parse_inner_attr(max_depth) { a }
-        }
 
-        rule parse_inner_attr(max_depth: usize) -> ScimFilter = precedence!{
-            a:attrname()"[" e:parse_complex_depth(max_depth) "]" {
+        rule parse_operation(max_depth: usize) -> (bool, ScimFilter) =
+            separator()+ is_and:parse_operator() separator()+ b:parse_depth(max_depth) {
+                (is_and, b)
+            }
+
+        rule parse_operator() -> bool =
+            "and" { true } / "or" { false }
+
+        rule parse_term(max_depth: usize) -> ScimFilter =
+            "not" separator()+ "(" e:parse_depth(max_depth) ")" { ScimFilter::Not(Box::new(e)) }
+            / "(" e:parse_depth(max_depth) ")" { e }
+            / a:attrname() "[" e:parse_complex_depth(max_depth) "]" {
                 ScimFilter::Complex(
                     a,
                     Box::new(e)
                 )
             }
-            --
-            a:attrexp() { a }
-        }
+            / attrexp()
 
         pub rule parse_complex() -> ScimComplexFilter =
             f:parse_complex_depth(SCIM_FILTER_MAX_DEPTH) { f }
@@ -852,6 +843,86 @@ mod tests {
                 ))
             ))
         );
+    }
+
+    fn present(attr: &str) -> Box<ScimFilter> {
+        Box::new(ScimFilter::Present(AttrPath {
+            a: Attribute::from(attr),
+            s: None,
+        }))
+    }
+
+    #[test]
+    fn test_scimfilter_group_first() {
+        // A group on the left is a term of its own, and does not extend over what follows.
+        assert_eq!(
+            scimfilter::parse("(name pr or mail pr) and not (class pr)"),
+            Ok(ScimFilter::And(
+                Box::new(ScimFilter::Or(present("name"), present("mail"))),
+                Box::new(ScimFilter::Not(present("class")))
+            ))
+        );
+
+        assert_eq!(
+            scimfilter::parse("not (name pr) and (mail pr or class pr)"),
+            Ok(ScimFilter::And(
+                Box::new(ScimFilter::Not(present("name"))),
+                Box::new(ScimFilter::Or(present("mail"), present("class")))
+            ))
+        );
+
+        assert_eq!(
+            scimfilter::parse("((name pr and mail pr) or class pr) and uuid pr"),
+            Ok(ScimFilter::And(
+                Box::new(ScimFilter::Or(
+                    Box::new(ScimFilter::And(present("name"), present("mail"))),
+                    present("class")
+                )),
+                present("uuid")
+            ))
+        );
+
+        // Operators remain right associative, without precedence.
+        assert_eq!(
+            scimfilter::parse("name pr and mail pr or class pr"),
+            Ok(ScimFilter::And(
+                present("name"),
+                Box::new(ScimFilter::Or(present("mail"), present("class")))
+            ))
+        );
+
+        for invalid in [
+            "(name pr or mail pr) class pr",
+            "(name pr or mail pr) and",
+            "(name pr or mail pr)and class pr",
+            "(name pr or mail pr) andc pr",
+            "(name pr or mail pr",
+            "not (name pr) not (mail pr)",
+            "()",
+        ] {
+            assert!(scimfilter::parse(invalid).is_err(), "{invalid}");
+        }
+    }
+
+    #[test]
+    fn test_scimfilter_nested_group_time() {
+        // If a group was parsed again for each operator that can follow it, then this would never
+        // end.
+        let nested = |depth: usize| format!("{}name pr{}", "(".repeat(depth), ")".repeat(depth));
+        let deepest = nested(SCIM_FILTER_MAX_DEPTH - 1);
+
+        assert_eq!(scimfilter::parse(&deepest), Ok(*present("name")));
+        assert!(scimfilter::parse(&nested(SCIM_FILTER_MAX_DEPTH)).is_err());
+        assert!(scimfilter::parse(&format!("{deepest} and")).is_err());
+        assert!(scimfilter::parse(&"(".repeat(SCIM_FILTER_MAX_DEPTH * 4)).is_err());
+
+        let not = SCIM_FILTER_MAX_DEPTH - 1;
+        assert!(scimfilter::parse(&format!(
+            "{}name pr{}",
+            "not (".repeat(not),
+            ")".repeat(not)
+        ))
+        .is_ok());
     }
 
     #[test]

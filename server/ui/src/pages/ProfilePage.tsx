@@ -1,44 +1,31 @@
-import { keepPreviousData, queryOptions, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
-import { getProfile, type Mail, type Profile } from "@/api/profile";
+import { shortName, type Entry } from "@/api/entry";
 import { ApiError } from "@/api/request";
 import type { AuthenticatedSession } from "@/api/session";
-import { Badge } from "@/components/Badge";
-import { Card } from "@/components/Card";
-import { Toast, useToast } from "@/components/Toast";
 import { firstLetter } from "@/components/firstLetter";
-import { Button } from "@/components/ui/button";
+import { DetailsCard } from "@/entry/DetailsCard";
+import { customFields, useDisplayNameField, useMailField, useNameField } from "@/entry/fields";
+import { entryQuery } from "@/entry/queries";
 import { LoadError, LoadingCard } from "@/layout/PageStatus";
 import { PageTitle } from "@/layout/PageTitle";
 import { Rosette } from "@/layout/Rosette";
-import { useUnlockEditing } from "@/login/UnlockEditing";
-import { ProfileForm } from "@/profile/ProfileForm";
+
 import { useSession } from "@/session/SessionGate";
 import { refreshSession } from "@/session/queries";
-
-/** What the user can change depends on whether editing is unlocked. */
-const profileQuery = (uuid: string, privilege: string) =>
-  queryOptions({
-    queryKey: ["profile", uuid, privilege],
-    queryFn: ({ signal }) => getProfile(uuid, signal),
-    placeholderData: keepPreviousData,
-  });
 
 export function ProfilePage() {
   const { t } = useTranslation();
   const session = useSession();
-  const query = useQuery(profileQuery(session.uuid, session.privilege.state));
+  const query = useQuery(entryQuery("person", session.uuid, session));
   // Accounts that came with the server are not people, and have no profile.
   const isPerson = !(query.error instanceof ApiError && query.error.status === 404);
   return (
     <>
       <PageTitle>{t("profile.title")}</PageTitle>
       <Identity session={session} />
-      {query.data && (
-        <Details profile={query.data} isCurrent={!query.isPlaceholderData} session={session} />
-      )}
-      {!isPerson && <Details profile={accountOnly(session)} isCurrent session={session} isFixed />}
+      {query.data && <Details profile={query.data} isCurrent={!query.isPlaceholderData} />}
+      {!isPerson && <Details profile={accountOnly(session)} isCurrent isFixed />}
       {isPerson &&
         !query.data &&
         (query.error ? (
@@ -51,11 +38,19 @@ export function ProfilePage() {
 }
 
 /** What the session says about the user. */
-function accountOnly({ spn, display_name }: AuthenticatedSession): Profile {
+function accountOnly({ uuid, spn, display_name }: AuthenticatedSession): Entry {
   return {
-    values: { name: spn.split("@")[0] ?? spn, displayname: display_name, mail: [], custom: {} },
-    canChange: () => false,
+    uuid,
+    classes: [],
+    texts: { name: shortName(spn), displayname: display_name },
+    mail: [],
+    managedBy: null,
+    members: [],
+    groups: [],
     customFields: [],
+    canSee: () => true,
+    canChange: () => false,
+    canDelete: false,
   };
 }
 
@@ -82,134 +77,36 @@ function Identity({ session: { uuid, spn, display_name } }: { session: Authentic
 }
 
 interface DetailsProps {
-  profile: Profile;
+  profile: Entry;
   /** Whether the profile is from after the last time that editing was unlocked or locked. */
   isCurrent: boolean;
-  session: AuthenticatedSession;
   /** Whether unlocking can't help. */
   isFixed?: boolean;
 }
 
-function Details({ profile, isCurrent, session, isFixed = false }: DetailsProps) {
+function Details({ profile, isCurrent, isFixed = false }: DetailsProps) {
   const { t } = useTranslation();
   const client = useQueryClient();
-  const unlock = useUnlockEditing();
-  const [toast, say] = useToast();
-  // While the user edits, their changes stay even if editing locks.
-  const [edited, setEdited] = useState<Profile | null>(null);
-  const [wantsToEdit, setWantsToEdit] = useState(false);
-  const { state } = session.privilege;
-  const { canChange, customFields } = profile;
-  const canEdit = ["name", "displayname", "mail", ...customFields].some(canChange);
-  // The server says that nothing can be changed until editing is unlocked.
-  const isKnown = isFixed || (state === "active" && isCurrent);
-  if (wantsToEdit && isKnown) {
-    setWantsToEdit(false);
-    setEdited(canEdit ? profile : null);
-  }
-
-  const edit = () => {
-    if (state === "read_only") {
-      say(t("editing.readOnlyHint"));
-    } else if (state === "active") {
-      setWantsToEdit(true);
-    } else {
-      unlock(() => setWantsToEdit(true));
-    }
-  };
-
-  const editButton = useRef<HTMLButtonElement>(null);
-  const wasEditing = useRef(false);
-  useEffect(() => {
-    if (wasEditing.current && !edited) {
-      editButton.current?.focus();
-    }
-    wasEditing.current = edited !== null;
-  }, [edited]);
-
-  const finish = (saved: Profile) => {
-    client.setQueryData(profileQuery(session.uuid, state).queryKey, saved);
-    setEdited(null);
-    say(t("profile.saved"));
-    // It has the names too. The profile was saved, even if this fails.
-    refreshSession(client).catch(() => null);
-  };
-
+  const fields = [
+    useDisplayNameField(),
+    useNameField({ label: t("profile.username"), hint: t("profile.usernameHint") }),
+    ...customFields(profile.customFields),
+    useMailField(t("profile.mailHint")),
+  ];
   return (
-    <Card className="flex flex-col gap-2">
-      <div className="flex min-h-10 flex-wrap items-center justify-between gap-3">
-        <h2 className="text-lg font-semibold">{t("profile.section")}</h2>
-        {!edited && (!isKnown || canEdit) && (
-          <Button ref={editButton} variant="outline" onClick={edit}>
-            {t("profile.edit")}
-          </Button>
-        )}
-      </div>
-      {isKnown && !canEdit && !edited && (
-        <p className="rounded-md bg-secondary px-3.5 py-2.5">{t("profile.fixed")}</p>
-      )}
-      {edited ? (
-        <>
-          <Values profile={edited} isShown={(attribute) => !edited.canChange(attribute)} />
-          <ProfileForm profile={edited} onSaved={finish} onCancel={() => setEdited(null)} />
-        </>
-      ) : (
-        <Values profile={profile} isShown={() => true} />
-      )}
-      <Toast text={toast} />
-    </Card>
-  );
-}
-
-function Values({
-  profile: { values, customFields },
-  isShown,
-}: {
-  profile: Profile;
-  isShown: (attribute: string) => boolean;
-}) {
-  const { t } = useTranslation();
-  return (
-    <dl className="empty:hidden">
-      {isShown("displayname") && (
-        <Detail name={t("profile.displayName")}>{values.displayname}</Detail>
-      )}
-      {isShown("name") && <Detail name={t("profile.username")}>{values.name}</Detail>}
-      {customFields.filter(isShown).map((field) => (
-        <Detail key={field} name={field}>
-          {values.custom[field] ?? t("profile.none")}
-        </Detail>
-      ))}
-      {isShown("mail") && (
-        <Detail name={t("profile.mail")}>
-          <Addresses mail={values.mail} />
-        </Detail>
-      )}
-    </dl>
-  );
-}
-
-function Detail({ name, children }: { name: string; children: ReactNode }) {
-  return (
-    <div className="grid gap-x-4 gap-y-0.5 py-2.75 md:grid-cols-[11.25rem_1fr]">
-      <dt className="wrap-anywhere text-muted-foreground">{name}</dt>
-      <dd className="wrap-anywhere whitespace-pre-wrap">{children}</dd>
-    </div>
-  );
-}
-
-function Addresses({ mail }: { mail: Mail[] }) {
-  const { t } = useTranslation();
-  if (mail.length === 0) {
-    return t("profile.none");
-  }
-  return (
-    <ul className="flex flex-col gap-1">
-      {mail.map(({ value, primary }) => (
-        <li key={value}>
-          {value} {primary && mail.length > 1 && <Badge>{t("profile.mainMail")}</Badge>}
-        </li>
-      ))}
-    </ul>
+    <DetailsCard
+      entry={profile}
+      isCurrent={isCurrent}
+      title={t("profile.section")}
+      fields={fields}
+      fixed={t("profile.fixed")}
+      refused={t("profile.refused")}
+      isFixed={isFixed}
+      isOwn
+      onSaved={() => {
+        // It has the names too. The profile was saved, even if this fails.
+        refreshSession(client).catch(() => null);
+      }}
+    />
   );
 }

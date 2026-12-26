@@ -1,7 +1,7 @@
 use super::{
     apidocs::response_schema::{ApiResponseWithout200, DefaultApiResponse},
     errors::WebError,
-    middleware::KOpId,
+    middleware::{caching::dont_cache_me, KOpId},
     v1::{
         json_rest_event_get, json_rest_event_get_id, json_rest_event_get_id_attr,
         json_rest_event_post, json_rest_event_put_attr,
@@ -11,6 +11,7 @@ use super::{
 use crate::https::extractors::VerifiedClientInformation;
 use axum::{
     extract::{rejection::JsonRejection, DefaultBodyLimit, Path, Query, State},
+    middleware::from_fn,
     response::{Html, IntoResponse, Response},
     routing::{delete, get, post, put},
     Extension, Json, Router,
@@ -24,7 +25,10 @@ use kanidm_proto::{
     },
     v1::Entry as ProtoEntry,
 };
-use kanidmd_lib::prelude::*;
+use kanidmd_lib::{
+    prelude::*,
+    server::administration::{GROUP_CREATE_CLASSES, PERSON_CREATE_CLASSES},
+};
 
 const DEFAULT_SCIM_SYNC_BYTES: usize = 1024 * 1024 * 32;
 
@@ -458,6 +462,160 @@ async fn scim_entry_id_get(
             kopid.eventid,
             id,
             EntryClass::Object,
+            scim_entry_get_query,
+        )
+        .await
+        .map(Json::from)
+        .map_err(WebError::from)
+}
+
+#[utoipa::path(
+    get,
+    path = "/scim/v1/Person",
+    responses(
+        (status = 200, content_type=APPLICATION_JSON, body=ScimListResponse),
+        ApiResponseWithout200,
+    ),
+    security(("token_jwt" = [])),
+    tag = "scim",
+    operation_id = "scim_person_get"
+)]
+async fn scim_person_get(
+    State(state): State<ServerState>,
+    Extension(kopid): Extension<KOpId>,
+    VerifiedClientInformation(client_auth_info): VerifiedClientInformation,
+    Query(scim_entry_get_query): Query<ScimEntryGetQuery>,
+) -> Result<Json<ScimListResponse>, WebError> {
+    state
+        .qe_r_ref
+        .scim_entry_search(
+            client_auth_info,
+            kopid.eventid,
+            EntryClass::Person.into(),
+            scim_entry_get_query,
+        )
+        .await
+        .map(Json::from)
+        .map_err(WebError::from)
+}
+
+#[utoipa::path(
+    post,
+    path = "/scim/v1/Person",
+    request_body = ScimEntryPostGeneric,
+    responses(
+        (status = 200, content_type=APPLICATION_JSON, body=ScimEntry),
+        ApiResponseWithout200,
+    ),
+    security(("token_jwt" = [])),
+    tag = "scim",
+    operation_id = "scim_person_post"
+)]
+async fn scim_person_post(
+    State(state): State<ServerState>,
+    Extension(kopid): Extension<KOpId>,
+    VerifiedClientInformation(client_auth_info): VerifiedClientInformation,
+    Json(entry_post): Json<ScimEntryPostGeneric>,
+) -> Result<Json<ScimEntryKanidm>, WebError> {
+    state
+        .qe_w_ref
+        .scim_entry_create(
+            client_auth_info,
+            kopid.eventid,
+            PERSON_CREATE_CLASSES,
+            entry_post,
+        )
+        .await
+        .map(Json::from)
+        .map_err(WebError::from)
+}
+
+#[utoipa::path(
+    get,
+    path = "/scim/v1/Group",
+    responses(
+        (status = 200, content_type=APPLICATION_JSON, body=ScimListResponse),
+        ApiResponseWithout200,
+    ),
+    security(("token_jwt" = [])),
+    tag = "scim",
+    operation_id = "scim_group_get"
+)]
+async fn scim_group_get(
+    State(state): State<ServerState>,
+    Extension(kopid): Extension<KOpId>,
+    VerifiedClientInformation(client_auth_info): VerifiedClientInformation,
+    Query(scim_entry_get_query): Query<ScimEntryGetQuery>,
+) -> Result<Json<ScimListResponse>, WebError> {
+    state
+        .qe_r_ref
+        .scim_entry_search(
+            client_auth_info,
+            kopid.eventid,
+            EntryClass::Group.into(),
+            scim_entry_get_query,
+        )
+        .await
+        .map(Json::from)
+        .map_err(WebError::from)
+}
+
+#[utoipa::path(
+    post,
+    path = "/scim/v1/Group",
+    request_body = ScimEntryPostGeneric,
+    responses(
+        (status = 200, content_type=APPLICATION_JSON, body=ScimEntry),
+        ApiResponseWithout200,
+    ),
+    security(("token_jwt" = [])),
+    tag = "scim",
+    operation_id = "scim_group_post"
+)]
+async fn scim_group_post(
+    State(state): State<ServerState>,
+    Extension(kopid): Extension<KOpId>,
+    VerifiedClientInformation(client_auth_info): VerifiedClientInformation,
+    Json(entry_post): Json<ScimEntryPostGeneric>,
+) -> Result<Json<ScimEntryKanidm>, WebError> {
+    state
+        .qe_w_ref
+        .scim_entry_create(
+            client_auth_info,
+            kopid.eventid,
+            GROUP_CREATE_CLASSES,
+            entry_post,
+        )
+        .await
+        .map(Json::from)
+        .map_err(WebError::from)
+}
+
+#[utoipa::path(
+    get,
+    path = "/scim/v1/Group/{id}",
+    responses(
+        (status = 200, content_type=APPLICATION_JSON, body=ScimEntry),
+        ApiResponseWithout200,
+    ),
+    security(("token_jwt" = [])),
+    tag = "scim",
+    operation_id = "scim_group_id_get"
+)]
+async fn scim_group_id_get(
+    State(state): State<ServerState>,
+    Path(id): Path<String>,
+    Extension(kopid): Extension<KOpId>,
+    VerifiedClientInformation(client_auth_info): VerifiedClientInformation,
+    Query(scim_entry_get_query): Query<ScimEntryGetQuery>,
+) -> Result<Json<ScimEntryKanidm>, WebError> {
+    state
+        .qe_r_ref
+        .scim_entry_id_get(
+            client_auth_info,
+            kopid.eventid,
+            id,
+            EntryClass::Group,
             scim_entry_get_query,
         )
         .await
@@ -1104,10 +1262,23 @@ pub fn route_setup() -> Router<ServerState> {
             "/scim/v1/Entry/{id}",
             get(scim_entry_id_get).delete(scim_entry_id_delete),
         )
+        //  Person   /Person          GET                    List persons.
+        //                            POST                   Create a person.
+        .route(
+            "/scim/v1/Person",
+            get(scim_person_get).post(scim_person_post),
+        )
         //  Person   /Person/{id}     GET                    Retrieve a a person from the
         //                                                   database.
         //                                                   {id} is any unique id.
         .route("/scim/v1/Person/{id}", get(scim_person_id_get))
+        //  Group    /Group           GET                    List groups.
+        //                            POST                   Create a group.
+        .route("/scim/v1/Group", get(scim_group_get).post(scim_group_post))
+        //  Group    /Group/{id}      GET                    Retrieve a group from the
+        //                                                   database.
+        //                                                   {id} is any unique id.
+        .route("/scim/v1/Group/{id}", get(scim_group_id_get))
         .route(
             "/scim/v1/Person/{id}/Application/_create_password",
             post(scim_person_id_application_create_password),
@@ -1184,4 +1355,5 @@ pub fn route_setup() -> Router<ServerState> {
                 .get(scim_sync_get),
         )
         .route("/scim/v1/Sink", get(scim_sink_get)) // skip_route_check
+        .layer(from_fn(dont_cache_me))
 }

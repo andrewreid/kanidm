@@ -73,7 +73,7 @@ function parseError(body: string): { code: string | null; details: unknown } {
   }
 }
 
-type Method = "GET" | "POST" | "PUT";
+type Method = "GET" | "POST" | "PUT" | "DELETE";
 type Path = `/v1/${string}` | `/scim/v1/${string}`;
 
 interface RequestOptions {

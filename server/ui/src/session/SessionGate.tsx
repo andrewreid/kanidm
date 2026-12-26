@@ -12,6 +12,7 @@ import {
 import { useTranslation } from "react-i18next";
 import { ServerUnreachableError } from "@/api/request";
 import type { AuthenticatedSession, Session } from "@/api/session";
+import { ToastProvider } from "@/components/Toast";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { AppLayout } from "@/layout/AppLayout";
 import { PublicLayout } from "@/layout/PublicLayout";
@@ -113,25 +114,27 @@ function SessionPages({ session, children }: { session: Session; children: React
     <SessionContext key={session.uuid} value={session}>
       <CredentialsSavedContext value={setHasSavedCredentials}>
         <LeaveGuardContext value={setLeaveGuard}>
-          <UnlockEditing session={session}>
-            <AppLayout
-              session={session}
-              checkedAt={dataUpdatedAt}
-              isSigningOut={signOut.isPending}
-              onSignOut={() => {
-                const leave = () => signOut.mutate();
-                if (leaveGuard.current) {
-                  leaveGuard.current(leave);
-                } else {
-                  leave();
-                }
-              }}
-            >
-              {error && <CheckError error={error} />}
-              {signOut.error && <SignOutError error={signOut.error} />}
-              {children}
-            </AppLayout>
-          </UnlockEditing>
+          <ToastProvider>
+            <UnlockEditing session={session}>
+              <AppLayout
+                session={session}
+                checkedAt={dataUpdatedAt}
+                isSigningOut={signOut.isPending}
+                onSignOut={() => {
+                  const leave = () => signOut.mutate();
+                  if (leaveGuard.current) {
+                    leaveGuard.current(leave);
+                  } else {
+                    leave();
+                  }
+                }}
+              >
+                {error && <CheckError error={error} />}
+                {signOut.error && <SignOutError error={signOut.error} />}
+                {children}
+              </AppLayout>
+            </UnlockEditing>
+          </ToastProvider>
         </LeaveGuardContext>
       </CredentialsSavedContext>
     </SessionContext>

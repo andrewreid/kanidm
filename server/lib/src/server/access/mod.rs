@@ -753,24 +753,20 @@ pub trait AccessControlsTransaction<'a> {
         }
     }
 
-    #[instrument(level = "debug", name = "access::create_allow_operation", skip_all)]
-    fn create_allow_operation(
-        &self,
-        ce: &CreateEvent,
-        entries: &[Entry<EntryInit, EntryNew>],
-    ) -> Result<bool, OperationError> {
+    #[instrument(level = "trace", name = "access::create_related_acp", skip_all)]
+    fn create_related_acp<'b>(&'b self, ident: &Identity) -> Vec<AccessControlCreateResolved<'b>> {
         // Some useful references we'll use for the remainder of the operation
         let create_state = self.get_create();
         let acp_resolve_filter_cache = self.get_acp_resolve_filter_cache();
 
-        let ident_memberof = ce.ident.get_memberof();
+        let ident_memberof = ident.get_memberof();
 
         // Find the acps that relate to the caller.
-        let related_acp: Vec<_> = create_state
+        create_state
             .iter()
             .filter_map(|acs| {
                 let (receiver_condition, target_condition) = resolve_access_conditions(
-                    &ce.ident,
+                    ident,
                     ident_memberof,
                     &acs.acp.receiver,
                     &acs.acp.target,
@@ -783,7 +779,17 @@ pub trait AccessControlsTransaction<'a> {
                     target_condition,
                 })
             })
-            .collect();
+            .collect()
+    }
+
+    #[instrument(level = "debug", name = "access::create_allow_operation", skip_all)]
+    fn create_allow_operation(
+        &self,
+        ce: &CreateEvent,
+        entries: &[Entry<EntryInit, EntryNew>],
+    ) -> Result<bool, OperationError> {
+        // Find the acps that relate to the caller.
+        let related_acp = self.create_related_acp(&ce.ident);
 
         // For each entry
         let decision = entries.iter().all(|e| {
@@ -842,6 +848,43 @@ pub trait AccessControlsTransaction<'a> {
         }
 
         Ok(decision)
+    }
+
+    /// Whether this user could create the entry.
+    ///
+    /// ⚠️  This is only to tell a user what they can expect to be permitted. Always use
+    /// [`Self::create_allow_operation`] to decide whether they are.
+    fn create_effective_check(&self, ident: &Identity, entry: &Entry<EntryInit, EntryNew>) -> bool {
+        // For a user, any other result than a grant doesn't permit the operation.
+        matches!(
+            apply_create_access(ident, &self.create_related_acp(ident), entry),
+            CreateResult::Grant
+        )
+    }
+
+    /// The targets of all profiles that let this identity search for entries by `attr`. The flag
+    /// is true if the profile only applies to entries that the identity manages.
+    ///
+    /// ⚠️  This is only to tell a user what they can expect to see. Always use
+    /// [`Self::search_filter_entries`] to decide what they can see.
+    fn search_targets<'b>(
+        &'b self,
+        ident: &Identity,
+        attr: &Attribute,
+    ) -> Vec<(bool, &'b Filter<FilterValid>)> {
+        self.search_related_acp(ident, Some(&BTreeSet::from([attr.clone()])))
+            .into_iter()
+            .filter_map(|acs| match &acs.acp.acp.target {
+                AccessControlTarget::Scope(filter) => Some((
+                    matches!(
+                        acs.receiver_condition,
+                        AccessControlReceiverCondition::EntryManager
+                    ),
+                    filter,
+                )),
+                AccessControlTarget::None => None,
+            })
+            .collect()
     }
 
     #[instrument(level = "trace", name = "access::delete_related_acp", skip_all)]
