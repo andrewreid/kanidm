@@ -456,6 +456,18 @@
       "noDevices": "The rules for your account don't allow any device for a passkey. Tell your administrator."
     }
   },
+  "dynamicConsent": {
+    "allow": "Allow access",
+    "background": "The app can keep using this access in the background.",
+    "deny": "Deny access",
+    "label": "App name (unverified)",
+    "noBackground": "This request does not include background access.",
+    "personal": "Personal information shared",
+    "registration": "Registration ID",
+    "scopes": "Permissions (scopes)",
+    "title": "Allow an unverified app to access {{service}}?",
+    "warning": "This app registered itself. Only allow access if you recognise and trust the app you opened."
+  },
   "editing": {
     "locked": "Editing has locked again",
     "readOnly": "Read-only session",

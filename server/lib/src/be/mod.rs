@@ -31,7 +31,7 @@ use kanidm_proto::{
     internal::{ConsistencyError, OperationError},
 };
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     io::prelude::*,
     ops::DerefMut,
     path::{Path, PathBuf},
@@ -46,6 +46,7 @@ use flate2::{write::GzEncoder, Compression};
 pub(crate) mod dbentry;
 pub(crate) mod dbrepl;
 pub(crate) mod dbvalue;
+pub mod dcr_restore;
 
 mod idl_arc_sqlite;
 mod idl_sqlite;
@@ -241,6 +242,11 @@ pub trait BackendTransaction {
     fn get_ruv(&mut self) -> &mut Self::RuvType;
 
     fn get_idxmeta_ref(&self) -> &IdxMeta;
+
+    /// Read this transaction's node-local DCR veto, independently of entries.
+    fn dcr_restore_status(&mut self) -> Result<dcr_restore::DcrRestoreStatus, OperationError> {
+        self.get_idlayer().dcr_restore_status()
+    }
 
     /// Recursively apply a filter, transforming into IdList's on the way. This builds a query
     /// execution log, so that it can be examined how an operation proceeded.
@@ -1213,7 +1219,7 @@ impl<'a> BackendWriteTransaction<'a> {
 
         // Update the RUV with all the changestates of the affected entries.
         for e in c_entries.iter() {
-            self.get_ruv().update_entry_changestate(e)?;
+            self.get_ruv().update_entry_changestate(e, None)?;
         }
 
         // Now update the indexes as required.
@@ -1347,6 +1353,7 @@ impl<'a> BackendWriteTransaction<'a> {
         &mut self,
         update_entries: &[(EntrySealedCommitted, Arc<EntrySealedCommitted>)],
         create_entries: Vec<EntrySealedNew>,
+        supplied: &BTreeSet<Cid>,
     ) -> Result<(), OperationError> {
         // For the values in create_cands, create these with similar code to the refresh
         // path.
@@ -1367,7 +1374,7 @@ impl<'a> BackendWriteTransaction<'a> {
 
             // Update the RUV with all the changestates of the affected entries.
             for e in c_entries.iter() {
-                self.get_ruv().update_entry_changestate(e)?;
+                self.get_ruv().update_entry_changestate(e, None)?;
             }
 
             // Now update the indexes as required.
@@ -1381,8 +1388,9 @@ impl<'a> BackendWriteTransaction<'a> {
             self.get_idlayer()
                 .write_identries(update_entries.iter().map(|(up, _)| up))?;
 
-            for (e, _) in update_entries.iter() {
-                self.get_ruv().update_entry_changestate(e)?;
+            for (post, pre) in update_entries.iter() {
+                self.get_ruv()
+                    .update_entry_changestate(post, Some((pre, supplied)))?;
             }
 
             for (post, pre) in update_entries.iter() {
@@ -1842,6 +1850,7 @@ impl<'a> BackendWriteTransaction<'a> {
     /// It should only be called internally by the backend in limited and
     /// specific situations.
     pub(crate) fn danger_delete_all_db_content(&mut self) -> Result<(), OperationError> {
+        self.hold_dcr_for_content_replacement()?;
         self.get_ruv().clear();
         self.get_idlayer()
             .danger_purge_id2entry()

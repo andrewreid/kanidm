@@ -1,15 +1,15 @@
 use crate::{
     be::dbvalue::{
         DbCidV1, DbValueAccessScopeV1, DbValueApiToken, DbValueApiTokenScopeV1, DbValueAuthTypeV1,
-        DbValueIdentityId, DbValueOauth2Session, DbValueSession, DbValueSessionExtMetadataV1,
-        DbValueSessionStateV1,
+        DbValueIdentityId, DbValueOauth2DynamicGrant, DbValueOauth2Session, DbValueSession,
+        DbValueSessionExtMetadataV1, DbValueSessionStateV1,
     },
     prelude::*,
     repl::cid::Cid,
     schema::SchemaAttribute,
     value::{
-        ApiToken, ApiTokenScope, AuthType, OAuth2Session, Session, SessionExtMetadata,
-        SessionScope, SessionState,
+        ApiToken, ApiTokenScope, AuthType, OAuth2DynamicGrant, OAuth2Session, Session,
+        SessionExtMetadata, SessionScope, SessionState,
     },
     valueset::{uuid_to_proto_string, DbValueSetV2, ScimResolveStatus, ValueSet},
 };
@@ -527,7 +527,35 @@ impl ValueSetOauth2Session {
         let map = data
             .into_iter()
             .filter_map(|dbv| {
+                let (dbv, profile) = match dbv {
+                    DbValueOauth2Session::V5 {
+                        refer,
+                        parent,
+                        state,
+                        issued_at,
+                        rs_uuid,
+                        profile,
+                        dynamic,
+                    } => {
+                        if !profile.valid(dynamic.binding, dynamic.pending) {
+                            return None;
+                        }
+                        (
+                            DbValueOauth2Session::V4 {
+                                refer,
+                                parent,
+                                state,
+                                issued_at,
+                                rs_uuid,
+                                dynamic,
+                            },
+                            Some(profile),
+                        )
+                    }
+                    historical => (historical, None),
+                };
                 match dbv {
+                    DbValueOauth2Session::V5 { .. } => None,
                     DbValueOauth2Session::V1 {
                         refer,
                         parent,
@@ -585,6 +613,7 @@ impl ValueSetOauth2Session {
                                 state,
                                 issued_at,
                                 rs_uuid,
+                                dynamic: None,
                             },
                         ))
                     }
@@ -639,6 +668,7 @@ impl ValueSetOauth2Session {
                                 state,
                                 issued_at,
                                 rs_uuid,
+                                dynamic: None,
                             },
                         ))
                     } // End V2
@@ -691,9 +721,67 @@ impl ValueSetOauth2Session {
                                 state,
                                 issued_at,
                                 rs_uuid,
+                                dynamic: None,
                             },
                         ))
                     } // End V3
+                    DbValueOauth2Session::V4 {
+                        refer,
+                        parent,
+                        state,
+                        issued_at,
+                        rs_uuid,
+                        dynamic,
+                    } => {
+                        let parse = |time: &str| {
+                            OffsetDateTime::parse(time, &Rfc3339)
+                                .map(|odt| odt.to_offset(time::UtcOffset::UTC))
+                                .map_err(|e| {
+                                    admin_error!(
+                                        ?e,
+                                        "Invalidating session {} due to an invalid timestamp",
+                                        refer
+                                    )
+                                })
+                                .ok()
+                        };
+
+                        let state = match state {
+                            DbValueSessionStateV1::ExpiresAt(e_inner) => {
+                                SessionState::ExpiresAt(parse(&e_inner)?)
+                            }
+                            DbValueSessionStateV1::Never => SessionState::NeverExpires,
+                            DbValueSessionStateV1::RevokedAt(dc) => SessionState::RevokedAt(Cid {
+                                s_uuid: dc.server_id,
+                                ts: dc.timestamp,
+                            }),
+                        };
+
+                        let session = OAuth2Session {
+                            parent,
+                            state,
+                            issued_at: parse(&issued_at)?,
+                            rs_uuid,
+                            dynamic: Some(Box::new(OAuth2DynamicGrant {
+                                profile,
+                                binding: dynamic.binding,
+                                eligibility: dynamic.eligibility,
+                                writer: dynamic.writer,
+                                client_digest: dynamic.client_digest,
+                                registration: dynamic.registration,
+                                generation: dynamic.generation,
+                                key_id: dynamic.key_id,
+                                authorised_at: parse(&dynamic.authorised_at)?,
+                                scopes: dynamic.scopes,
+                                label: dynamic.label,
+                                pending: dynamic.pending,
+                            })),
+                        };
+
+                        rs_filter |= rs_uuid.as_u128();
+
+                        Some((refer, session))
+                    } // End V4
                 }
             })
             .collect();
@@ -864,7 +952,13 @@ impl ValueSetT for ValueSetOauth2Session {
     }
 
     fn validate(&self, _schema_attr: &SchemaAttribute) -> bool {
-        true
+        self.map.values().all(|session| {
+            session.dynamic.as_ref().is_none_or(|grant| {
+                grant
+                    .profile
+                    .is_none_or(|profile| profile.valid(grant.binding, grant.pending))
+            })
+        })
     }
 
     fn to_proto_string_clone_iter(&self) -> Box<dyn Iterator<Item = String> + '_> {
@@ -895,10 +989,10 @@ impl ValueSetT for ValueSetOauth2Session {
         DbValueSetV2::Oauth2Session(
             self.map
                 .iter()
-                .map(|(u, m)| DbValueOauth2Session::V3 {
-                    refer: *u,
-                    parent: m.parent,
-                    state: match &m.state {
+                .map(|(u, m)| {
+                    let refer = *u;
+                    let parent = m.parent;
+                    let state = match &m.state {
                         SessionState::ExpiresAt(odt) => {
                             debug_assert_eq!(odt.offset(), time::UtcOffset::UTC);
                             #[allow(clippy::expect_used)]
@@ -911,15 +1005,80 @@ impl ValueSetT for ValueSetOauth2Session {
                             server_id: c.s_uuid,
                             timestamp: c.ts,
                         }),
-                    },
-                    issued_at: {
+                    };
+                    let issued_at = {
                         debug_assert_eq!(m.issued_at.offset(), time::UtcOffset::UTC);
                         #[allow(clippy::expect_used)]
                         m.issued_at
                             .format(&Rfc3339)
                             .expect("Failed to format timestamp as RFC3339")
-                    },
-                    rs_uuid: m.rs_uuid,
+                    };
+                    let rs_uuid = m.rs_uuid;
+
+                    // Manually configured clients keep the format that older servers can read.
+                    match m.dynamic.as_deref() {
+                        None => DbValueOauth2Session::V3 {
+                            refer,
+                            parent,
+                            state,
+                            issued_at,
+                            rs_uuid,
+                        },
+                        Some(grant) => {
+                            let historical = DbValueOauth2Session::V4 {
+                                refer,
+                                parent,
+                                state,
+                                issued_at,
+                                rs_uuid,
+                                dynamic: Box::new(DbValueOauth2DynamicGrant {
+                                    binding: grant.binding,
+                                    eligibility: grant.eligibility.clone(),
+                                    writer: grant.writer,
+                                    client_digest: grant.client_digest.clone(),
+                                    registration: grant.registration,
+                                    generation: grant.generation,
+                                    key_id: grant.key_id.clone(),
+                                    authorised_at: {
+                                        debug_assert_eq!(
+                                            grant.authorised_at.offset(),
+                                            time::UtcOffset::UTC
+                                        );
+                                        #[allow(clippy::expect_used)]
+                                        grant
+                                            .authorised_at
+                                            .format(&Rfc3339)
+                                            .expect("Failed to format timestamp as RFC3339")
+                                    },
+                                    scopes: grant.scopes.clone(),
+                                    label: grant.label.clone(),
+                                    pending: grant.pending,
+                                }),
+                            };
+                            match (grant.profile, historical) {
+                                (
+                                    Some(profile),
+                                    DbValueOauth2Session::V4 {
+                                        refer,
+                                        parent,
+                                        state,
+                                        issued_at,
+                                        rs_uuid,
+                                        dynamic,
+                                    },
+                                ) => DbValueOauth2Session::V5 {
+                                    refer,
+                                    parent,
+                                    state,
+                                    issued_at,
+                                    rs_uuid,
+                                    dynamic,
+                                    profile,
+                                },
+                                (_, historical) => historical,
+                            }
+                        }
+                    }
                 })
                 .collect(),
         )
@@ -1689,6 +1848,7 @@ mod tests {
                 issued_at: OffsetDateTime::now_utc(),
                 parent: Some(Uuid::new_v4()),
                 rs_uuid: Uuid::new_v4(),
+                dynamic: None,
             },
         );
 
@@ -1721,6 +1881,7 @@ mod tests {
                 issued_at: OffsetDateTime::now_utc(),
                 parent: Some(Uuid::new_v4()),
                 rs_uuid: Uuid::new_v4(),
+                dynamic: None,
             },
         );
 
@@ -1732,6 +1893,7 @@ mod tests {
                 issued_at: OffsetDateTime::now_utc(),
                 parent: Some(Uuid::new_v4()),
                 rs_uuid: Uuid::new_v4(),
+                dynamic: None,
             },
         );
 
@@ -1758,6 +1920,7 @@ mod tests {
                 issued_at: OffsetDateTime::now_utc(),
                 parent: Some(Uuid::new_v4()),
                 rs_uuid: Uuid::new_v4(),
+                dynamic: None,
             },
         );
 
@@ -1769,6 +1932,7 @@ mod tests {
                 issued_at: OffsetDateTime::now_utc(),
                 parent: Some(Uuid::new_v4()),
                 rs_uuid: Uuid::new_v4(),
+                dynamic: None,
             },
         );
 
@@ -1798,6 +1962,7 @@ mod tests {
                 issued_at: OffsetDateTime::now_utc(),
                 parent: Some(Uuid::new_v4()),
                 rs_uuid: Uuid::new_v4(),
+                dynamic: None,
             },
         );
 
@@ -1810,6 +1975,7 @@ mod tests {
                     issued_at: OffsetDateTime::now_utc(),
                     parent: Some(Uuid::new_v4()),
                     rs_uuid: Uuid::new_v4(),
+                    dynamic: None,
                 },
             ),
             (
@@ -1820,6 +1986,7 @@ mod tests {
                     issued_at: OffsetDateTime::now_utc(),
                     parent: Some(Uuid::new_v4()),
                     rs_uuid: Uuid::new_v4(),
+                    dynamic: None,
                 },
             ),
         ])
@@ -1855,6 +2022,7 @@ mod tests {
                 issued_at: OffsetDateTime::now_utc(),
                 parent: Some(Uuid::new_v4()),
                 rs_uuid: Uuid::new_v4(),
+                dynamic: None,
             },
         );
 
@@ -1867,6 +2035,7 @@ mod tests {
                     issued_at: OffsetDateTime::now_utc(),
                     parent: Some(Uuid::new_v4()),
                     rs_uuid: Uuid::new_v4(),
+                    dynamic: None,
                 },
             ),
             (
@@ -1877,6 +2046,7 @@ mod tests {
                     issued_at: OffsetDateTime::now_utc(),
                     parent: Some(Uuid::new_v4()),
                     rs_uuid: Uuid::new_v4(),
+                    dynamic: None,
                 },
             ),
         ])
@@ -1916,6 +2086,7 @@ mod tests {
                     issued_at: OffsetDateTime::now_utc(),
                     parent: Some(Uuid::new_v4()),
                     rs_uuid: Uuid::new_v4(),
+                    dynamic: None,
                 },
             ),
             (
@@ -1926,6 +2097,7 @@ mod tests {
                     issued_at: OffsetDateTime::now_utc(),
                     parent: Some(Uuid::new_v4()),
                     rs_uuid: Uuid::new_v4(),
+                    dynamic: None,
                 },
             ),
             (
@@ -1936,6 +2108,7 @@ mod tests {
                     issued_at: OffsetDateTime::now_utc(),
                     parent: Some(Uuid::new_v4()),
                     rs_uuid: Uuid::new_v4(),
+                    dynamic: None,
                 },
             ),
         ])
@@ -1996,6 +2169,7 @@ mod tests {
                 issued_at: OffsetDateTime::UNIX_EPOCH,
                 parent: Some(s_uuid),
                 rs_uuid: s_uuid,
+                dynamic: None,
             },
         );
 

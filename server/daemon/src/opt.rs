@@ -42,6 +42,12 @@ enum DomainSettingsCmds {
 
 #[derive(Debug, Subcommand)]
 enum DbCommands {
+    /// Inspect or declare local DCR recovery on a stopped, isolated installation.
+    #[clap(name = "dcr-recovery")]
+    DcrRecovery {
+        #[clap(subcommand)]
+        command: DcrRecoveryCommand,
+    },
     #[clap(name = "vacuum")]
     /// Vacuum the database to reclaim space or change db_fs_type/page_size (offline)
     Vacuum,
@@ -57,6 +63,37 @@ enum DbCommands {
     #[clap(name = "reindex")]
     /// Reindex the database (offline)
     Reindex,
+}
+
+#[derive(Debug, Clone, Copy, clap::ValueEnum)]
+enum DcrRecoveryResolutionOpt {
+    Reconciled,
+    Invalidated,
+}
+
+#[derive(Debug, Subcommand)]
+enum DcrRecoveryCommand {
+    /// Inspect only the local DCR recovery metadata. Requires the daemon stopped.
+    Status,
+    /// Declare an externally isolated physical copy, rotating even an existing hold.
+    MarkCopy {
+        #[clap(long, required = true)]
+        attest_isolated: bool,
+    },
+    /// Release exactly the observed hold after external reconciliation or invalidation.
+    Release {
+        #[clap(long)]
+        hold_id: String,
+        /// Nonsecret incident/change reference (1-256 printable non-space ASCII bytes).
+        #[clap(long)]
+        evidence_ref: String,
+        #[clap(long, required = true)]
+        attest_isolated: bool,
+        #[clap(long, value_enum)]
+        resolution: DcrRecoveryResolutionOpt,
+        #[clap(long, required = true)]
+        attest_recovery_complete: bool,
+    },
 }
 
 #[derive(Debug, Args)]

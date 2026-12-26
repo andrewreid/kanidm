@@ -103,6 +103,9 @@ impl QueryServerWriteTransaction<'_> {
             .map(|er| er.as_ref().clone().invalidate(*self.cid, &self.trim_cid))
             .collect();
 
+        // Deleting a resource server also deletes its policies, so only check the direct targets.
+        self.guard_oauth2_policies(&de.ident, pre_candidates.iter().map(AsRef::as_ref))?;
+
         pre_candidates.append(&mut pre_cascade_delete_candidates);
         candidates.append(&mut cascade_delete_candidates);
 

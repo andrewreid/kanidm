@@ -40,6 +40,15 @@ use kanidmd_core::{
     domain_rename_core, reindex_server_core, restore_server_core, vacuum_server_core,
     verify_server_core, CoreAction,
 };
+use kanidmd_lib::{
+    be::{
+        dcr_restore::{
+            DcrCopyDeclaration, DcrRecoveryAttestation, DcrRecoveryError, DcrRecoveryResolution,
+        },
+        Backend,
+    },
+    prelude::Uuid,
+};
 use serde::Serialize;
 use sketching::{pipeline::TracingPipelineGuard, tracing_forest::util::*};
 use std::{fmt, io::Read, path::PathBuf, process::ExitCode};
@@ -70,6 +79,78 @@ fn display_json_success_output<T: Serialize>(data: T) {
         "output": data,
     });
     println!("{json_output}");
+}
+
+fn display_dcr_recovery_error(error: &DcrRecoveryError) -> ExitCode {
+    // Deliberately omit wrapped storage errors and supplied request values.
+    let reason = match error {
+        DcrRecoveryError::InvalidArguments => "InvalidArguments",
+        DcrRecoveryError::InvalidMetadata => "InvalidMetadata",
+        DcrRecoveryError::NotHeld => "NotHeld",
+        DcrRecoveryError::HoldMismatch => "HoldMismatch",
+        DcrRecoveryError::StorageFailure(_) => "StorageFailure",
+    };
+    println!(
+        "{}",
+        serde_json::json!({ "status": "error", "reason": reason })
+    );
+    ExitCode::FAILURE
+}
+
+fn dcr_recovery(config: &Configuration, command: &DcrRecoveryCommand) -> ExitCode {
+    let Some(database) = config.db_path.as_deref() else {
+        error!("An existing on-disk database is required for local DCR recovery");
+        return ExitCode::FAILURE;
+    };
+    let result = match command {
+        DcrRecoveryCommand::Status => Backend::dcr_restore_inspection_at_path(database)
+            .map_err(DcrRecoveryError::StorageFailure),
+        DcrRecoveryCommand::MarkCopy { attest_isolated } => Backend::mark_dcr_copy_at_path(
+            database,
+            &DcrCopyDeclaration {
+                isolated: *attest_isolated,
+            },
+        ),
+        DcrRecoveryCommand::Release {
+            hold_id,
+            evidence_ref,
+            attest_isolated,
+            resolution,
+            attest_recovery_complete,
+        } => {
+            let Ok(hold_id) = Uuid::parse_str(hold_id) else {
+                return display_dcr_recovery_error(&DcrRecoveryError::InvalidArguments);
+            };
+            let resolution = match resolution {
+                DcrRecoveryResolutionOpt::Reconciled => DcrRecoveryResolution::Reconciled,
+                DcrRecoveryResolutionOpt::Invalidated => DcrRecoveryResolution::Invalidated,
+            };
+            #[cfg(unix)]
+            let operator_uid = Some(get_effective_uid());
+            #[cfg(not(unix))]
+            let operator_uid = None;
+            Backend::release_dcr_restore_at_path(
+                database,
+                hold_id,
+                &DcrRecoveryAttestation {
+                    isolated: *attest_isolated,
+                    recovery_complete: *attest_recovery_complete,
+                    evidence_ref: evidence_ref.clone(),
+                    resolution,
+                    operator_uid,
+                },
+            )
+        }
+    };
+    match result {
+        Ok(inspection) => {
+            // Mutation APIs return their committed result. Never reinspect optional
+            // identity metadata or risk reporting failure after a successful write.
+            display_json_success_output(inspection);
+            ExitCode::SUCCESS
+        }
+        Err(error) => display_dcr_recovery_error(&error),
+    }
 }
 
 fn display_json_error<E, M>(error: E, message: M)
@@ -493,18 +574,43 @@ async fn scripting_command(cmd: ScriptingCommand, config: Configuration) -> Exit
 
 // We have to do this because we can't use tracing until we've started the logging pipeline, and we can't start the logging pipeline until the tokio runtime's doing its thing.
 async fn start_daemon(opt: KanidmdParser, config: Configuration) -> ExitCode {
-    // if we have a server config and it has an OTEL URL, then we'll start the logging pipeline now.
-
-    // TODO: only send to stderr when we're not in a TTY
-    let (provider, logging_subscriber) = match sketching::pipeline::start_logging_pipeline(
-        &config.otel_grpc_endpoint,
-        config.log_level,
-    ) {
-        Err(err) => {
-            eprintln!("Error starting logger - {err:} - Bailing on startup!");
-            return ExitCode::FAILURE;
+    // Local metadata maintenance must stay offline, including any telemetry exporter.
+    let dcr_recovery_command = matches!(
+        opt.commands,
+        KanidmdOpt::Database {
+            commands: DbCommands::DcrRecovery { .. }
         }
-        Ok(val) => val,
+    );
+    let offline_local_metadata = dcr_recovery_command;
+    let telemetry = if offline_local_metadata {
+        &None
+    } else {
+        &config.otel_grpc_endpoint
+    };
+
+    let (provider, logging_subscriber) = if dcr_recovery_command {
+        // Keep the machine-readable local inspection alone on stdout. This local
+        // subscriber has no exporter and never reads telemetry environment values.
+        let filter = sketching::tracing_subscriber::EnvFilter::builder()
+            .with_default_directive(config.log_level.into())
+            .parse_lossy("");
+        let subscriber = sketching::tracing_subscriber::fmt()
+            .with_env_filter(filter)
+            .with_writer(std::io::stderr)
+            .with_ansi(false)
+            .finish();
+        (
+            None,
+            Box::new(subscriber) as Box<dyn tracing::Subscriber + Send + Sync>,
+        )
+    } else {
+        match sketching::pipeline::start_logging_pipeline(telemetry, config.log_level) {
+            Err(err) => {
+                eprintln!("Error starting logger - {err:} - Bailing on startup!");
+                return ExitCode::FAILURE;
+            }
+            Ok(val) => val,
+        }
     };
 
     if let Err(err) = tracing::subscriber::set_global_default(logging_subscriber).map_err(|err| {
@@ -530,7 +636,7 @@ async fn start_daemon(opt: KanidmdParser, config: Configuration) -> ExitCode {
         return err;
     };
 
-    if let Some(db_path) = config.db_path.as_ref() {
+    let database = if let Some(db_path) = config.db_path.as_ref() {
         let db_pathbuf = db_path.to_path_buf();
         // We can't check the db_path permissions because it may not exist yet!
         if let Some(db_parent_path) = db_pathbuf.parent() {
@@ -571,32 +677,74 @@ async fn start_daemon(opt: KanidmdParser, config: Configuration) -> ExitCode {
                 warn!("WARNING: DB folder {} has 'everyone' permission bits in the mode. This could be a security risk ...", db_par_path_buf.to_str().unwrap_or("invalid file path"));
             }
         }
+        db_path
     } else {
         error!("No db_path set in configuration, server startup will FAIL!");
         return ExitCode::FAILURE;
-    }
+    };
 
-    let lock_was_setup = match &opt.commands {
+    // Keep the file open through shutdown. Leave the lock file in place so that
+    // contenders always lock the same file, even across process restarts.
+    let _database_lock = match &opt.commands {
         // we aren't going to touch the DB so we can carry on
         KanidmdOpt::ShowReplicationCertificate
+        | KanidmdOpt::ShowReplicationCertificateMetadata
+        | KanidmdOpt::DomainSettings {
+            commands:
+                DomainSettingsCmds::Show
+                | DomainSettingsCmds::UpgradeCheck
+                | DomainSettingsCmds::Raise
+                | DomainSettingsCmds::Remigrate { .. },
+        }
+        | KanidmdOpt::CertGenerate
         | KanidmdOpt::RenewReplicationCertificate
         | KanidmdOpt::RefreshReplicationConsumer { .. }
         | KanidmdOpt::ResumeSchemaPublication { .. }
         | KanidmdOpt::RecoverAccount { .. }
         | KanidmdOpt::DisableAccount { .. } => None,
         _ => {
-            // Okay - Lets now create our lock and go.
-            #[allow(clippy::expect_used)]
-            let klock_path = match config.db_path.clone() {
-                Some(val) => val.with_extension("klock"),
-                None => std::env::temp_dir().join("kanidmd.klock"),
+            // A maintenance user can reuse an existing lock. Only the owner of an
+            // existing database should create a persistent lock or a host-copy marker.
+            let can_create = match metadata(database) {
+                Ok(db) => {
+                    if offline_local_metadata && !db.is_file() {
+                        error!("Offline local maintenance requires an existing database file");
+                        return ExitCode::FAILURE;
+                    }
+                    #[cfg(unix)]
+                    {
+                        db.uid() == get_effective_uid()
+                    }
+                    #[cfg(not(unix))]
+                    {
+                        true
+                    }
+                }
+                Err(err)
+                    if !offline_local_metadata && err.kind() == std::io::ErrorKind::NotFound =>
+                {
+                    true
+                }
+                Err(err) => {
+                    error!(?err, "Unable to inspect the configured database");
+                    return ExitCode::FAILURE;
+                }
             };
-
-            let flock = match File::create(&klock_path) {
+            if offline_local_metadata && !can_create {
+                error!("Run offline local maintenance as the database owner");
+                return ExitCode::FAILURE;
+            }
+            let klock_path = database.with_extension("klock");
+            let flock = match File::options()
+                .write(true)
+                .create(can_create)
+                .truncate(false)
+                .open(&klock_path)
+            {
                 Ok(flock) => flock,
                 Err(err) => {
                     error!(
-                        "ERROR: Refusing to start - unable to create kanidmd exclusive lock at {}",
+                        "Unable to open the exclusive lock at {}. Run maintenance as the database owner. If ownership changed, stop all database processes and check the owner and permissions of the database and its lock file. Do not delete the lock file",
                         klock_path.display()
                     );
                     error!(?err);
@@ -616,23 +764,11 @@ async fn start_daemon(opt: KanidmdParser, config: Configuration) -> ExitCode {
                 }
             };
 
-            Some(klock_path)
+            Some(flock)
         }
     };
 
-    let result_code = kanidm_main(config, opt).await;
-
-    if let Some(klock_path) = lock_was_setup {
-        if let Err(reason) = std::fs::remove_file(&klock_path) {
-            warn!(
-                ?reason,
-                "WARNING: Unable to clean up kanidmd exclusive lock at {}",
-                klock_path.display()
-            );
-        }
-    }
-
-    result_code
+    kanidm_main(config, opt).await
 }
 
 fn main() -> ExitCode {
@@ -953,6 +1089,9 @@ async fn kanidm_main(config: Configuration, opt: KanidmdParser) -> ExitCode {
             info!("Running in restore mode ...");
             restore_server_core(&config, &ropt.path).await;
         }
+        KanidmdOpt::Database {
+            commands: DbCommands::DcrRecovery { command },
+        } => return dcr_recovery(&config, command),
         KanidmdOpt::ResumeSchemaPublication { verified_hash } => {
             return submit_admin_req_human(
                 config.adminbindpath.as_str(),

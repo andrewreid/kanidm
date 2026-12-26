@@ -167,3 +167,13 @@ schedule = "00 22 * * *"
 # Compression can either be "gzip" or "nocompression".
 # Defaults to "gzip" if unspecified.
 compression = "gzip"
+
+# Downstream development: explicit narrow public OAuth relay peers. Requires an
+# existing [replication] transport and does not enable DCR capability. Omitted or
+# empty peers disable relay even with mutual-pull replication. Peers and exact
+# public pins are a startup snapshot; disk changes require restart, not SIGHUP.
+# See book/src/repl/deployment.md for independent permissions and directed state
+# replication requirements.
+# [[oauth2_relay.peers]]
+# endpoint = "repl://other.example.test:8444"
+# peer_cert = "<exact public replication leaf certificate>"

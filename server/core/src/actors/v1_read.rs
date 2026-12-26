@@ -29,9 +29,9 @@ use kanidmd_lib::{
         },
         ldap::{LdapBoundToken, LdapResponseState},
         oauth2::{
-            AccessTokenIntrospectRequest, AccessTokenIntrospectResponse, AuthorisationRequest,
-            AuthorisationRequestContext, AuthoriseReject, AuthoriseResponse, JwkKeySet,
-            Oauth2Error, Oauth2Rfc8414MetadataResponse, OidcDiscoveryResponse, OidcToken,
+            AuthorisationRequest, AuthorisationRequestContext, AuthoriseReject, AuthoriseResponse,
+            JwkKeySet, Oauth2Error, Oauth2Rfc8414MetadataResponse, OidcDiscoveryResponse,
+            OidcToken,
         },
         server::{DomainInfoRead, IdmServerTransaction},
         serviceaccount::ListApiTokenEvent,
@@ -1419,26 +1419,6 @@ impl QueryServerReadV1 {
         skip_all,
         fields(uuid = ?eventid)
     )]
-    pub async fn handle_oauth2_token_introspect(
-        &self,
-        intr_req: AccessTokenIntrospectRequest,
-        eventid: Uuid,
-    ) -> Result<AccessTokenIntrospectResponse, Oauth2Error> {
-        let ct = duration_from_epoch_now();
-        let mut idms_prox_read = self
-            .idms
-            .proxy_read()
-            .await
-            .map_err(Oauth2Error::ServerError)?;
-        // Now we can send to the idm server for introspection checking.
-        idms_prox_read.check_oauth2_token_introspect(&intr_req, ct)
-    }
-
-    #[instrument(
-        level = "info",
-        skip_all,
-        fields(uuid = ?eventid)
-    )]
     pub async fn handle_oauth2_openid_userinfo(
         &self,
         client_id: String,
@@ -1464,8 +1444,8 @@ impl QueryServerReadV1 {
         client_id: String,
         eventid: Uuid,
     ) -> Result<OidcDiscoveryResponse, OperationError> {
-        let idms_prox_read = self.idms.proxy_read().await?;
-        idms_prox_read.oauth2_openid_discovery(&client_id)
+        let mut idms_prox_read = self.idms.proxy_read().await?;
+        idms_prox_read.oauth2_openid_discovery_effective(&client_id)
     }
 
     #[instrument(
@@ -1493,8 +1473,8 @@ impl QueryServerReadV1 {
         client_id: String,
         eventid: Uuid,
     ) -> Result<Oauth2Rfc8414MetadataResponse, OperationError> {
-        let idms_prox_read = self.idms.proxy_read().await?;
-        idms_prox_read.oauth2_rfc8414_metadata(&client_id)
+        let mut idms_prox_read = self.idms.proxy_read().await?;
+        idms_prox_read.oauth2_rfc8414_metadata_effective(&client_id)
     }
 
     #[instrument(

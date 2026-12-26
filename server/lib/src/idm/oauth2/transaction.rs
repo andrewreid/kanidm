@@ -3,8 +3,9 @@
 //! See "Slice 3: OAuth2 sign-in and consent" in the web client and HTTP API design.
 
 use super::{
-    AuthorisationRequest, AuthorisationRequestContext, AuthoriseReject, AuthoriseResponse,
-    ConsentToken, Oauth2Error, Oauth2RS, Oauth2RSInner, ResponseMode, SupportedResponseMode,
+    is_dynamic, AuthorisationRequest, AuthorisationRequestContext, AuthoriseReject,
+    AuthoriseResponse, ConsentToken, DynamicClient, Oauth2Error, Oauth2RS, Oauth2RSInner,
+    ResponseMode, SupportedResponseMode,
 };
 use crate::{
     idm::{
@@ -53,6 +54,8 @@ pub struct AuthoriseTransaction {
     /// Seconds since the epoch.
     created_at: u64,
     request: AuthorisationRequest,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    dpop_jkt: Option<kanidm_proto::oauth2::DpopJktCapture>,
 }
 
 /// The account that a step was decided for. The session of the browser can change at any time, so
@@ -104,6 +107,17 @@ pub enum AuthoriseStep {
         email: Option<String>,
         consent_token: String,
     },
+    /// Explicit consent for a self-registered application. Only service_name is administrator supplied.
+    DynamicConsent {
+        service_name: String,
+        unverified_label: Option<String>,
+        registration: Uuid,
+        account: AuthoriseAccount,
+        scopes: BTreeSet<String>,
+        pii_scopes: BTreeSet<String>,
+        background_access: bool,
+        consent_token: String,
+    },
     /// Return to the application. This is the only address that may be opened.
     Redirect {
         #[schema(value_type = String)]
@@ -151,6 +165,7 @@ impl AuthoriseTransaction {
         AuthoriseTransaction {
             id: Uuid::new_v4(),
             created_at: ct.as_secs(),
+            dpop_jkt: None,
             request: AuthorisationRequest {
                 response_type,
                 response_mode,
@@ -170,6 +185,11 @@ impl AuthoriseTransaction {
                 unknown_keys: Default::default(),
             },
         }
+    }
+
+    pub fn with_dpop_jkt(mut self, capture: kanidm_proto::oauth2::DpopJktCapture) -> Self {
+        self.dpop_jkt = Some(capture);
+        self
     }
 
     /// This identifies the transaction. It is not a secret, and does not grant anything.
@@ -246,13 +266,18 @@ impl AuthoriseTransaction {
     }
 
     /// Return to the application without access. The address must already have been checked.
-    fn reject(&self, error: Oauth2Error) -> Result<AuthoriseStep, OperationError> {
+    fn reject(
+        &self,
+        error: Oauth2Error,
+        issuer: Option<Url>,
+    ) -> Result<AuthoriseStep, OperationError> {
         let response_mode = match self.request.get_response_mode() {
             Some(ResponseMode::Fragment) => SupportedResponseMode::Fragment,
             _ => SupportedResponseMode::Query,
         };
         redirect(
             AuthoriseReject {
+                issuer,
                 redirect_uri: self.request.redirect_uri.clone(),
                 state: self.request.state.clone(),
                 error,
@@ -266,7 +291,7 @@ impl AuthoriseTransaction {
     fn check_request(&self) -> Result<(), OperationError> {
         if is_refused_scheme(&self.request.redirect_uri) {
             warn!(
-                client_id = %self.request.client_id,
+                transaction = %self.id,
                 scheme = %self.request.redirect_uri.scheme(),
                 "Invalid OAuth2 redirect_uri, an address of this type is never allowed"
             );
@@ -275,7 +300,7 @@ impl AuthoriseTransaction {
 
         // These are otherwise only checked once the user has logged in.
         if self.request.scope.is_empty() {
-            warn!(client_id = %self.request.client_id, "Invalid OAuth2 request, it has no scopes");
+            warn!(transaction = %self.id, "Invalid OAuth2 request, it has no scopes");
             return Err(OperationError::UI0003InvalidOauth2Resume);
         }
         super::validate_scopes(&self.request.scope)
@@ -303,7 +328,7 @@ impl Oauth2RSInner {
             );
             OperationError::UI0003InvalidOauth2Resume
         })?;
-        o2rs.check_authorisation_request(&transaction.request)
+        o2rs.check_authorisation_request(&transaction.request, None)
             .map_err(|_| OperationError::UI0003InvalidOauth2Resume)?;
 
         let consent_req: Option<ConsentToken> = JweCompact::from_str(consent_token)
@@ -334,6 +359,27 @@ impl Oauth2RSInner {
 }
 
 impl IdmServerProxyReadTransaction<'_> {
+    /// After a successful initial check, retain capture only where the verified
+    /// registration requires it. Ignored extensions must not enlarge historical
+    /// browser cookies. Call in the same read transaction, before signing.
+    pub fn normalise_oauth2_transaction_capture(
+        &mut self,
+        mut transaction: AuthoriseTransaction,
+        ct: Duration,
+    ) -> Result<AuthoriseTransaction, OperationError> {
+        let retain = if is_dynamic(transaction.client_id()) {
+            DynamicClient::start(&mut self.qs_read, transaction.client_id(), ct)?
+                .ok_or(OperationError::UI0003InvalidOauth2Resume)?
+                .requires_capture()
+        } else {
+            false
+        };
+        if !retain {
+            transaction.dpop_jkt = None;
+        }
+        Ok(transaction)
+    }
+
     /// Decide what the user has to do next. This has no effect on the transaction, so it can be
     /// repeated. It issues a code if nothing remains to be done.
     ///
@@ -356,7 +402,7 @@ impl IdmServerProxyReadTransaction<'_> {
     }
 
     fn check_oauth2_transaction_ident(
-        &self,
+        &mut self,
         maybe_ident: Option<&Identity>,
         has_certificate: bool,
         transaction: &AuthoriseTransaction,
@@ -373,13 +419,49 @@ impl IdmServerProxyReadTransaction<'_> {
                 AuthorisationRequestContext::default()
             };
 
+        // Check the start window at the time of the signed request. Each step still reads the
+        // current policy and checks the registration signature and key again.
+        let dynamic = if is_dynamic(transaction.client_id()) {
+            Some(
+                DynamicClient::start(
+                    &mut self.qs_read,
+                    transaction.client_id(),
+                    Duration::from_secs(transaction.created_at),
+                )?
+                .ok_or(OperationError::UI0003InvalidOauth2Resume)?
+                .capture(transaction.dpop_jkt.as_ref())
+                .map_err(|_| OperationError::UI0003InvalidOauth2Resume)?,
+            )
+        } else {
+            None
+        };
+
         let response = self.check_oauth2_authorisation_inner(
             maybe_ident,
             &transaction.request,
             &auth_req_ctx,
             Some(transaction.id),
             ct,
+            dynamic.as_ref(),
         );
+
+        // Silent errors assembled here must identify the same verified parent as consent.
+        let resource_server = || {
+            match &dynamic {
+                Some(client) => self.oauth2rs.inner.rs_from_uuid(&client.resource_server()),
+                None => self.oauth2rs.inner.rs_set_get(transaction.client_id()),
+            }
+            .ok_or(OperationError::InvalidState)
+        };
+        let mut reject = |error| {
+            let o2rs = resource_server()?;
+            let issuer = if dynamic.is_some() {
+                o2rs.response_issuer()
+            } else {
+                o2rs.manual_response_issuer(&mut self.qs_read)
+            };
+            transaction.reject(error, issuer)
+        };
 
         match response {
             Ok(AuthoriseResponse::Permitted(success)) => redirect(success.build_redirect_uri()),
@@ -406,6 +488,25 @@ impl IdmServerProxyReadTransaction<'_> {
                 pii_scopes,
                 consent_token,
             }),
+            Ok(AuthoriseResponse::DynamicConsentRequested {
+                service_name,
+                unverified_label,
+                registration,
+                account: _,
+                scopes,
+                pii_scopes,
+                background_access,
+                consent_token,
+            }) => Ok(AuthoriseStep::DynamicConsent {
+                service_name,
+                unverified_label,
+                registration,
+                account: maybe_ident.try_into()?,
+                scopes,
+                pii_scopes,
+                background_access,
+                consent_token,
+            }),
             Ok(AuthoriseResponse::AuthenticationRequired {
                 client_name,
                 login_hint,
@@ -414,29 +515,26 @@ impl IdmServerProxyReadTransaction<'_> {
                 login_hint,
             }),
             Ok(AuthoriseResponse::ReauthenticationRequired { .. }) if transaction.is_silent() => {
-                transaction.reject(Oauth2Error::LoginRequired)
+                reject(Oauth2Error::LoginRequired)
             }
             Ok(AuthoriseResponse::ReauthenticationRequired { client_name }) => {
                 Self::new_login_step(maybe_ident, has_certificate, client_name)
             }
             Err(Oauth2Error::AccessDenied) if transaction.is_silent() => {
-                transaction.reject(Oauth2Error::AccessDenied)
+                reject(Oauth2Error::AccessDenied)
             }
-            Err(Oauth2Error::AccessDenied) => self
-                .oauth2rs
-                .inner
-                .rs_set_get(&transaction.request.client_id)
-                .ok_or(OperationError::InvalidState)
-                .and_then(|o2rs| {
-                    Ok(AuthoriseStep::Denied {
-                        client_name: o2rs.displayname.clone(),
-                        account: maybe_ident.try_into()?,
-                    })
-                }),
+            Err(Oauth2Error::AccessDenied) => {
+                let o2rs = resource_server()?;
+                Ok(AuthoriseStep::Denied {
+                    client_name: o2rs.displayname.clone(),
+                    account: maybe_ident.try_into()?,
+                })
+            }
             Err(Oauth2Error::ServerError(err)) => Err(err),
+            Err(Oauth2Error::TemporarilyUnavailable) => Err(OperationError::TemporarilyUnavailable),
             Err(err) => {
                 warn!(
-                    client_id = %transaction.request.client_id,
+                    transaction = %transaction.id,
                     %err,
                     "Unable to authorise, the request is not valid"
                 );
@@ -501,18 +599,28 @@ impl IdmServerProxyReadTransaction<'_> {
     }
 
     fn check_oauth2_transaction_reject_ident(
-        &self,
+        &mut self,
         ident: &Identity,
         transaction: &AuthoriseTransaction,
         consent_token: &str,
         ct: Duration,
     ) -> Result<AuthoriseStep, OperationError> {
-        self.oauth2rs
-            .inner
-            .check_transaction_decision(consent_token, transaction, ct)?;
-
-        self.check_oauth2_authorise_reject_inner(ident, consent_token, Some(transaction.id), ct)
-            .and_then(|rejection| redirect(rejection.build_redirect_uri()))
+        if is_dynamic(transaction.client_id()) {
+            transaction.check_request()?;
+            self.check_oauth2_dynamic_reject_inner(ident, consent_token, Some(transaction), ct)
+                .map_err(|err| match err {
+                    OperationError::InvalidRequestState => {
+                        OperationError::UI0003InvalidOauth2Resume
+                    }
+                    err => err,
+                })
+        } else {
+            self.oauth2rs
+                .inner
+                .check_transaction_decision(consent_token, transaction, ct)?;
+            self.check_oauth2_authorise_reject_inner(ident, consent_token, Some(transaction.id), ct)
+        }
+        .and_then(|rejection| redirect(rejection.build_redirect_uri()))
     }
 }
 
@@ -547,17 +655,33 @@ impl IdmServerProxyWriteTransaction<'_> {
         ct: Duration,
     ) -> Result<AuthoriseStep, OperationError> {
         // These come before the consent is recorded.
-        let (consent_req, o2rs) =
-            self.oauth2rs
-                .inner
-                .check_transaction_decision(consent_token, transaction, ct)?;
-
         // Verifying a session does not change its ID, so the consent token alone does not show that
         // this is still the verified one.
         if !transaction.is_fresh(ident, has_certificate) {
             security_info!("The session is not the one that was verified for this transaction");
             return Err(OperationError::InvalidSessionState);
         }
+
+        // Dynamic grants use the registration's scope ceiling and current eligibility. They
+        // never inherit supplemental scopes or update the manual client's consent map.
+        if is_dynamic(transaction.client_id()) {
+            transaction.check_request()?;
+            return self
+                .check_oauth2_dynamic_permit_inner(ident, consent_token, Some(transaction), ct)
+                .map_err(|err| match err {
+                    OperationError::InvalidRequestState => {
+                        OperationError::UI0003InvalidOauth2Resume
+                    }
+                    OperationError::AccessDenied => OperationError::InvalidSessionState,
+                    err => err,
+                })
+                .and_then(|success| redirect(success.build_redirect_uri()));
+        }
+
+        let (consent_req, o2rs) =
+            self.oauth2rs
+                .inner
+                .check_transaction_decision(consent_token, transaction, ct)?;
 
         // The consent token is valid for several minutes, in which the access of the user could
         // have been changed or removed.
@@ -1114,7 +1238,7 @@ mod tests {
             );
         }
         let earlier_token = {
-            let idms_prox_read = idms.proxy_read().await.unwrap();
+            let mut idms_prox_read = idms.proxy_read().await.unwrap();
             assert_eq!(
                 idms_prox_read
                     .check_oauth2_authorise_reject(&ident, &token, ct)

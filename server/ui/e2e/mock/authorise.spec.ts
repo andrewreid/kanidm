@@ -98,7 +98,7 @@ test("consent, with the keyboard only", async ({ page, api, visits }) => {
   await expect(main).toContainText("Forgejo will be able to see:");
   await expect(seen(page)).toHaveText([
     "Your name and username",
-    "Your email address alice@example.com",
+    "Your email address alice@mail.example",
   ]);
   await expect(main).toContainText("If it asks for anything else later, you'll be asked again.");
   await expect(main).not.toContainText("It also asked for");
@@ -115,6 +115,91 @@ test("consent, with the keyboard only", async ({ page, api, visits }) => {
     { action: "_next", body: null },
     { action: "_permit", body: { consent_token: "synthetic-token-1" } },
   ]);
+});
+
+test("the unverified app name is only text and approval is explicit", async ({ page, api }) => {
+  const label = "<img src=x> $t(app.name) {{user}}";
+  api.authorise.next = api.authorise.dynamicConsent({ unverified_label: label });
+  await page.goto(PAGE);
+  await expect(heading(page)).toHaveText("Allow an unverified app to access Projects?");
+  await expect(page).toHaveTitle("Allow an unverified app to access Projects? – Example");
+  const main = page.getByRole("main");
+  await expect(main).toContainText("You're signed in as alice@example.com");
+  await expect(main).toContainText("App name (unverified)");
+  await expect(main.getByText(label, { exact: true })).toBeVisible();
+  await expect(main).toContainText("32323232-0000-4000-8000-000000000123");
+  await expect(main).toContainText("email, openid, projects.read");
+  await expect(main).toContainText("email, email_verified");
+  await expect(main).toContainText("The app can keep using this access in the background.");
+  await expect(main).not.toContainText("If it asks for anything else later");
+  expect(await exposed(page)).not.toContain("synthetic-token");
+  expect(actions(api.authorise)).toEqual(["_next"]);
+
+  for (const name of ["Not you?", "Allow access"]) {
+    await page.keyboard.press("Tab");
+    await expect(button(page, name)).toBeFocused();
+  }
+  await page.keyboard.press("Enter");
+  await expect(page).toHaveURL(api.authorise.location);
+  expect(api.authorise.requests.at(-1)).toEqual({
+    action: "_permit",
+    body: { consent_token: "synthetic-token-1" },
+  });
+});
+
+test("stale dynamic consent requires a fresh decision, which can be denial", async ({
+  page,
+  api,
+  visits,
+}) => {
+  api.authorise.next = api.authorise.dynamicConsent({ unverified_label: null });
+  await page.goto(PAGE);
+  await expect(heading(page)).toHaveText("Allow an unverified app to access Projects?");
+  await expect(page.getByText("App name (unverified)")).toHaveCount(0);
+  api.authorise.expireConsent();
+  api.authorise.next = api.authorise.dynamicConsent({
+    scopes: ["projects.write"],
+    pii_scopes: [],
+    background_access: false,
+  });
+  await button(page, "Allow access").click();
+  await expect(alert(page)).toHaveText(CHANGED);
+  await expect(heading(page)).toBeFocused();
+  await expect(page.getByText("projects.write")).toBeVisible();
+  await expect(page.getByText("Personal information shared")).toHaveCount(0);
+  await expect(page.getByText("This request does not include background access.")).toBeVisible();
+  expect(visits).toEqual([]);
+  expect(actions(api.authorise)).toEqual(["_next", "_permit", "_next"]);
+  await button(page, "Deny access").click();
+  await expect(page).toHaveURL(`${APP}?error=access_denied`);
+  expect(api.authorise.requests.at(-1)).toEqual({
+    action: "_reject",
+    body: { consent_token: "synthetic-token-3" },
+  });
+});
+
+test("interactive dynamic consent describes access without background permission", async ({
+  page,
+  api,
+  visits,
+}) => {
+  api.authorise.next = api.authorise.dynamicConsent({ background_access: false });
+  await page.goto(PAGE);
+  const main = page.getByRole("main");
+  await expect(main).toContainText("You're signed in as alice@example.com");
+  await expect(main).toContainText("email, openid, projects.read");
+  await expect(main).toContainText("32323232-0000-4000-8000-000000000123");
+  await expect(main).toContainText("This request does not include background access.");
+  await expect(main).not.toContainText("The app can keep using this access in the background.");
+  await checkAccessibility(page);
+  for (const name of ["Not you?", "Allow access", "Deny access"]) {
+    await page.keyboard.press("Tab");
+    await expect(button(page, name)).toBeFocused();
+  }
+  await page.keyboard.press("Enter");
+  await expect(page).toHaveURL(`${APP}?error=access_denied`);
+  expect(actions(api.authorise)).toEqual(["_next", "_reject"]);
+  expect(visits).toEqual([`${APP}?error=access_denied`]);
 });
 
 test("cancel", async ({ page, api, visits }) => {
@@ -149,7 +234,7 @@ test("every known scope, and others by name", async ({ page, api }) => {
   await page.goto(PAGE);
   await expect(seen(page)).toHaveText([
     "Your name and username",
-    "Your email address alice@example.com",
+    "Your email address alice@mail.example",
     "The groups you're in",
     "Your SSH public keys",
   ]);
@@ -381,6 +466,7 @@ test.describe("switching account", () => {
       await signIn(page, "bob");
       await expect(heading(page)).toHaveText("Continue to Forgejo?");
       await expect(page.getByRole("main")).toContainText("bob@example.com");
+      await expect(seen(page)).toContainText(["Your email address bob@mail.example"]);
       await expect(page.getByRole("main")).not.toContainText("alice");
       expect(hasLoggedOut).toBe(false);
     });
@@ -400,24 +486,37 @@ test.describe("switching account", () => {
     await expect(heading(page)).toHaveText("Sign in to Example");
   });
 
-  test("while somebody else signs in in another tab", async ({ page, api, visits }) => {
-    await page.goto(PAGE);
-    await button(page, "Not you?").click();
-    await username(page).fill("alice");
-    await page.keyboard.press("Enter");
-    await button(page, "Use password and code").click();
-    await expect(page.getByLabel("Authenticator code")).toBeFocused();
+  for (const name of ["consent", "dynamic consent"]) {
+    test(`at ${name} while somebody else signs in in another tab`, async ({
+      page,
+      api,
+      visits,
+    }) => {
+      if (name === "dynamic consent") {
+        api.authorise.next = api.authorise.dynamicConsent();
+      }
+      await page.goto(PAGE);
+      await button(page, "Not you?").click();
+      await username(page).fill("alice");
+      await page.keyboard.press("Enter");
+      await button(page, "Use password and code").click();
+      await expect(page.getByLabel("Authenticator code")).toBeFocused();
 
-    // That account has already consented, so the server would answer with a code.
-    api.session = json(BOB);
-    api.authorise.next = redirect(api.authorise.location);
-    await page.evaluate(returnToPage);
-    api.login.answers.push(json("invalidsessionstate", 400));
-    await enterCode(page);
-    await expect(alert(page)).toBeVisible();
-    await expect(heading(page)).toHaveText("Sign in to Example");
-    expect(visits).toEqual([]);
-  });
+      api.session = json(BOB);
+      api.authorise.account = BOB;
+      if (name === "consent") {
+        // A previously approved application could receive a code immediately.
+        api.authorise.next = redirect(api.authorise.location);
+      }
+      await page.evaluate(returnToPage);
+      api.login.answers.push(json("invalidsessionstate", 400));
+      await enterCode(page);
+      await expect(alert(page)).toBeVisible();
+      await expect(heading(page)).toHaveText("Sign in to Example");
+      expect(actions(api.authorise)).toEqual(["_next"]);
+      expect(visits).toEqual([]);
+    });
+  }
 });
 
 test.describe("consent that can't be used", () => {
@@ -683,6 +782,16 @@ for (const colorScheme of ["light", "dark"] as const) {
       ["verify", "Confirm it's you", (mock) => (mock.next = mock.verify(LONG))],
       ["denied", "You can't sign in to", (mock) => (mock.next = mock.denied(LONG))],
       ["ended", "This sign-in can't continue", (mock) => (mock.next = ended)],
+      [
+        "dynamic consent",
+        "Allow an unverified app",
+        (mock) => {
+          mock.next = mock.dynamicConsent({
+            unverified_label: "x".repeat(64),
+            scopes: ["x".repeat(90)],
+          });
+        },
+      ],
       [
         "consent",
         "Continue to",

@@ -1,5 +1,5 @@
 use self::codec::{ConsumerRequest, SupplierResponse};
-use crate::CoreAction;
+use crate::{config::ValidatedOauth2RelayConfig, CoreAction};
 use config::{RepNodeConfig, ReplicationConfiguration};
 use crypto_glue::{traits::EncodeDer, x509::Certificate};
 use futures_util::{sink::SinkExt, stream::StreamExt};
@@ -35,6 +35,32 @@ use uuid::Uuid;
 
 mod codec;
 pub(crate) mod config;
+pub(crate) mod oauth_relay;
+#[cfg(test)]
+mod peer_tests;
+
+/// The actual leaf verified by rustls, retained before the transport is split.
+/// A successful TLS handshake alone is not permission to read directory data.
+struct AuthenticatedPeer {
+    leaf_certificate: CertificateDer<'static>,
+}
+
+impl AuthenticatedPeer {
+    fn from_tls(stream: &tokio_rustls::server::TlsStream<TcpStream>) -> Option<Self> {
+        stream
+            .get_ref()
+            .1
+            .peer_certificates()
+            .and_then(|chain| chain.first())
+            .map(|leaf| Self {
+                leaf_certificate: leaf.clone().into_owned(),
+            })
+    }
+
+    fn can_read_entries(&self, data_consumers: &[CertificateDer<'static>]) -> bool {
+        data_consumers.contains(&self.leaf_certificate)
+    }
+}
 
 pub(crate) enum ReplCtrl {
     GetCertificate {
@@ -126,6 +152,8 @@ pub(crate) struct ReplicationServerHandles {
 pub(crate) async fn create_repl_server(
     idms: Arc<IdmServer>,
     repl_config: &ReplicationConfiguration,
+    relay_config: Option<&ValidatedOauth2RelayConfig>,
+    oauth_relay: Arc<oauth_relay::RelayState>,
     rx: broadcast::Receiver<CoreAction>,
 ) -> Result<ReplicationServerHandles, ()> {
     // We need to start the tcp listener. This will persist over ssl reloads!
@@ -150,6 +178,8 @@ pub(crate) async fn create_repl_server(
         listener,
         idms,
         repl_config.clone(),
+        relay_config.cloned(),
+        oauth_relay,
         rx,
         ctrl_rx,
     ));
@@ -581,128 +611,6 @@ impl ConsumerConnSettings {
     }
 }
 
-#[cfg(test)]
-mod recovery_tests {
-    use super::*;
-    use crate::admin::{await_replication_refresh, AdminTaskResponse};
-    use crypto_glue::traits::DecodePem;
-
-    #[tokio::test]
-    async fn timed_out_refresh_cannot_start_later() {
-        let (accepted, pending) = oneshot::channel();
-        let mut refresh = RefreshCoordination::new(accepted);
-        assert!(matches!(
-            await_replication_refresh(pending, Duration::ZERO).await,
-            AdminTaskResponse::Error
-        ));
-        assert!(!refresh.can_attempt());
-        assert!(!refresh.accept());
-    }
-
-    #[tokio::test]
-    async fn accepted_refresh_reports_actual_outcome_after_start_timeout() {
-        let (accepted, pending) = oneshot::channel();
-        let mut refresh = RefreshCoordination::new(accepted);
-        assert!(refresh.accept());
-        let (response, ()) =
-            tokio::join!(await_replication_refresh(pending, Duration::ZERO), async {
-                sleep(Duration::from_millis(5)).await;
-                refresh.finish();
-            });
-        assert!(matches!(response, AdminTaskResponse::Success));
-    }
-
-    #[tokio::test]
-    async fn accepted_refresh_can_try_another_supplier() {
-        let (accepted, pending) = oneshot::channel();
-        let coordination = Arc::new(Mutex::new(RefreshCoordination::new(accepted)));
-        let first = coordination.clone();
-        assert!(first.lock().await.accept());
-        drop(first);
-        let mut second = coordination.lock().await;
-        assert!(second.can_attempt());
-        assert!(second.accept());
-        second.finish();
-        assert!(matches!(
-            await_replication_refresh(pending, Duration::ZERO).await,
-            AdminTaskResponse::Success
-        ));
-    }
-
-    #[tokio::test]
-    async fn accepted_refresh_reports_failure_if_no_supplier_finishes() {
-        let (accepted, pending) = oneshot::channel();
-        let mut refresh = RefreshCoordination::new(accepted);
-        assert!(refresh.accept());
-        drop(refresh);
-        assert!(matches!(
-            await_replication_refresh(pending, Duration::ZERO).await,
-            AdminTaskResponse::Error
-        ));
-    }
-
-    #[test]
-    fn recovery_requires_one_way_pull_from_the_selected_supplier() {
-        let supplier = Url::parse("repl://supplier.example.com").unwrap();
-        let peer = Url::parse("repl://peer.example.com").unwrap();
-        let certificate = Certificate::from_pem(include_bytes!(
-            "../../../../pykanidm/tests/badssl_trusted_ca.pem"
-        ))
-        .unwrap();
-        let pull = RepNodeConfig::Pull {
-            supplier_cert: certificate.clone(),
-            automatic_refresh: false,
-        };
-
-        let mut nodes = BTreeMap::new();
-        assert!(!is_isolated_recovery_supplier(&nodes, &supplier));
-        nodes.insert(
-            supplier.clone(),
-            RepNodeConfig::MutualPull {
-                partner_cert: certificate.clone(),
-                automatic_refresh: false,
-            },
-        );
-        assert!(!is_isolated_recovery_supplier(&nodes, &supplier));
-        nodes.insert(
-            supplier.clone(),
-            RepNodeConfig::AllowPull {
-                consumer_cert: certificate,
-            },
-        );
-        assert!(!is_isolated_recovery_supplier(&nodes, &supplier));
-        nodes.insert(supplier.clone(), pull.clone());
-        assert!(is_isolated_recovery_supplier(&nodes, &supplier));
-        assert!(!is_isolated_recovery_supplier(&nodes, &peer));
-        nodes.insert(peer, pull);
-        assert!(!is_isolated_recovery_supplier(&nodes, &supplier));
-    }
-
-    #[tokio::test]
-    async fn incremental_requested_before_refresh_is_discarded() {
-        let settings = ConsumerConnSettings {
-            max_frame_bytes: 0,
-            task_poll_interval: Duration::ZERO,
-            replica_connect_timeout: Duration::ZERO,
-            generation: Arc::new(RwLock::new(0)),
-        };
-        let requested_generation = *settings.generation.read().await;
-        assert!(settings
-            .incremental_apply_guard(requested_generation)
-            .await
-            .is_some());
-        *settings.generation.write().await += 1;
-        assert!(settings
-            .incremental_apply_guard(requested_generation)
-            .await
-            .is_none());
-        assert!(settings
-            .incremental_apply_guard(requested_generation + 1)
-            .await
-            .is_some());
-    }
-}
-
 #[allow(clippy::too_many_arguments)]
 async fn repl_task(
     origin: Url,
@@ -860,12 +768,16 @@ async fn repl_task(
 }
 
 #[instrument(level = "debug", skip_all)]
+#[allow(clippy::too_many_arguments)]
 async fn handle_repl_conn(
     max_frame_bytes: usize,
     tcpstream: TcpStream,
     client_address: SocketAddr,
     tls_acceptor: TlsAcceptor,
     idms: Arc<IdmServer>,
+    data_consumers: Arc<[CertificateDer<'static>]>,
+    relay_receivers: Arc<[CertificateDer<'static>]>,
+    oauth_relay: Arc<oauth_relay::RelayState>,
 ) {
     debug!(?client_address, "replication client connected 🛫");
 
@@ -877,20 +789,59 @@ async fn handle_repl_conn(
         }
     };
 
+    let Some(peer) = AuthenticatedPeer::from_tls(&tlsstream) else {
+        error!("Replication TLS peer has no verified leaf certificate, disconnecting client");
+        return;
+    };
+
+    if tlsstream.get_ref().1.alpn_protocol() == Some(oauth_relay::ALPN) {
+        oauth_relay
+            .serve(tlsstream, peer.leaf_certificate, idms, client_address)
+            .await;
+        return;
+    }
+    // Once relay roots are present, TLS may authenticate a child issued by a
+    // relay peer's key. Require an exact data pin before the large legacy
+    // decoder, including Ping; matching only the configured relay leaves would
+    // miss such children. With no relay trust, legacy Ping behavior is unchanged.
+    // Per-operation exact data pins below still protect every directory read.
+    if !relay_receivers.is_empty() && !peer.can_read_entries(&data_consumers) {
+        warn!("TLS peer without an exact data pin attempted ordinary replication while relay trust is enabled");
+        return;
+    }
     let (r, w) = tokio::io::split(tlsstream);
     let mut r = FramedRead::new(r, codec::SupplierCodec::new(max_frame_bytes));
     let mut w = FramedWrite::new(w, codec::SupplierCodec::new(max_frame_bytes));
 
     while let Some(codec_msg) = r.next().await {
-        match codec_msg {
-            Ok(ConsumerRequest::Ping) => {
+        let request = match codec_msg {
+            Ok(request) => request,
+            Err(err) => {
+                error!(?err, "supplier decode error, unable to continue.");
+                break;
+            }
+        };
+
+        // Trust for another purpose must never silently confer replication reads.
+        // This is the existing pull configuration's connection-lifetime snapshot.
+        if matches!(
+            request,
+            ConsumerRequest::Incremental(_) | ConsumerRequest::Refresh
+        ) && !peer.can_read_entries(&data_consumers)
+        {
+            warn!("Replication data request denied for authenticated TLS peer");
+            break;
+        }
+
+        match request {
+            ConsumerRequest::Ping => {
                 debug!("consumer requested ping");
                 if let Err(err) = w.send(SupplierResponse::Pong).await {
                     error!(?err, "supplier encode error, unable to continue.");
                     break;
                 }
             }
-            Ok(ConsumerRequest::Incremental(consumer_ruv_range)) => {
+            ConsumerRequest::Incremental(consumer_ruv_range) => {
                 let changes = match idms.proxy_read().await.and_then(|mut read_txn| {
                     read_txn
                         .qs_read
@@ -908,7 +859,7 @@ async fn handle_repl_conn(
                     break;
                 }
             }
-            Ok(ConsumerRequest::Refresh) => {
+            ConsumerRequest::Refresh => {
                 let changes = match idms
                     .proxy_read()
                     .await
@@ -926,14 +877,62 @@ async fn handle_repl_conn(
                     break;
                 }
             }
-            Err(err) => {
-                error!(?err, "supplier decode error, unable to continue.");
-                break;
-            }
         }
     }
 
     debug!(?client_address, "replication client disconnected 🛬");
+}
+
+/// TLS connection trust is the deduplicated union of two independent purposes.
+/// This helper never changes either purpose's exact-leaf authorization set.
+fn replication_acceptor(
+    key: &PrivateKeyDer<'static>,
+    cert: &CertificateDer<'static>,
+    data_consumers: &[CertificateDer<'static>],
+    relay_receivers: &[CertificateDer<'static>],
+) -> Result<Option<TlsAcceptor>, ()> {
+    let mut leaves = Vec::new();
+    for leaf in data_consumers.iter().chain(relay_receivers) {
+        if !leaves.contains(leaf) {
+            leaves.push(leaf.clone());
+        }
+    }
+    if leaves.is_empty() {
+        warn!(
+            "No replication or OAuth relay client certs are available; connections will be ignored"
+        );
+        return Ok(None);
+    }
+    let mut roots = RootCertStore::empty();
+    for leaf in leaves {
+        roots.add(leaf).map_err(|err| {
+            error!(
+                ?err,
+                "Unable to add replication listener client certificate root"
+            );
+        })?;
+    }
+    let provider: Arc<_> = rustls::crypto::aws_lc_rs::default_provider().into();
+    let verifier = WebPkiClientVerifier::builder_with_provider(roots.into(), provider.clone())
+        .build()
+        .map_err(|err| {
+            error!(
+                ?err,
+                "Unable to configure replication listener client certificate verifier"
+            );
+        })?;
+    let mut config = ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .and_then(|builder| {
+            builder
+                .with_client_cert_verifier(verifier)
+                .with_single_cert(vec![cert.clone()], key.clone_key())
+        })
+        .map_err(|err| {
+            error!(?err, "Unable to configure replication listener TLS server");
+        })?;
+    config.alpn_protocols = vec![oauth_relay::ALPN.to_vec()];
+    Ok(Some(TlsAcceptor::from(Arc::new(config))))
 }
 
 /// This is the main acceptor for the replication server.
@@ -941,6 +940,8 @@ async fn repl_acceptor(
     listener: TcpListener,
     idms: Arc<IdmServer>,
     repl_config: ReplicationConfiguration,
+    relay_config: Option<ValidatedOauth2RelayConfig>,
+    oauth_relay: Arc<oauth_relay::RelayState>,
     mut rx: broadcast::Receiver<CoreAction>,
     mut ctrl_rx: mpsc::Receiver<ReplCtrl>,
 ) {
@@ -997,6 +998,7 @@ async fn repl_acceptor(
         // The timeout is initially small, we increase it here to prevent spinning too much.
         retry_timeout = Duration::from_secs(60);
 
+        oauth_relay.withdraw().await;
         info!("Starting replication reload ...");
         // Tell existing tasks to shutdown.
         // Note: We ignore the result here since an err can occur *if* there are
@@ -1113,68 +1115,53 @@ async fn repl_acceptor(
             };
         }
 
-        // ⚠️  This section is critical to the security of replication
-        //    Since replication relies on mTLS we MUST ensure these options
-        //    are absolutely correct!
-        //
-        // Setup the TLS builder.
-
-        // ⚠️  CRITICAL - ensure that the cert store only has client certs from
-        // the repl map added.
-
-        let tls_acceptor = if client_certs.is_empty() {
-            warn!("No replication client certs are available, replication connections will be ignored.");
-            None
-        } else {
-            let mut client_cert_roots = RootCertStore::empty();
-
-            for client_cert in client_certs.into_iter() {
-                if let Err(err) = client_cert_roots.add(client_cert) {
-                    error!(?err, "CRITICAL, unable to add client certificate.");
-                    continue 'event;
-                }
+        // Entry-read authority is captured before adding relay-only TLS trust.
+        // Outbound replication tasks above retain their original supplier pins.
+        let data_consumers: Arc<[CertificateDer<'static>]> = client_certs.into();
+        let mut relay_generation = match oauth_relay::RelayState::prepare(
+            relay_config.as_ref(),
+            &server_key_der,
+            &server_cert_der,
+        ) {
+            Ok(generation) => generation,
+            Err(()) => {
+                error!("Unable to prepare OAuth relay credentials; relay remains withdrawn");
+                None
             }
-
-            let provider: Arc<_> = rustls::crypto::aws_lc_rs::default_provider().into();
-
-            let client_cert_verifier_result = WebPkiClientVerifier::builder_with_provider(
-                client_cert_roots.into(),
-                provider.clone(),
-            )
-            // We don't allow clients that lack a certificate to correct.
-            // allow_unauthenticated()
-            .build();
-
-            let client_cert_verifier = match client_cert_verifier_result {
-                Ok(ccv) => ccv,
-                Err(err) => {
-                    error!(
-                        ?err,
-                        "CRITICAL, unable to configure client certificate verifier."
-                    );
-                    continue 'event;
-                }
-            };
-
-            let tls_server_config = match ServerConfig::builder_with_provider(provider)
-                .with_safe_default_protocol_versions()
-                .and_then(|builder| {
-                    builder
-                        .with_client_cert_verifier(client_cert_verifier)
-                        .with_single_cert(vec![server_cert_der], server_key_der)
-                }) {
-                Ok(tls_server_config) => tls_server_config,
-                Err(err) => {
-                    error!(
-                        ?err,
-                        "CRITICAL, unable to create TLS Server Config. Will retry ..."
-                    );
-                    continue 'event;
-                }
-            };
-
-            Some(TlsAcceptor::from(Arc::new(tls_server_config)))
         };
+        let mut relay_receivers: Arc<[CertificateDer<'static>]> = relay_generation
+            .as_ref()
+            .map(|generation| generation.receive_leaves())
+            .unwrap_or_default()
+            .into();
+        let tls_acceptor = match replication_acceptor(
+            &server_key_der,
+            &server_cert_der,
+            &data_consumers,
+            &relay_receivers,
+        ) {
+            Ok(acceptor) => acceptor,
+            Err(()) if relay_generation.is_some() => {
+                // Relay failure must not take ordinary replication out of service.
+                error!("Unable to configure OAuth relay TLS trust; relay remains withdrawn");
+                relay_generation = None;
+                relay_receivers = Arc::from([]);
+                let Ok(acceptor) =
+                    replication_acceptor(&server_key_der, &server_cert_der, &data_consumers, &[])
+                else {
+                    error!("Unable to configure replication TLS acceptor; will retry");
+                    continue 'event;
+                };
+                acceptor
+            }
+            Err(()) => {
+                error!("Unable to configure replication TLS acceptor; will retry");
+                continue 'event;
+            }
+        };
+        // The listener is already bound and every trust/directory artifact is
+        // complete. Publication is atomic; omitted explicit peers stay disabled.
+        oauth_relay.publish(relay_generation).await;
 
         // IMPORTANT: We have to drop the retry timeout else the renew
         // cert times out. This is a HACK until I swap in the new actors
@@ -1191,7 +1178,7 @@ async fn repl_acceptor(
                 Ok(action) = rx.recv() => {
                     match action {
                         CoreAction::Shutdown => break 'event,
-                        CoreAction::Reload => continue 'event,
+                        CoreAction::Reload => { oauth_relay.withdraw().await; continue 'event; },
                     }
                 }
                 Some(ctrl_msg) = ctrl_rx.recv() => {
@@ -1210,6 +1197,7 @@ async fn repl_acceptor(
                         ReplCtrl::RenewCertificate {
                             respond
                         } => {
+                            oauth_relay.withdraw().await;
                             let span = debug_span!("supplier_accept_loop", uuid = ?eventid);
                             async {
                                 debug!("renewing replication certificate ...");
@@ -1283,7 +1271,7 @@ async fn repl_acceptor(
                                 // We don't care about the join handle here - once a client connects
                                 // it sticks to whatever ssl settings it had at launch.
                                 tokio::spawn(
-                                    handle_repl_conn(max_frame_bytes, tcpstream, client_socket_addr, clone_tls_acceptor, clone_idms)
+                                    handle_repl_conn(max_frame_bytes, tcpstream, client_socket_addr, clone_tls_acceptor, clone_idms, data_consumers.clone(), relay_receivers.clone(), oauth_relay.clone())
                                 );
                             } else {
                                 // TLS is not setup, generally due to no accepted/trusted client
@@ -1302,6 +1290,7 @@ async fn repl_acceptor(
               // Continue to poll/loop
         }
     }
+    oauth_relay.withdraw().await;
     // Shutdown child tasks.
     info!("Stopping {} Replication Tasks ...", task_handles.len());
     debug_assert!(task_handles.len() >= task_tx.receiver_count());
@@ -1315,4 +1304,126 @@ async fn repl_acceptor(
     }
 
     info!("Stopped {}", super::TaskName::ReplicationSupervisor);
+}
+
+#[cfg(test)]
+mod recovery_tests {
+    use super::*;
+    use crate::admin::{await_replication_refresh, AdminTaskResponse};
+    use crypto_glue::traits::DecodePem;
+
+    #[tokio::test]
+    async fn timed_out_refresh_cannot_start_later() {
+        let (accepted, pending) = oneshot::channel();
+        let mut refresh = RefreshCoordination::new(accepted);
+        assert!(matches!(
+            await_replication_refresh(pending, Duration::ZERO).await,
+            AdminTaskResponse::Error
+        ));
+        assert!(!refresh.can_attempt());
+        assert!(!refresh.accept());
+    }
+
+    #[tokio::test]
+    async fn accepted_refresh_reports_actual_outcome_after_start_timeout() {
+        let (accepted, pending) = oneshot::channel();
+        let mut refresh = RefreshCoordination::new(accepted);
+        assert!(refresh.accept());
+        let (response, ()) =
+            tokio::join!(await_replication_refresh(pending, Duration::ZERO), async {
+                sleep(Duration::from_millis(5)).await;
+                refresh.finish();
+            });
+        assert!(matches!(response, AdminTaskResponse::Success));
+    }
+
+    #[tokio::test]
+    async fn accepted_refresh_can_try_another_supplier() {
+        let (accepted, pending) = oneshot::channel();
+        let coordination = Arc::new(Mutex::new(RefreshCoordination::new(accepted)));
+        let first = coordination.clone();
+        assert!(first.lock().await.accept());
+        drop(first);
+        let mut second = coordination.lock().await;
+        assert!(second.can_attempt());
+        assert!(second.accept());
+        second.finish();
+        assert!(matches!(
+            await_replication_refresh(pending, Duration::ZERO).await,
+            AdminTaskResponse::Success
+        ));
+    }
+
+    #[tokio::test]
+    async fn accepted_refresh_reports_failure_if_no_supplier_finishes() {
+        let (accepted, pending) = oneshot::channel();
+        let mut refresh = RefreshCoordination::new(accepted);
+        assert!(refresh.accept());
+        drop(refresh);
+        assert!(matches!(
+            await_replication_refresh(pending, Duration::ZERO).await,
+            AdminTaskResponse::Error
+        ));
+    }
+
+    #[test]
+    fn recovery_requires_one_way_pull_from_the_selected_supplier() {
+        let supplier = Url::parse("repl://supplier.example.com").unwrap();
+        let peer = Url::parse("repl://peer.example.com").unwrap();
+        let certificate = Certificate::from_pem(include_bytes!(
+            "../../../../pykanidm/tests/badssl_trusted_ca.pem"
+        ))
+        .unwrap();
+        let pull = RepNodeConfig::Pull {
+            supplier_cert: certificate.clone(),
+            automatic_refresh: false,
+        };
+
+        let mut nodes = BTreeMap::new();
+        assert!(!is_isolated_recovery_supplier(&nodes, &supplier));
+        nodes.insert(
+            supplier.clone(),
+            RepNodeConfig::MutualPull {
+                partner_cert: certificate.clone(),
+                automatic_refresh: false,
+            },
+        );
+        assert!(!is_isolated_recovery_supplier(&nodes, &supplier));
+        nodes.insert(
+            supplier.clone(),
+            RepNodeConfig::AllowPull {
+                consumer_cert: certificate,
+            },
+        );
+        assert!(!is_isolated_recovery_supplier(&nodes, &supplier));
+        nodes.insert(supplier.clone(), pull.clone());
+        assert!(is_isolated_recovery_supplier(&nodes, &supplier));
+        assert!(!is_isolated_recovery_supplier(&nodes, &peer));
+        nodes.insert(peer, pull);
+        assert!(!is_isolated_recovery_supplier(&nodes, &supplier));
+    }
+
+    #[tokio::test]
+    async fn incremental_requested_before_refresh_is_discarded() {
+        let settings = ConsumerConnSettings {
+            max_frame_bytes: 0,
+            task_poll_interval: Duration::ZERO,
+            replica_connect_timeout: Duration::ZERO,
+            generation: Arc::new(RwLock::new(0)),
+        };
+        let requested_generation = *settings.generation.read().await;
+        assert!(settings
+            .incremental_apply_guard(requested_generation)
+            .await
+            .is_some());
+        *settings.generation.write().await += 1;
+        assert!(settings
+            .incremental_apply_guard(requested_generation)
+            .await
+            .is_none());
+        assert!(settings
+            .incremental_apply_guard(requested_generation + 1)
+            .await
+            .is_some());
+    }
 }

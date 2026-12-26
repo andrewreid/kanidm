@@ -1,4 +1,4 @@
-use crate::{plugins::Plugin, prelude::*};
+use crate::{migration_data::oauth2_dcr::KEY_ACTION_RETAIN, plugins::Plugin, prelude::*};
 use std::sync::Arc;
 
 pub struct KeyObjectManagement {}
@@ -217,6 +217,13 @@ impl KeyObjectManagement {
                 {
                     debug!(?rotation_time, "initiate key rotation");
                     key_object.rotate_keys(rotation_time, &txn_cid)?;
+                }
+
+                // pop_ava records a change even when the attribute is absent. Ordinary
+                // key objects must not acquire a change for an uninstalled DCR action.
+                let retain = Attribute::from(KEY_ACTION_RETAIN);
+                if entry.attribute_pres(&retain) && entry.pop_ava(&retain).is_some() {
+                    key_object.jws_es256_retain_replaced(valid_from, &txn_cid)?;
                 }
 
                 if entry.attribute_equality(Attribute::Class, &EntryClass::KeyObjectHkdfS256.into())

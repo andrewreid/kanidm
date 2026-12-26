@@ -1,13 +1,21 @@
 use crate::{
+    be::dbvalue::DbSecrets,
     prelude::*,
     schema::SchemaAttribute,
     valueset::{DbValueSetV2, ScimResolveStatus, ValueSet},
 };
 use smolset::SmolSet;
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ValueSetSecret {
     set: SmolSet<[String; 1]>,
+}
+
+// Modify::Set and directory entries can be formatted for diagnostics.
+impl std::fmt::Debug for ValueSetSecret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ValueSetSecret(hidden)")
+    }
 }
 
 impl ValueSetSecret {
@@ -102,7 +110,7 @@ impl ValueSetT for ValueSetSecret {
     }
 
     fn to_db_valueset_v2(&self) -> DbValueSetV2 {
-        DbValueSetV2::SecretValue(self.set.iter().cloned().collect())
+        DbValueSetV2::SecretValue(DbSecrets(self.set.iter().cloned().collect()))
     }
 
     fn to_partialvalue_iter(&self) -> Box<dyn Iterator<Item = PartialValue> + '_> {
@@ -153,5 +161,11 @@ mod tests {
         let vs: ValueSet = ValueSetSecret::new("super secret special awesome value".to_string());
 
         assert!(vs.to_scim_value().is_none());
+        let db = vs.to_db_valueset_v2();
+        assert!(!format!("{vs:?} {db:?}").contains("awesome"));
+        assert_eq!(
+            serde_json::to_value(db).unwrap(),
+            serde_json::json!({"RU": ["super secret special awesome value"]})
+        );
     }
 }

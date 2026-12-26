@@ -23,6 +23,12 @@ use url::Url;
 
 use crate::repl::config::ReplicationConfiguration;
 
+mod oauth2_relay;
+pub use oauth2_relay::{
+    canonical_relay_endpoint, Oauth2RelayConfig, Oauth2RelayPeer, ValidatedOauth2RelayConfig,
+    MAX_OAUTH2_RELAY_PEERS,
+};
+
 #[derive(Debug, Deserialize)]
 struct VersionDetection {
     #[serde(default)]
@@ -305,7 +311,7 @@ impl Display for HttpVersions {
 ///
 /// Fields noted as "REQUIRED" are required for the server to start, even if they show as optional due to how file parsing works.
 ///
-/// If you want to set these as environment variables, prefix them with `KANIDM_` and they will be picked up. This does not include replication peer config.
+/// If you want to set these as environment variables, prefix them with `KANIDM_` and they will be picked up. This does not include replication or OAuth relay peer config.
 ///
 /// NOTE: not all flags or values from the internal [Configuration] object are exposed via this structure
 /// to prevent certain settings being set (e.g. integration test modes)
@@ -367,6 +373,8 @@ pub struct ServerConfig {
     #[serde(rename = "replication")]
     /// Replication configuration, this is a development feature and not yet ready for production use.
     repl_config: Option<ReplicationConfiguration>,
+    /// Explicit narrow public OAuth relay peers, independent of replication roles.
+    oauth2_relay: Option<Oauth2RelayConfig>,
     schema_manifest_publisher: Option<Url>,
     schema_manifest_local_origin: Option<Url>,
     /// An optional OpenTelemetry collector (GRPC) url to send trace and log data to, eg `localhost:4317`. If not set, disables the feature.
@@ -458,6 +466,8 @@ pub struct ServerConfigV2 {
     #[serde(default)]
     #[serde(rename = "replication")]
     repl_config: Option<ReplicationConfiguration>,
+    /// Explicit narrow public OAuth relay peers, independent of replication roles.
+    oauth2_relay: Option<Oauth2RelayConfig>,
     schema_manifest_publisher: Option<Url>,
     schema_manifest_local_origin: Option<Url>,
     otel_grpc_endpoint: Option<String>,
@@ -508,6 +518,11 @@ pub struct Configuration {
     pub log_level: LogLevel,
     /// Replication settings.
     pub repl_config: Option<ReplicationConfiguration>,
+    /// Validated relay startup snapshot; omitted or empty configuration disables relay.
+    pub oauth2_relay: Option<ValidatedOauth2RelayConfig>,
+    /// Unvalidated file input, retained for final startup validation after merges.
+    #[doc(hidden)]
+    pub oauth2_relay_startup: Option<Oauth2RelayConfig>,
     /// The unique replication origin allowed to publish directory schema revisions.
     pub schema_manifest_publisher: Option<Url>,
     /// Override the publisher's local identity when its network origin changes.
@@ -547,10 +562,23 @@ impl Configuration {
             log_level: None,
             role: None,
             repl_config: None,
+            oauth2_relay: None,
             schema_manifest_publisher: None,
             schema_manifest_local_origin: None,
             otel_grpc_endpoint: None,
         }
+    }
+
+    /// Validate the final merged startup input before configtest or startup
+    /// initializes services. Offline metadata commands deliberately skip this.
+    pub fn validate_oauth2_relay(&mut self) -> Result<(), &'static str> {
+        self.oauth2_relay = None;
+        self.oauth2_relay = self
+            .oauth2_relay_startup
+            .clone()
+            .unwrap_or_default()
+            .validate(self.repl_config.as_ref())?;
+        Ok(())
     }
 
     pub fn new_for_test() -> Self {
@@ -577,6 +605,8 @@ impl Configuration {
             log_level: LogLevel::default(),
             role: ServerRole::WriteReplicaNoUI,
             repl_config: None,
+            oauth2_relay: None,
+            oauth2_relay_startup: None,
             schema_manifest_publisher: None,
             schema_manifest_local_origin: None,
             integration_repl_config: None,
@@ -693,6 +723,8 @@ pub struct ConfigurationBuilder {
     role: Option<ServerRole>,
     log_level: Option<LogLevel>,
     repl_config: Option<ReplicationConfiguration>,
+    /// Explicit narrow public OAuth relay peers, independent of replication roles.
+    oauth2_relay: Option<Oauth2RelayConfig>,
     schema_manifest_publisher: Option<Url>,
     schema_manifest_local_origin: Option<Url>,
     otel_grpc_endpoint: Option<String>,
@@ -930,6 +962,10 @@ impl ConfigurationBuilder {
             self.repl_config = config.repl_config;
         }
 
+        if config.oauth2_relay.is_some() {
+            self.oauth2_relay = config.oauth2_relay;
+        }
+
         if config.schema_manifest_publisher.is_some() {
             self.schema_manifest_publisher = config.schema_manifest_publisher;
         }
@@ -1029,6 +1065,10 @@ impl ConfigurationBuilder {
             self.repl_config = config.repl_config;
         }
 
+        if config.oauth2_relay.is_some() {
+            self.oauth2_relay = config.oauth2_relay;
+        }
+
         if config.schema_manifest_publisher.is_some() {
             self.schema_manifest_publisher = config.schema_manifest_publisher;
         }
@@ -1074,6 +1114,7 @@ impl ConfigurationBuilder {
             role,
             log_level,
             repl_config,
+            oauth2_relay,
             schema_manifest_publisher,
             schema_manifest_local_origin,
             otel_grpc_endpoint,
@@ -1142,6 +1183,8 @@ impl ConfigurationBuilder {
             role,
             log_level,
             repl_config,
+            oauth2_relay: None,
+            oauth2_relay_startup: oauth2_relay,
             schema_manifest_publisher,
             schema_manifest_local_origin,
             otel_grpc_endpoint,
@@ -1155,6 +1198,346 @@ impl ConfigurationBuilder {
 mod tests {
     use cidr::{IpCidr, Ipv4Cidr, Ipv6Cidr};
     use std::net::{Ipv4Addr, Ipv6Addr};
+
+    fn relay_certificate(domain: &str, client_auth: bool, start: u64, end: u64) -> String {
+        use crypto_glue::{
+            ecdsa_p256::{EcdsaP256DerSignature, EcdsaP256SigningKey, EcdsaP256VerifyingKey},
+            traits::Generate,
+            x509::{
+                self,
+                profile::cabf::tls::{CertificateType, Subscriber},
+                Builder, CertificateBuilder, GeneralName, GeneralizedTime, Ia5String, Name,
+                SubjectAltName, SubjectPublicKeyInfoOwned, Validity,
+            },
+        };
+        let subject: Name = "CN=synthetic-relay".parse().unwrap();
+        let names = vec![GeneralName::DnsName(Ia5String::new(domain).unwrap())];
+        let profile = Subscriber {
+            certificate_type: CertificateType::domain_validated(subject.clone(), names.clone())
+                .unwrap(),
+            issuer: subject,
+            client_auth,
+            tls12_options: Default::default(),
+            enable_data_encipherment: Default::default(),
+        };
+        let signing_key = EcdsaP256SigningKey::generate();
+        let verifying_key = EcdsaP256VerifyingKey::from(&signing_key);
+        let public_key = SubjectPublicKeyInfoOwned::from_key(&verifying_key).unwrap();
+        let validity = Validity::new(
+            GeneralizedTime::from_unix_duration(std::time::Duration::from_secs(start))
+                .unwrap()
+                .into(),
+            GeneralizedTime::from_unix_duration(std::time::Duration::from_secs(end))
+                .unwrap()
+                .into(),
+        );
+        let mut builder = CertificateBuilder::new(
+            profile,
+            x509::uuid_to_serial(uuid::Uuid::new_v4()),
+            validity,
+            public_key,
+        )
+        .unwrap();
+        builder.add_extension(&SubjectAltName(names)).unwrap();
+        let certificate = builder
+            .build::<EcdsaP256SigningKey, EcdsaP256DerSignature>(&signing_key)
+            .unwrap();
+        x509::x509b64::cert_to_string(&certificate).unwrap()
+    }
+
+    fn relay_config(peers: &[(&str, &str)], transport: bool) -> String {
+        let mut text = String::from(
+            r#"
+            domain = "example.com"
+            origin = "https://idm.example.com"
+            tls_key = "/synthetic/key.pem"
+            tls_chain = "/synthetic/chain.pem"
+        "#,
+        );
+        if transport {
+            text.push_str(
+                r#"
+                [replication]
+                origin = "repl://local.example.com:8444"
+                bindaddress = "127.0.0.1:8444"
+            "#,
+            );
+        }
+        for (endpoint, certificate) in peers {
+            text.push_str(&format!(
+                r#"
+                [[oauth2_relay.peers]]
+                endpoint = "{endpoint}"
+                peer_cert = "{certificate}"
+            "#
+            ));
+        }
+        text
+    }
+
+    fn finish_relay_config(v2: bool, text: &str) -> Option<super::Configuration> {
+        let mut config = super::Configuration::build()
+            .add_opt_toml_config(Some(parse_config(v2, text).unwrap()))
+            .finish()?;
+        config.validate_oauth2_relay().ok()?;
+        Some(config)
+    }
+
+    #[test]
+    fn oauth2_relay_both_versions_preserve_explicit_peers_and_disable_omission() {
+        let certificate = relay_certificate("remote.example.com", true, 1, 4_000_000_000);
+        for v2 in [false, true] {
+            let mut text = relay_config(&[], true);
+            text.push_str(&format!(
+                r#"
+                [replication."repl://remote.example.com:8444"]
+                type = "mutual-pull"
+                partner_cert = "{certificate}"
+            "#
+            ));
+            assert!(finish_relay_config(v2, &text)
+                .unwrap()
+                .oauth2_relay
+                .is_none());
+            text.push_str("\n[oauth2_relay]\npeers = []\n");
+            assert!(finish_relay_config(v2, &text)
+                .unwrap()
+                .oauth2_relay
+                .is_none());
+            let text = relay_config(&[("repl://REMOTE.example.com.:8444/", &certificate)], true);
+            let config = finish_relay_config(v2, &text).unwrap();
+            let peers = config.oauth2_relay.unwrap();
+            assert_eq!(peers.peers().len(), 1);
+            assert_eq!(
+                peers.peers()[0].endpoint.as_str(),
+                "repl://remote.example.com:8444"
+            );
+            assert!(config.repl_config.unwrap().manual.is_empty());
+            assert!(finish_relay_config(v2, &relay_config(&[], false))
+                .unwrap()
+                .oauth2_relay
+                .is_none());
+        }
+    }
+
+    #[test]
+    fn oauth2_relay_rejects_invalid_configuration_in_final_startup_validation() {
+        let first = relay_certificate("remote.example.com", true, 1, 4_000_000_000);
+        let second = relay_certificate("other.example.com", true, 1, 4_000_000_000);
+        let server_only = relay_certificate("remote.example.com", false, 1, 4_000_000_000);
+        for v2 in [false, true] {
+            for (peers, transport) in [
+                (
+                    vec![("repl://remote.example.com:8444", first.as_str())],
+                    false,
+                ),
+                (
+                    vec![("repl://LOCAL.example.com.:8444/", first.as_str())],
+                    true,
+                ),
+                (
+                    vec![
+                        ("repl://remote.example.com:8444", first.as_str()),
+                        ("repl://REMOTE.example.com.:8444/", second.as_str()),
+                    ],
+                    true,
+                ),
+                (
+                    vec![
+                        ("repl://remote.example.com:8444", first.as_str()),
+                        ("repl://other.example.com:8444", first.as_str()),
+                    ],
+                    true,
+                ),
+                (
+                    vec![("repl://remote.example.com:8444", server_only.as_str())],
+                    true,
+                ),
+                (vec![("repl://127.0.0.1:8444", first.as_str())], true),
+            ] {
+                assert!(finish_relay_config(v2, &relay_config(&peers, transport)).is_none());
+            }
+            let endpoints: Vec<_> = (0..33)
+                .map(|n| format!("repl://peer{n}.example.com:8444"))
+                .collect();
+            let peers: Vec<_> = endpoints
+                .iter()
+                .map(|endpoint| (endpoint.as_str(), first.as_str()))
+                .collect();
+            let mut config = super::Configuration::build()
+                .add_opt_toml_config(Some(parse_config(v2, &relay_config(&peers, true)).unwrap()))
+                .finish()
+                .unwrap();
+            assert_eq!(
+                config.validate_oauth2_relay(),
+                Err("oauth2_relay exceeds 32 peers")
+            );
+        }
+    }
+
+    #[test]
+    fn oauth2_relay_final_cli_origin_and_transport_override_are_validated() {
+        let certificate = relay_certificate("remote.example.com", true, 1, 4_000_000_000);
+        let mut cli = kanidm_proto::cli::KanidmdCli {
+            log_level: None,
+            otel_grpc_endpoint: None,
+            domain: None,
+            origin: None,
+            db_path: None,
+            db_fs_type: None,
+            db_arc_size: None,
+            admin_bind_path: None,
+            tls_chain: None,
+            tls_key: None,
+            tls_client_ca: None,
+            bindaddress: None,
+            ldapbindaddress: None,
+            trust_all_x_forwarded_for: None,
+            replication_origin: None,
+            replication_bindaddress: None,
+            replication_task_poll_interval: None,
+            online_backup_path: None,
+            online_backup_versions: None,
+            online_backup_schedule: None,
+        };
+        cli.replication_origin = Some("repl://local.example.com:8444".parse().unwrap());
+        cli.replication_bindaddress = Some("127.0.0.1:8444".parse().unwrap());
+        for v2 in [false, true] {
+            let text = relay_config(&[("repl://remote.example.com:8444", &certificate)], false);
+            assert!(finish_relay_config(v2, &text).is_none());
+            let config = super::Configuration::build()
+                .add_opt_toml_config(Some(parse_config(v2, &text).unwrap()))
+                .add_cli_config(&cli)
+                .finish();
+            let mut config = config.unwrap();
+            assert!(config.validate_oauth2_relay().is_ok());
+            let mut self_cli = cli.clone();
+            self_cli.replication_origin = Some("repl://REMOTE.example.com.:8444/".parse().unwrap());
+            let config = super::Configuration::build()
+                .add_opt_toml_config(Some(
+                    parse_config(
+                        v2,
+                        &relay_config(&[("repl://remote.example.com:8444", &certificate)], true),
+                    )
+                    .unwrap(),
+                ))
+                .add_cli_config(&self_cli)
+                .finish();
+            let mut config = config.unwrap();
+            assert!(config.validate_oauth2_relay().is_err());
+        }
+    }
+
+    #[test]
+    fn oauth2_relay_invalid_local_origin_diagnostic_identifies_replication_origin() {
+        let certificate = relay_certificate("remote.example.com", true, 1, 4_000_000_000);
+        for v2 in [false, true] {
+            for origin in [
+                "repl://127.0.0.1:8444",
+                "repl://local.example.com",
+                "repl://local.example.com:8444/path",
+            ] {
+                let text = relay_config(&[("repl://remote.example.com:8444", &certificate)], true)
+                    .replace("repl://local.example.com:8444", origin);
+                let mut config = super::Configuration::build()
+                    .add_opt_toml_config(Some(parse_config(v2, &text).unwrap()))
+                    .finish()
+                    .unwrap();
+                let error = config.validate_oauth2_relay().unwrap_err();
+                assert!(error.starts_with("invalid replication.origin for oauth2_relay:"));
+                assert!(config.oauth2_relay.is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn oauth2_relay_accepts_maximum_directory_and_withdraws_after_failed_validation() {
+        let endpoints: Vec<_> = (0..32)
+            .map(|n| format!("repl://peer{n}.example.com:8444"))
+            .collect();
+        let certificates: Vec<_> = (0..32)
+            .map(|n| relay_certificate(&format!("peer{n}.example.com"), true, 1, 4_000_000_000))
+            .collect();
+        let peers: Vec<_> = endpoints
+            .iter()
+            .zip(&certificates)
+            .map(|(endpoint, certificate)| (endpoint.as_str(), certificate.as_str()))
+            .collect();
+        for v2 in [false, true] {
+            let mut config = finish_relay_config(v2, &relay_config(&peers, true)).unwrap();
+            assert_eq!(config.oauth2_relay.as_ref().unwrap().peers().len(), 32);
+            config.repl_config = None;
+            assert!(config.validate_oauth2_relay().is_err());
+            assert!(config.oauth2_relay.is_none());
+        }
+    }
+
+    #[test]
+    fn oauth2_relay_rejects_unknown_fields_and_malformed_certificates() {
+        let certificate = relay_certificate("remote.example.com", true, 1, 4_000_000_000);
+        for v2 in [false, true] {
+            for text in [
+                format!("{}\n[oauth2_relai]\npeers = []", relay_config(&[], false)),
+                format!(
+                    "{}\n[oauth2_relay]\npeers = []\ndirection = \"both\"",
+                    relay_config(&[], false)
+                ),
+                format!(
+                    "{}\nreceive = true",
+                    relay_config(&[("repl://remote.example.com:8444", &certificate)], true)
+                ),
+                relay_config(
+                    &[("repl://remote.example.com:8444", "not-a-certificate")],
+                    true,
+                ),
+                relay_config(&[("repl://remote.example.com:8444", "AQID")], true),
+                format!(
+                    "{}\n[[oauth2_relay.peers]]\nendpoint = \"repl://remote.example.com:8444\"",
+                    relay_config(&[], true)
+                ),
+            ] {
+                assert!(parse_config(v2, &text).is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn oauth2_relay_offline_build_does_not_require_unrelated_transport() {
+        let certificate = relay_certificate("remote.example.com", true, 1, 4_000_000_000);
+        let text = relay_config(&[("repl://remote.example.com:8444", &certificate)], false);
+        let mut config = super::Configuration::build()
+            .add_opt_toml_config(Some(parse_config(false, &text).unwrap()))
+            .finish()
+            .unwrap();
+        assert!(config.oauth2_relay.is_none());
+        assert!(config.validate_oauth2_relay().is_err());
+    }
+
+    #[test]
+    fn oauth2_relay_remote_certificate_dates_do_not_block_identity_server_startup() {
+        for (start, end) in [(1, 2), (4_000_000_000, 4_000_000_001)] {
+            let certificate = relay_certificate("remote.example.com", true, start, end);
+            for v2 in [false, true] {
+                assert!(finish_relay_config(
+                    v2,
+                    &relay_config(&[("repl://remote.example.com:8444", &certificate)], true)
+                )
+                .is_some());
+            }
+        }
+    }
+
+    fn parse_config(v2: bool, text: &str) -> Result<super::ServerConfigUntagged, std::io::Error> {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("server.toml");
+        let contents = if v2 {
+            format!("version = \"2\"\n{text}")
+        } else {
+            text.to_string()
+        };
+        std::fs::write(&path, contents).unwrap();
+        super::ServerConfigUntagged::new(path)
+    }
 
     #[test]
     fn assert_cidr_parsing_behaviour() {

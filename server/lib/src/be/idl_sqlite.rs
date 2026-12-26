@@ -14,6 +14,7 @@ use rusqlite::{vtab::array::Array, Connection, OpenFlags, OptionalExtension};
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     convert::{TryFrom, TryInto},
+    path::Path,
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -650,6 +651,13 @@ impl Drop for IdlSqliteReadTransaction {
 }
 
 impl IdlSqliteReadTransaction {
+    /// Existing-file, read-only local metadata access. No setup or migrations.
+    pub(in crate::be) fn open_existing_local_metadata(path: &Path) -> Result<Self, OperationError> {
+        let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .map_err(sqlite_error)?;
+        Self::new(Arc::new(Mutex::new(VecDeque::new())), conn, "main")
+    }
+
     pub fn new(
         pool: ConnPool,
         conn: Connection,
@@ -706,6 +714,15 @@ impl Drop for IdlSqliteWriteTransaction {
 }
 
 impl IdlSqliteWriteTransaction {
+    /// Narrow owner entry for offline enrollment metadata. Existing file only;
+    /// uses the same exclusive transaction/commit/rollback as backend writes.
+    /// The command must already hold the daemon's persistent exclusive lock.
+    pub(in crate::be) fn open_existing_local_metadata(path: &Path) -> Result<Self, OperationError> {
+        let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)
+            .map_err(sqlite_error)?;
+        Self::new(Arc::new(Mutex::new(VecDeque::new())), conn, "main")
+    }
+
     pub fn new(
         pool: ConnPool,
         conn: Connection,

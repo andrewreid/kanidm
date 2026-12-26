@@ -2892,6 +2892,146 @@ async fn test_repl_increment_consumer_lagging_attributes(
     drop(server_b_txn);
 }
 
+async fn create_group_batch(server: &QueryServer, now: Duration) -> (Uuid, Uuid, Cid) {
+    let mut tx = server.write(now).await.unwrap();
+    let group = |id, name| {
+        entry_init!(
+            (Attribute::Class, EntryClass::Object.to_value()),
+            (Attribute::Class, EntryClass::Group.to_value()),
+            (Attribute::Uuid, Value::Uuid(id)),
+            (Attribute::Name, Value::new_iname(name))
+        )
+    };
+    let first = Uuid::new_v4();
+    let second = Uuid::new_v4();
+    let creation = *tx.get_cid();
+    tx.internal_create(vec![group(first, "first"), group(second, "second")])
+        .unwrap();
+    tx.commit().unwrap();
+    (first, second, creation)
+}
+
+/// A single entry still carries attribute CIDs from its creation. Applying an
+/// unrelated edit must not republish a trimmed CID for only part of that batch.
+#[qs_pair_test]
+async fn test_repl_increment_preserves_trimmed_batch(a: &QueryServer, b: &QueryServer) {
+    let now = duration_from_epoch_now();
+    let (first, second, creation) = create_group_batch(a, now).await;
+
+    let later = now + Duration::from_secs(CHANGELOG_MAX_AGE + 1);
+    let mut tx = a.write(later).await.unwrap();
+    tx.purge_tombstones().unwrap();
+    tx.commit().unwrap();
+    let mut source = a.read().await.unwrap();
+    assert!(!source
+        .get_be_txn()
+        .get_ruv()
+        .ruv_snapshot()
+        .contains_key(&creation));
+    let refresh = source.supplier_provide_refresh().unwrap();
+    drop(source);
+
+    let mut tx = b.write(later).await.unwrap();
+    tx.consumer_apply_refresh(refresh).unwrap();
+    tx.commit().unwrap();
+    let mut tx = b.write(later).await.unwrap();
+    tx.internal_modify_uuid(
+        first,
+        &ModifyList::new_purge_and_set(Attribute::Description, Value::new_utf8s("edited")),
+    )
+    .unwrap();
+    let edit = *tx.get_cid();
+    tx.commit().unwrap();
+
+    let mut tx = a.write(later).await.unwrap();
+    let mut source = b.read().await.unwrap();
+    repl_incremental(&mut source, &mut tx);
+    tx.commit().unwrap();
+    let mut replica = a.read().await.unwrap();
+    for id in [first, second] {
+        assert_eq!(
+            replica.internal_search_uuid(id).unwrap(),
+            source.internal_search_uuid(id).unwrap()
+        );
+    }
+    let ruv = replica.get_be_txn().get_ruv().ruv_snapshot();
+    assert_eq!(ruv.get(&edit).unwrap().len(), 1);
+    assert!(!ruv.contains_key(&creation));
+}
+
+/// B no longer has a range for A. A will supply from zero, but only the
+/// anchors it retains can identify complete batches.
+async fn replay_after_trim(a: &QueryServer, b: &QueryServer, trim_supplier: bool) {
+    let now = duration_from_epoch_now();
+    let (first, second, creation) = create_group_batch(a, now).await;
+    let mut tx = b.write(now).await.unwrap();
+    repl_initialise(&mut a.read().await.unwrap(), &mut tx).unwrap();
+    tx.commit().unwrap();
+
+    // Keep one recent point of overlap from B while A's old range expires on B.
+    let overlap = now + Duration::from_secs(2);
+    let mut tx = b.write(overlap).await.unwrap();
+    tx.internal_modify_uuid(
+        first,
+        &ModifyList::new_purge_and_set(Attribute::Description, Value::new_utf8s("first edit")),
+    )
+    .unwrap();
+    tx.commit().unwrap();
+    let mut tx = a.write(overlap).await.unwrap();
+    repl_incremental(&mut b.read().await.unwrap(), &mut tx);
+    tx.commit().unwrap();
+    let later = now + Duration::from_secs(CHANGELOG_MAX_AGE + 1);
+    let mut tx = b.write(later).await.unwrap();
+    tx.purge_tombstones().unwrap();
+    tx.commit().unwrap();
+
+    if trim_supplier {
+        let mut tx = a.write(later).await.unwrap();
+        tx.purge_tombstones().unwrap();
+        tx.commit().unwrap();
+    }
+    let mut tx = a.write(later).await.unwrap();
+    tx.internal_modify_uuid(
+        second,
+        &ModifyList::new_purge_and_set(Attribute::Description, Value::new_utf8s("second edit")),
+    )
+    .unwrap();
+    tx.commit().unwrap();
+    let mut tx = b.write(later).await.unwrap();
+    assert!(!tx
+        .get_be_txn()
+        .get_ruv()
+        .ruv_snapshot()
+        .contains_key(&creation));
+    repl_incremental(&mut a.read().await.unwrap(), &mut tx);
+    tx.commit().unwrap();
+    let mut replica = b.read().await.unwrap();
+    let first_id = replica.internal_search_uuid(first).unwrap().get_id();
+    let second_entry = replica.internal_search_uuid(second).unwrap();
+    assert!(second_entry.attribute_equality(
+        Attribute::Description,
+        &PartialValue::new_utf8s("second edit")
+    ));
+    let ruv = replica.get_be_txn().get_ruv().ruv_snapshot();
+    if trim_supplier {
+        assert!(!ruv.contains_key(&creation));
+    } else {
+        let batch = ruv.get(&creation).unwrap();
+        assert!(batch.contains(first_id));
+        assert!(batch.contains(second_entry.get_id()));
+    }
+}
+
+#[qs_pair_test]
+async fn test_repl_increment_reindexes_replayed_batch(a: &QueryServer, b: &QueryServer) {
+    replay_after_trim(a, b, false).await;
+}
+
+#[qs_pair_test]
+async fn test_repl_increment_omits_trimmed_batch_on_replay(a: &QueryServer, b: &QueryServer) {
+    replay_after_trim(a, b, true).await;
+}
+
 // Test two synchronised nodes where no changes occurred in a TS/RUV window.
 #[qs_pair_test]
 async fn test_repl_increment_consumer_ruv_trim_past_valid(

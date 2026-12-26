@@ -244,6 +244,18 @@ impl KeyObjectInternalJwtEs256 {
     }
 
     fn assert_active(&mut self, valid_from: Duration, cid: &Cid) -> Result<(), OperationError> {
+        // A retained key was replaced by a later signer. Only require a signer that works
+        // now, or every later change to the object would add another key for the past.
+        let has_retained = self
+            .all
+            .values()
+            .any(|key| matches!(key.status, InternalJwtEs256Status::Retained { .. }));
+        let valid_from = if has_retained {
+            valid_from.max(cid.ts)
+        } else {
+            valid_from
+        };
+
         if self.get_valid_signer(valid_from).is_none() {
             // This means there is no active signing key, so we need to create one.
             debug!("no active jwt es256 found, creating a new one ...");
@@ -251,6 +263,41 @@ impl KeyObjectInternalJwtEs256 {
         } else {
             Ok(())
         }
+    }
+
+    /// Discard the private half of every key that the current signer replaced. These keys can
+    /// still verify. Signers that aren't active yet are unaffected.
+    fn retain_replaced(&mut self, current_time: Duration, cid: &Cid) -> Result<(), OperationError> {
+        let Some(current) = self
+            .active
+            .range((Unbounded, Included(current_time.as_secs())))
+            .next_back()
+            .map(|(valid_from, _)| *valid_from)
+        else {
+            error!("No signing keys available. This may indicate that no keys are valid yet!");
+            return Err(OperationError::KP0020KeyObjectNoActiveSigningKeys);
+        };
+
+        for key in self.all.values_mut().filter(|key| key.valid_from < current) {
+            let InternalJwtEs256Status::Valid { verifier, .. } = &key.status else {
+                continue;
+            };
+            let verifier = verifier.clone();
+            let public_der = verifier.public_key_to_der().map_err(|jwt_error| {
+                error!(?jwt_error, "Unable to convert public key to DER");
+                OperationError::KP0027KeyObjectPublicToDer
+            })?;
+
+            key.status = InternalJwtEs256Status::Retained {
+                verifier,
+                public_der,
+            };
+            key.status_cid = *cid;
+        }
+
+        self.active.retain(|valid_from, _| *valid_from >= current);
+
+        Ok(())
     }
 
     fn import(
@@ -1187,6 +1234,17 @@ impl KeyObjectT for KeyObjectInternal {
         koi.assert_active(valid_from, cid)
     }
 
+    fn jws_es256_retain_replaced(
+        &mut self,
+        current_time: Duration,
+        cid: &Cid,
+    ) -> Result<(), OperationError> {
+        self.jws_es256
+            .as_mut()
+            .ok_or(OperationError::KP0020KeyObjectNoActiveSigningKeys)?
+            .retain_replaced(current_time, cid)
+    }
+
     fn jws_hs256_sign(
         &self,
         jws: &Jws,
@@ -1949,6 +2007,75 @@ mod tests {
     use super::*;
     use crate::server::keys::*;
     use compact_jwt::jws::JwsBuilder;
+
+    #[test]
+    fn test_key_object_internal_es256_retain_replaced() {
+        let start = Duration::from_secs(1000);
+        let cutover = Duration::from_secs(2000);
+        let future = Duration::from_secs(3000);
+        let cid = |ct: Duration| Cid::new_count(ct.as_secs());
+
+        let provider = Arc::new(KeyProviderInternal::create_test_provider());
+        let mut key_object = provider
+            .create_new_key_object(Uuid::new_v4(), provider.clone())
+            .expect("Unable to create new key object");
+        let jws = JwsBuilder::from(vec![0, 1, 2, 3, 4]).build();
+
+        // Without a signer there is nothing to cut over to.
+        assert!(key_object
+            .jws_es256_retain_replaced(start, &cid(start))
+            .is_err());
+
+        key_object
+            .jws_es256_assert(Duration::ZERO, &cid(start))
+            .expect("Unable to create signing key");
+        let first = key_object.jws_es256_sign(&jws, start).expect("sign");
+        let first_kid = KeyId::from(first.header().kid.clone().expect("kid"));
+
+        // Before the successor is active, the first key must keep signing.
+        key_object
+            .rotate_keys(cutover, &cid(start))
+            .expect("rotate");
+        key_object
+            .jws_es256_retain_replaced(start, &cid(start))
+            .expect("retain");
+        assert_eq!(
+            key_object.kid_status(&first_kid).expect("status"),
+            Some(KeyStatus::Valid)
+        );
+
+        // After it, the first key only verifies. A later successor is unaffected.
+        key_object
+            .rotate_keys(future, &cid(cutover))
+            .expect("rotate");
+        key_object
+            .jws_es256_retain_replaced(cutover, &cid(cutover))
+            .expect("retain");
+        assert_eq!(
+            key_object.kid_status(&first_kid).expect("status"),
+            Some(KeyStatus::Retained)
+        );
+        assert!(key_object.jws_verify(&first).is_ok());
+        assert!(key_object.jws_es256_sign(&jws, start).is_err());
+
+        let second = key_object.jws_es256_sign(&jws, cutover).expect("sign");
+        let third = key_object.jws_es256_sign(&jws, future).expect("sign");
+        assert_ne!(second.header().kid, first.header().kid);
+        assert_ne!(third.header().kid, second.header().kid);
+
+        // Later changes to the object assert a signer again. That must not add one for the past.
+        key_object
+            .jws_es256_assert(Duration::ZERO, &cid(cutover))
+            .expect("assert");
+        assert_eq!(key_object.jws_es256_kid().len(), 3);
+
+        // A retained key can still be revoked, and then no longer verifies.
+        key_object
+            .revoke_keys(&BTreeSet::from([first_kid.to_string()]), &cid(future))
+            .expect("revoke");
+        assert!(key_object.jws_verify(&first).is_err());
+        assert!(key_object.jws_verify(&second).is_ok());
+    }
 
     #[tokio::test]
     async fn test_key_object_internal_basic() {

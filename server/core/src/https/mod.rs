@@ -62,7 +62,8 @@ mod generic;
 mod javascript;
 mod manifest;
 pub(crate) mod middleware;
-mod oauth2;
+pub(crate) mod oauth2;
+mod oauth2_registration;
 pub(crate) mod trace;
 mod v1;
 mod v1_domain;
@@ -774,3 +775,63 @@ where
             std::io::Error::from(ErrorKind::ConnectionAborted)
         })
 }
+
+/// Construct the real OAuth router around an explicit synthetic library server.
+/// This function is absent from all production builds; ordinary constructors
+/// never acquire the library fixture capability.
+#[cfg(test)]
+pub(crate) async fn oauth2_fixture_router(
+    idms: Arc<kanidmd_lib::prelude::IdmServer>,
+    writer: &'static QueryServerWriteV1,
+) -> Router {
+    oauth2_fixture_router_with_state(idms, writer).await.0
+}
+
+#[cfg(test)]
+async fn oauth2_fixture_router_with_state(
+    idms: Arc<kanidmd_lib::prelude::IdmServer>,
+    writer: &'static QueryServerWriteV1,
+) -> (Router, ServerState) {
+    let ldap = Arc::new(
+        kanidmd_lib::idm::ldap::LdapServer::new(&idms)
+            .await
+            .unwrap(),
+    );
+    let state = ServerState {
+        status_ref: StatusActor::start(),
+        qe_w_ref: writer,
+        qe_r_ref: QueryServerReadV1::start_static(idms, ldap),
+        jws_signer: JwsHs256Signer::generate_hs256().unwrap(),
+        trust_x_forward_for_ips: None,
+        csp_header: HeaderValue::from_static("default-src 'self'"),
+        csp_header_no_form_action: HeaderValue::from_static("default-src 'self'"),
+        origin: Url::parse("https://idm.example.com").unwrap(),
+        domain: "example.com".to_string(),
+        secure_cookies: false,
+        ended_transactions: Default::default(),
+        logging_pipeline: LoggerType::TracingForest,
+    };
+    let router = oauth2::route_setup(state.clone(), ServerRole::WriteReplica)
+        .merge(api_authorise::route_setup())
+        .route(
+            "/v1/oauth2/{rs_name}/_registration",
+            axum::routing::post(oauth2_registration::mutate),
+        )
+        .route(
+            "/v1/oauth2/{rs_name}/_registration/_query",
+            axum::routing::post(oauth2_registration::query),
+        )
+        .with_state(state.clone())
+        .layer(axum::Extension(middleware::KOpId {
+            eventid: Uuid::new_v4(),
+        }))
+        .layer(axum::Extension(ClientConnInfo {
+            connection_addr: "127.0.0.1:1".parse().unwrap(),
+            client_ip_addr: "127.0.0.1".parse().unwrap(),
+            client_cert: None,
+        }));
+    (router, state)
+}
+
+#[cfg(test)]
+mod oauth2_capture_tests;

@@ -139,3 +139,78 @@ partner_cert = "MII... <as output from B show-replication-cert>"
 
 Then restart both servers. B (secondary) will automatically refresh from A (primary) and then replication will continue
 bi-directionally from that point.
+
+## Explicit public OAuth relay peers (downstream development)
+
+The narrow public OAuth relay has a separate, explicit peer directory. It reuses
+an existing replication transport, including its listener, origin and local
+certificate. It adds no port, service or entry replication link. Configuration
+alone does not enable dynamic client registration: normal server constructors
+keep the DCR capability closed.
+
+```toml
+[replication]
+origin = "repl://a.example.test:8444"
+bindaddress = "0.0.0.0:8444"
+# Ordinary pull/allow-pull/mutual-pull tables can follow as before.
+
+[[oauth2_relay.peers]]
+endpoint = "repl://c.example.test:8444"
+peer_cert = "<exact public replication leaf from c show-replication-certificate>"
+```
+
+Each row permits sending narrow public relay requests to that endpoint and
+receiving them from that exact leaf. Configure the reciprocal row on C for A.
+Relay peers are independent of entry replication roles. Omitting `oauth2_relay`
+or using `[oauth2_relay]` with `peers = []` disables relay, including when
+replication has `mutual-pull` peers. A nonempty directory requires a replication
+transport; its ordinary peer map may be empty. A singleton executing local DCR
+does not need relay or replication transport.
+
+The directory allows at most 32 peers. Endpoints require `repl://`, a DNS name
+and an explicit nonzero port, with no credentials, query, fragment or path beyond
+`/`. When peers are nonempty, the local `replication.origin` must follow these
+same DNS, explicit port and URL component rules. DNS case and IDNA are normalized,
+a final DNS dot is removed, and empty and root paths are equivalent. IP literals, duplicate canonical endpoints, duplicate
+exact leaves and the local canonical replication endpoint are rejected. Invalid
+certificate encoding and unsuitable TLS key usages are configuration errors.
+An expired or not-yet-valid remote certificate emits a warning; normal TLS
+validity and hostname checks still reject that peer at runtime. Exact leaf pins
+remain mandatory. Unknown fields, including a misspelled top-level table, are
+configuration errors in both supported TOML versions. Validation runs after
+file, environment and CLI merges for both `configtest` and server startup.
+
+Relay permission does not grant entry reads, general writes, profile membership
+or privileged client authentication. Entry replication permission does not grant
+relay permission. TLS trust is separate from both operation permissions. When
+relay trust is enabled, connections without relay ALPN must present an exact
+configured entry-consumer leaf before any ordinary replication frame is decoded,
+including Ping. This also rejects child certificates issued by a trusted peer's
+key. Enabling relay therefore removes legacy Ping access for TLS-authenticated
+certificates that lack an exact entry-consumer pin. When no relay trust is
+configured, legacy Ping behavior is unchanged. If one endpoint has different pins
+in the two sections, a warning identifies the endpoint without printing the certificates; the sections retain their separate
+authority. Relay request processing revalidates the original public client
+request, including PKCE and DPoP. A peer's asserted original client address must
+not supply authorization context; the receiver uses the actual peer source
+address for authorization.
+
+Relay replaces the need for an entry replication full mesh, not state
+propagation. Every serving ingress still needs directed entry replication paths
+from every writer whose sessions, revocations and key state it serves. For
+example, use a one-way ring (B pulls A, C pulls B, A pulls C) with independent
+direct relay reachability to the possible approval and nonce owners. Each
+configured endpoint is a possible direct destination, not a complete writer
+roster or quorum. Relay does not forward through intermediate peers. Missing,
+unreachable or non-reciprocal routes retain the existing unavailable result;
+unrelated offline candidates do not require a majority.
+
+This configuration is a startup snapshot. SIGHUP rebuilds credentials and relay
+state from that snapshot; it does not reparse `server.toml`. Editing or removing
+peers and updating remote certificate pins require process restart. To revoke
+both permissions, remove the leaf from both the replication and relay sections
+where applicable, then restart every receiver that trusted it. SIGHUP alone can
+restore the old startup permission. Already authorized operations cannot be
+retracted. Ordinary replication connections retain their existing connection
+lifetime authorization snapshot. Remove `oauth2_relay` before downgrading to a
+binary that does not recognize the table.

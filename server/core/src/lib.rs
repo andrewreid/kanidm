@@ -1213,9 +1213,12 @@ impl Drop for CoreHandle {
 
 #[allow(clippy::result_unit_err)]
 pub async fn create_server_core(
-    config: Configuration,
+    mut config: Configuration,
     config_test: bool,
 ) -> Result<CoreHandle, ()> {
+    config.validate_oauth2_relay().map_err(|reason| {
+        error!(%reason, "Invalid oauth2_relay configuration");
+    })?;
     // Until this point, we probably want to write to the log macro fns.
     let (mut broadcast_tx, _broadcast_rx) = broadcast::channel(4);
 
@@ -1525,9 +1528,14 @@ async fn launch_server_tasks(
         let maybe_repl_ctrl_tx = match &config.repl_config {
             Some(rc) => {
                 // ⚠️  only start the sockets and listeners in non-config-test modes.
-                let repl_server_handles =
-                    repl::create_repl_server(idms_arc.clone(), rc, broadcast_tx.subscribe())
-                        .await?;
+                let repl_server_handles = repl::create_repl_server(
+                    idms_arc.clone(),
+                    rc,
+                    config.oauth2_relay.as_ref(),
+                    server_write_ref.oauth_relay.clone(),
+                    broadcast_tx.subscribe(),
+                )
+                .await?;
 
                 let ReplicationServerHandles {
                     repl_handle,

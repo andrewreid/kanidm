@@ -5,6 +5,7 @@ pub(crate) mod dl15;
 pub(crate) mod dl_1_12;
 pub(crate) mod dl_1_13;
 
+pub(crate) mod oauth2_dcr;
 pub(crate) mod system;
 
 #[cfg(test)]

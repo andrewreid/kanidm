@@ -64,6 +64,8 @@ mod transaction;
 pub use transaction::{
     AuthoriseAccount, AuthoriseStep, AuthoriseTransaction, AUTHORISE_TRANSACTION_TIMEOUT,
 };
+pub mod dynamic;
+use dynamic::{is_dynamic, DynamicAccess, DynamicClient, DynamicContext, DynamicRefresh};
 
 const TOKEN_EXCHANGE_SUBJECT_TOKEN_TYPE_ACCESS: &str = OAUTH2_TOKEN_TYPE_ACCESS_TOKEN;
 
@@ -209,6 +211,7 @@ struct OAuth2SessionContext {
     pub(crate) auth_time: Option<OffsetDateTime>,
     pub(crate) nonce: Option<String>,
     pub(crate) account_uuid: Uuid,
+    dynamic: Option<DynamicContext>,
 }
 
 // == internal state formats that we encrypt and send.
@@ -221,6 +224,9 @@ enum SupportedResponseMode {
 #[serde_as]
 #[derive(Serialize, Deserialize, Debug, PartialEq)]
 struct ConsentToken {
+    /// Keep the issuer for an in-flight consent even if registration is disabled meanwhile.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    issuer: Option<Url>,
     pub client_id: String,
     /// Another client could take the client_id.
     pub client_uuid: Uuid,
@@ -248,6 +254,31 @@ struct ConsentToken {
     /// The [AuthoriseTransaction] that this belongs to. It can only be used with the same one.
     #[serde(default)]
     pub transaction: Option<Uuid>,
+}
+
+impl ConsentToken {
+    fn response_issuer<'a>(
+        &self,
+        tx: &mut impl QueryServerTransaction<'a>,
+        o2rs: &Oauth2RS,
+    ) -> Result<Option<Url>, OperationError> {
+        let issuer = self
+            .issuer
+            .clone()
+            .or_else(|| o2rs.manual_response_issuer(tx));
+        if let Some(iss) = &issuer {
+            if o2rs.uuid != self.client_uuid
+                || iss != &o2rs.iss
+                || self
+                    .redirect_uri
+                    .query_pairs()
+                    .any(|(name, _)| name == "iss")
+            {
+                return Err(OperationError::InvalidRequestState);
+            }
+        }
+        Ok(issuer)
+    }
 }
 
 #[serde_as]
@@ -309,6 +340,9 @@ pub(crate) enum Oauth2TokenType {
         iat: i64,
         nbf: i64,
     },
+    // These are for clients from dynamic registration.
+    DynamicAccess(DynamicAccess),
+    DynamicRefresh(DynamicRefresh),
 }
 
 impl fmt::Display for Oauth2TokenType {
@@ -322,6 +356,12 @@ impl fmt::Display for Oauth2TokenType {
             }
             Oauth2TokenType::ClientAccess { session_id, .. } => {
                 write!(f, "client_access_token ({session_id})")
+            }
+            Oauth2TokenType::DynamicAccess(token) => {
+                write!(f, "dynamic_access_token ({})", token.session_id)
+            }
+            Oauth2TokenType::DynamicRefresh(token) => {
+                write!(f, "dynamic_refresh_token ({})", token.session_id)
             }
         }
     }
@@ -351,6 +391,21 @@ pub enum AuthoriseResponse {
         // The token we need to be given back to allow this to proceed
         consent_token: String,
     },
+    /// The client registered itself. Present this differently, because nobody has checked its
+    /// label, and a view that can't do so must refuse.
+    DynamicConsentRequested {
+        // The administrator's name for the service
+        service_name: String,
+        // What the application calls itself
+        unverified_label: Option<String>,
+        registration: Uuid,
+        // The spn of the account that is giving access
+        account: String,
+        scopes: BTreeSet<String>,
+        pii_scopes: BTreeSet<String>,
+        background_access: bool,
+        consent_token: String,
+    },
     Permitted(AuthorisePermitSuccess),
 
     Reject(AuthoriseReject),
@@ -358,6 +413,7 @@ pub enum AuthoriseResponse {
 
 #[derive(Debug)]
 pub struct AuthorisePermitSuccess {
+    issuer: Option<Url>,
     // Where the client wants us to go back to.
     pub redirect_uri: Url,
     // The CSRF as a string
@@ -369,43 +425,19 @@ pub struct AuthorisePermitSuccess {
 }
 
 impl AuthorisePermitSuccess {
-    /// Builds a redirect URI to go back to the application when permission was
-    /// granted.
     pub fn build_redirect_uri(&self) -> Url {
-        let mut redirect_uri = self.redirect_uri.clone();
-
-        // Always clear the fragment per RFC
-        redirect_uri.set_fragment(None);
-
-        match self.response_mode {
-            SupportedResponseMode::Query => {
-                redirect_uri
-                    .query_pairs_mut()
-                    .append_pair("code", &self.code);
-
-                if let Some(state) = self.state.as_ref() {
-                    redirect_uri.query_pairs_mut().append_pair("state", state);
-                };
-            }
-            SupportedResponseMode::Fragment => {
-                // Per [the RFC](https://www.rfc-editor.org/rfc/rfc6749#section-3.1.2), we can't set query pairs on fragment-containing redirects, only query ones.
-                let mut uri_builder = url::form_urlencoded::Serializer::new(String::new());
-                uri_builder.append_pair("code", &self.code);
-                if let Some(state) = self.state.as_ref() {
-                    uri_builder.append_pair("state", state);
-                };
-                let encoded = uri_builder.finish();
-
-                redirect_uri.set_fragment(Some(&encoded))
-            }
-        }
-
-        redirect_uri
+        self.response_mode.redirect(
+            self.redirect_uri.clone(),
+            ("code", &self.code),
+            self.state.as_deref(),
+            self.issuer.as_ref(),
+        )
     }
 }
 
 #[derive(Debug)]
 pub struct AuthoriseReject {
+    issuer: Option<Url>,
     // Where the client wants us to go back to.
     pub redirect_uri: Url,
     // The CSRF as a string
@@ -417,34 +449,50 @@ pub struct AuthoriseReject {
 }
 
 impl AuthoriseReject {
-    /// Builds a redirect URI to go back to the application when permission was
-    /// rejected.
+    /// The issuer is set by the server independently of the registered callback query.
+    pub fn has_issuer(&self) -> bool {
+        self.issuer.is_some()
+    }
+
     pub fn build_redirect_uri(&self) -> Url {
-        let mut redirect_uri = self.redirect_uri.clone();
+        self.response_mode.redirect(
+            self.redirect_uri.clone(),
+            ("error", self.error.as_ref()),
+            self.state.as_deref(),
+            self.issuer.as_ref(),
+        )
+    }
+}
 
-        // Always clear the fragment per RFC. A query is part of the address that was registered, and
-        // must be retained.
-        redirect_uri.set_fragment(None);
-
-        // RFC 6749 §4.1.2.1 - state is required if it was present in the request.
-        let parameters = [("error", self.error.as_ref())]
+impl SupportedResponseMode {
+    /// RFC 9207 §2 covers both successful and error responses. Keep every response parameter
+    /// in the requested component and preserve the registered query in either mode.
+    fn redirect(
+        &self,
+        mut uri: Url,
+        result: (&str, &str),
+        state: Option<&str>,
+        issuer: Option<&Url>,
+    ) -> Url {
+        uri.set_fragment(None);
+        let parameters = [result]
             .into_iter()
-            .chain(self.state.as_deref().map(|state| ("state", state)));
+            .chain(state.map(|value| ("state", value)))
+            .chain(issuer.map(|value| ("iss", value.as_str())));
 
-        match self.response_mode {
-            SupportedResponseMode::Query => {
-                redirect_uri.query_pairs_mut().extend_pairs(parameters);
+        match self {
+            Self::Query => {
+                uri.query_pairs_mut().extend_pairs(parameters);
             }
-            SupportedResponseMode::Fragment => {
-                // We can't set query pairs on fragments, only query.
+            Self::Fragment => {
                 let encoded = url::form_urlencoded::Serializer::new(String::new())
                     .extend_pairs(parameters)
                     .finish();
-                redirect_uri.set_fragment(Some(&encoded))
+                uri.set_fragment(Some(&encoded));
             }
         }
 
-        redirect_uri
+        uri
     }
 }
 
@@ -613,7 +661,39 @@ impl Oauth2RS {
     fn check_authorisation_request(
         &self,
         auth_req: &AuthorisationRequest,
+        dynamic: Option<&DynamicClient>,
     ) -> Result<Option<Vec<u8>>, Oauth2Error> {
+        // Dynamic callbacks are bound to the registration, never to the parent redirect list.
+        if let Some(client) = dynamic {
+            if !client.permits_redirect(&auth_req.redirect_uri) {
+                warn!("OAuth2 redirect_uri did not match the registration");
+                return Err(Oauth2Error::InvalidOrigin);
+            }
+        } else {
+            self.check_manual_redirect(auth_req)?;
+        }
+
+        let require_pkce = dynamic.is_some() || self.require_pkce();
+        if let Some(pkce_request) = &auth_req.pkce_request {
+            if !require_pkce {
+                security_info!(?self.name, "Insecure OAuth2 client configuration - PKCE is not enforced, but client is requesting it!");
+            }
+            // CodeChallengeMethod must be S256
+            if pkce_request.code_challenge_method != CodeChallengeMethod::S256 {
+                admin_warn!("Invalid OAuth2 code_challenge_method (must be 'S256')");
+                return Err(Oauth2Error::InvalidRequest);
+            }
+            Ok(Some(pkce_request.code_challenge.clone()))
+        } else if require_pkce {
+            security_error!(?self.name, "No PKCE code challenge was provided with client in enforced PKCE mode");
+            Err(Oauth2Error::InvalidRequest)
+        } else {
+            security_info!(?self.name, "Insecure client configuration - PKCE is not enforced");
+            Ok(None)
+        }
+    }
+
+    fn check_manual_redirect(&self, auth_req: &AuthorisationRequest) -> Result<(), Oauth2Error> {
         // redirect_uri must be part of the client_id origins, unless the client is public and then it MAY
         // be a loopback address exempting it from this check and enforcement and we can carry on safely.
 
@@ -682,23 +762,7 @@ impl Oauth2RS {
 
         // == end validation of oauth2 redirect conditions.
 
-        if let Some(pkce_request) = &auth_req.pkce_request {
-            if !self.require_pkce() {
-                security_info!(?self.name, "Insecure OAuth2 client configuration - PKCE is not enforced, but client is requesting it!");
-            }
-            // CodeChallengeMethod must be S256
-            if pkce_request.code_challenge_method != CodeChallengeMethod::S256 {
-                admin_warn!("Invalid OAuth2 code_challenge_method (must be 'S256')");
-                return Err(Oauth2Error::InvalidRequest);
-            }
-            Ok(Some(pkce_request.code_challenge.clone()))
-        } else if self.require_pkce() {
-            security_error!(?self.name, "No PKCE code challenge was provided with client in enforced PKCE mode");
-            Err(Oauth2Error::InvalidRequest)
-        } else {
-            security_info!(?self.name, "Insecure client configuration - PKCE is not enforced");
-            Ok(None)
-        }
+        Ok(())
     }
 
     pub fn name(&self) -> &String {
@@ -1334,7 +1398,19 @@ impl IdmServerProxyWriteTransaction<'_> {
                     exp,
                     uuid,
                     ..
-                } => (session_id, exp, uuid),
+                }
+                | Oauth2TokenType::DynamicAccess(DynamicAccess {
+                    session_id,
+                    exp,
+                    uuid,
+                    ..
+                })
+                | Oauth2TokenType::DynamicRefresh(DynamicRefresh {
+                    session_id,
+                    exp,
+                    uuid,
+                    ..
+                }) => (session_id, exp, uuid),
             }
         } else {
             error!("Failed to deserialise a valid JWE or JWS");
@@ -1383,6 +1459,15 @@ impl IdmServerProxyWriteTransaction<'_> {
             .inspect_err(|_| {
                 warn!("OAuth2 Client Authentcation Required");
             })?;
+
+        if is_dynamic(&client_auth.client_id) {
+            // No configured resource/audience policy exists for this experiment.
+            // Never turn an explicit target into the existing unrestricted token.
+            if !token_req.grant_type.resource_indicators().is_empty() {
+                return Err(Oauth2Error::InvalidTarget);
+            }
+            return self.check_oauth2_dynamic_token(client_auth_info, &client_auth, token_req, ct);
+        }
 
         let o2rs = self
             .oauth2rs
@@ -1433,6 +1518,7 @@ impl IdmServerProxyWriteTransaction<'_> {
         // We are authenticated! Yay! Now we can actually check things ...
         match &token_req.grant_type {
             GrantTypeReq::AuthorizationCode {
+                resource: _,
                 code,
                 redirect_uri,
                 code_verifier,
@@ -1454,6 +1540,7 @@ impl IdmServerProxyWriteTransaction<'_> {
                 }
             }
             GrantTypeReq::RefreshToken {
+                resource: _,
                 refresh_token,
                 scope,
             } => self.check_oauth2_token_refresh(&o2rs, refresh_token, scope.as_ref(), ct),
@@ -1630,6 +1717,7 @@ impl IdmServerProxyWriteTransaction<'_> {
                 OperationError::InvalidRequestState
             })?;
 
+        let issuer = consent_req.response_issuer(&mut self.qs_write, o2rs)?;
         // Extract the state, code challenge, redirect_uri
         let xchg_code = TokenExchangeCode {
             account_uuid,
@@ -1689,6 +1777,7 @@ impl IdmServerProxyWriteTransaction<'_> {
         )?;
 
         Ok(AuthorisePermitSuccess {
+            issuer,
             redirect_uri: consent_req.redirect_uri,
             state: consent_req.state,
             code,
@@ -1795,6 +1884,7 @@ impl IdmServerProxyWriteTransaction<'_> {
             auth_time: code_xchg.auth_time,
             nonce: code_xchg.nonce,
             account_uuid: code_xchg.account_uuid,
+            dynamic: None,
         };
 
         self.generate_access_token_response(
@@ -1838,6 +1928,10 @@ impl IdmServerProxyWriteTransaction<'_> {
         match token {
             Oauth2TokenType::Access { .. } | Oauth2TokenType::ClientAccess { .. } => {
                 admin_error!("attempt to refresh with an access token");
+                Err(Oauth2Error::InvalidRequest)
+            }
+            Oauth2TokenType::DynamicAccess(_) | Oauth2TokenType::DynamicRefresh(_) => {
+                security_info!("A manual client can't refresh the token of a dynamic one");
                 Err(Oauth2Error::InvalidRequest)
             }
             Oauth2TokenType::Refresh {
@@ -1935,6 +2029,7 @@ impl IdmServerProxyWriteTransaction<'_> {
                     auth_time,
                     nonce,
                     account_uuid,
+                    dynamic: None,
                 };
 
                 self.generate_access_token_response(
@@ -2056,6 +2151,7 @@ impl IdmServerProxyWriteTransaction<'_> {
             auth_time: None,
             account_uuid: apit.account_id,
             nonce: None,
+            dynamic: None,
         };
 
         self.generate_access_token_response(
@@ -2158,6 +2254,7 @@ impl IdmServerProxyWriteTransaction<'_> {
                 state: SessionState::ExpiresAt(odt_exp),
                 issued_at: odt_ct,
                 rs_uuid: o2rs.uuid,
+                dynamic: None,
             },
         );
 
@@ -2213,6 +2310,29 @@ impl IdmServerProxyWriteTransaction<'_> {
         let refresh_expiry = iat + o2rs.refresh_token_expiry as i64;
         let odt_refresh_expiry = odt_ct + Duration::from_secs(o2rs.refresh_token_expiry as u64);
 
+        // The isolated key-bound profile has a fixed deadline from approval.
+        // Even the final short-lived bearer token must end by that deadline.
+        let (expiry, expires_in, refresh_expiry, odt_refresh_expiry) = if let Some(binding) =
+            session_ctx
+                .dynamic
+                .as_ref()
+                .and_then(|ctx| ctx.grant.binding)
+        {
+            if binding.jkt.is_none() || binding.deadline <= ct.as_secs() {
+                return Err(Oauth2Error::InvalidGrant);
+            }
+            let deadline = OffsetDateTime::UNIX_EPOCH + Duration::from_secs(binding.deadline);
+            let remaining = binding.deadline - ct.as_secs();
+            (
+                expiry.min(deadline),
+                remaining.min(u64::from(expires_in)) as u32,
+                deadline.unix_timestamp(),
+                deadline,
+            )
+        } else {
+            (expiry, expires_in, refresh_expiry, odt_refresh_expiry)
+        };
+
         let scope = scopes.clone();
 
         let iss = o2rs.iss.clone();
@@ -2220,9 +2340,14 @@ impl IdmServerProxyWriteTransaction<'_> {
         // Just reflect the access token expiry.
         let exp = expiry.unix_timestamp();
 
+        // The service that accepts the access token. Several dynamic clients can share it.
         let aud = o2rs.name.clone();
 
-        let client_id = o2rs.name.clone();
+        // The client that the tokens are issued to.
+        let client_id = match &session_ctx.dynamic {
+            Some(dynamic) => dynamic.client_id.clone(),
+            None => o2rs.name.clone(),
+        };
 
         let entry = match self.qs_write.internal_search_uuid(session_ctx.account_uuid) {
             Ok(entry) => entry,
@@ -2257,12 +2382,18 @@ impl IdmServerProxyWriteTransaction<'_> {
             };
 
             let s_claims = s_claims_for_account(o2rs, &account, &scopes);
-            let extra_claims = extra_claims_for_account(&account, &o2rs.claim_map, &scopes);
+            // The administrator chose the custom claims for the manual client.
+            let no_claims = BTreeMap::new();
+            let claim_map = match &session_ctx.dynamic {
+                Some(_) => &no_claims,
+                None => &o2rs.claim_map,
+            };
+            let extra_claims = extra_claims_for_account(&account, claim_map, &scopes);
 
             let oidc = OidcToken {
                 iss: iss.clone(),
                 sub: OidcSubject::U(session_ctx.account_uuid),
-                aud: aud.clone(),
+                aud: client_id.clone(),
                 iat,
                 nbf: Some(iat),
                 exp,
@@ -2271,7 +2402,7 @@ impl IdmServerProxyWriteTransaction<'_> {
                 at_hash: None,
                 acr: None,
                 amr,
-                azp: Some(o2rs.name.clone()),
+                azp: Some(client_id.clone()),
                 jti: Some(session_id.to_string()),
                 s_claims,
                 claims: extra_claims,
@@ -2342,16 +2473,37 @@ impl IdmServerProxyWriteTransaction<'_> {
 
                 access_token.to_string()
             } else {
-                let access_token_raw = Oauth2TokenType::Access {
-                    scopes: scopes.clone(),
-                    session_id,
-                    parent_session_id,
-                    uuid: session_ctx.account_uuid,
-                    exp,
-                    iat,
-                    nbf: iat,
-                    nonce: session_ctx.nonce.clone(),
-                    auth_time: auth_time.map(|at| at.unix_timestamp()),
+                let auth_time = auth_time.map(|at| at.unix_timestamp());
+                let access_token_raw = match (&session_ctx.dynamic, parent_session_id) {
+                    (None, _) => Oauth2TokenType::Access {
+                        scopes: scopes.clone(),
+                        session_id,
+                        parent_session_id,
+                        uuid: session_ctx.account_uuid,
+                        exp,
+                        iat,
+                        nbf: iat,
+                        nonce: session_ctx.nonce.clone(),
+                        auth_time,
+                    },
+                    (Some(_), Some(parent_session_id)) => {
+                        Oauth2TokenType::DynamicAccess(DynamicAccess {
+                            client_id,
+                            scopes: scopes.clone(),
+                            session_id,
+                            parent_session_id,
+                            uuid: session_ctx.account_uuid,
+                            exp,
+                            iat,
+                            nbf: iat,
+                            nonce: session_ctx.nonce.clone(),
+                            auth_time,
+                        })
+                    }
+                    (Some(_), None) => {
+                        error!("A dynamic grant must have a parent session");
+                        return Err(Oauth2Error::ServerError(OperationError::InvalidState));
+                    }
                 };
 
                 let access_token_data = JweBuilder::into_json(&access_token_raw)
@@ -2373,41 +2525,122 @@ impl IdmServerProxyWriteTransaction<'_> {
                 access_token.to_string()
             };
 
-        let refresh_token_raw = Oauth2TokenType::Refresh {
-            scopes,
-            parent_session_id,
-            session_id,
-            exp: refresh_expiry,
-            uuid: session_ctx.account_uuid,
-            iat,
-            nbf: iat,
-            nonce: session_ctx.nonce,
-            auth_time,
+        // An established bound grant is read-only on every replica. Do
+        // not create a successor token or advance the stored issue time.
+        if let Some(original) = session_ctx
+            .dynamic
+            .as_ref()
+            .and_then(|ctx| ctx.stable_refresh.as_ref())
+        {
+            return Ok(AccessTokenResponse {
+                access_token,
+                token_type: AccessTokenType::Bearer,
+                issued_token_type: Some(IssuedTokenType::AccessToken),
+                expires_in,
+                refresh_token: Some(original.clone()),
+                scope,
+                id_token,
+            });
+        }
+
+        let interactive = session_ctx.dynamic.as_ref().is_some_and(|ctx| {
+            ctx.grant.profile.is_some_and(|profile| {
+                profile.profile == kanidm_proto::oauth2_registration::DynamicProfile::Interactive
+            })
+        });
+        let refresh_token = if interactive {
+            None
+        } else {
+            let refresh_token_raw = match (&session_ctx.dynamic, parent_session_id) {
+                (Some(_), Some(parent_session_id)) => {
+                    Oauth2TokenType::DynamicRefresh(DynamicRefresh {
+                        profile: session_ctx
+                            .dynamic
+                            .as_ref()
+                            .and_then(|ctx| ctx.grant.profile),
+                        binding: session_ctx
+                            .dynamic
+                            .as_ref()
+                            .and_then(|ctx| ctx.grant.binding),
+                        scopes,
+                        session_id,
+                        parent_session_id,
+                        uuid: session_ctx.account_uuid,
+                        exp: refresh_expiry,
+                        iat,
+                        nonce: session_ctx.nonce,
+                        auth_time,
+                    })
+                }
+                (Some(_), None) => {
+                    error!("A dynamic grant must have a parent session");
+                    return Err(Oauth2Error::ServerError(OperationError::InvalidState));
+                }
+                (None, _) => Oauth2TokenType::Refresh {
+                    scopes,
+                    parent_session_id,
+                    session_id,
+                    exp: refresh_expiry,
+                    uuid: session_ctx.account_uuid,
+                    iat,
+                    nbf: iat,
+                    nonce: session_ctx.nonce,
+                    auth_time,
+                },
+            };
+
+            let refresh_token_data = JweBuilder::into_json(&refresh_token_raw)
+                .map(|builder| builder.build())
+                .map_err(|err| {
+                    error!(?err, "Unable to encode token data");
+                    Oauth2Error::ServerError(OperationError::SerdeJsonError)
+                })?;
+
+            let refresh_token = if domain_level >= DOMAIN_LEVEL_1_12 {
+                o2rs.key_object
+                    .jwe_a256gcm_encrypt(&refresh_token_data, ct)
+                    .map(|jwe| jwe.to_string())
+                    .map_err(|err| {
+                        error!(?err, "Unable to encrypt token data");
+                        Oauth2Error::ServerError(OperationError::CryptographyError)
+                    })?
+            } else {
+                o2rs.key_object
+                    .jwe_a128gcm_encrypt(&refresh_token_data, ct)
+                    .map(|jwe| jwe.to_string())
+                    .map_err(|err| {
+                        error!(?err, "Unable to encrypt token data");
+                        Oauth2Error::ServerError(OperationError::CryptographyError)
+                    })?
+            };
+
+            Some(refresh_token)
         };
 
-        let refresh_token_data = JweBuilder::into_json(&refresh_token_raw)
-            .map(|builder| builder.build())
-            .map_err(|err| {
-                error!(?err, "Unable to encode token data");
-                Oauth2Error::ServerError(OperationError::SerdeJsonError)
-            })?;
-
-        let refresh_token = if domain_level >= DOMAIN_LEVEL_1_12 {
-            o2rs.key_object
-                .jwe_a256gcm_encrypt(&refresh_token_data, ct)
-                .map(|jwe| jwe.to_string())
-                .map_err(|err| {
-                    error!(?err, "Unable to encrypt token data");
-                    Oauth2Error::ServerError(OperationError::CryptographyError)
-                })?
-        } else {
-            o2rs.key_object
-                .jwe_a128gcm_encrypt(&refresh_token_data, ct)
-                .map(|jwe| jwe.to_string())
-                .map_err(|err| {
-                    error!(?err, "Unable to encrypt token data");
-                    Oauth2Error::ServerError(OperationError::CryptographyError)
-                })?
+        // A stored session is only replaced by one that expires later. For a dynamic grant this
+        // write also spends the code or the earlier refresh token, so it must always apply, even if
+        // the configured expiry became shorter. The refresh token has its own expiry.
+        let is_dynamic_grant = session_ctx.dynamic.is_some();
+        let (dynamic, odt_session_expiry) = match session_ctx.dynamic {
+            Some(DynamicContext { grant, expires, .. }) => {
+                if grant.binding.is_some() && expires.is_none_or(|old| old >= odt_refresh_expiry) {
+                    // Never extend a bound grant to win a session merge.
+                    return Err(Oauth2Error::InvalidGrant);
+                }
+                let after_current = expires.map(|expires| expires + Duration::from_secs(1));
+                // Interactive consumption must win the expiry-based session merge and retain
+                // replay evidence past the code lifetime. Access validity remains `expiry`.
+                let token_expiry = if interactive {
+                    expiry
+                } else {
+                    odt_refresh_expiry
+                };
+                (
+                    Some(Box::new(grant)),
+                    after_current.map_or(token_expiry, |after| after.max(token_expiry)),
+                )
+            }
+            None => (None, odt_refresh_expiry),
         };
 
         // Write the session to the db even with the refresh path, we need to do
@@ -2416,9 +2649,10 @@ impl IdmServerProxyWriteTransaction<'_> {
             session_id,
             OAuth2Session {
                 parent: parent_session_id,
-                state: SessionState::ExpiresAt(odt_refresh_expiry),
+                state: SessionState::ExpiresAt(odt_session_expiry),
                 issued_at: odt_ct,
                 rs_uuid: o2rs.uuid,
+                dynamic,
             },
         );
 
@@ -2443,12 +2677,29 @@ impl IdmServerProxyWriteTransaction<'_> {
                 Oauth2Error::ServerError(e)
             })?;
 
+        if is_dynamic_grant {
+            let was_applied = self
+                .qs_write
+                .internal_search_uuid(session_ctx.account_uuid)
+                .map_err(Oauth2Error::ServerError)?
+                .get_ava_as_oauth2session_map(Attribute::OAuth2Session)
+                .and_then(|sessions| sessions.get(&session_id))
+                .is_some_and(|session| {
+                    session.issued_at == odt_ct
+                        && session.dynamic.as_ref().is_some_and(|grant| !grant.pending)
+                });
+            if !was_applied {
+                error!(%session_id, "The dynamic grant wasn't updated, refusing to issue tokens");
+                return Err(Oauth2Error::ServerError(OperationError::InvalidState));
+            }
+        }
+
         Ok(AccessTokenResponse {
             access_token,
             token_type: AccessTokenType::Bearer,
             issued_token_type: Some(IssuedTokenType::AccessToken),
             expires_in,
-            refresh_token: Some(refresh_token),
+            refresh_token,
             scope,
             id_token,
         })
@@ -2493,28 +2744,29 @@ impl IdmServerProxyWriteTransaction<'_> {
 impl IdmServerProxyReadTransaction<'_> {
     #[instrument(level = "debug", skip_all)]
     pub fn check_oauth2_authorisation(
-        &self,
+        &mut self,
         maybe_ident: Option<&Identity>,
         auth_req: &AuthorisationRequest,
         auth_req_ctx: &AuthorisationRequestContext,
         ct: Duration,
     ) -> Result<AuthoriseResponse, Oauth2Error> {
-        self.check_oauth2_authorisation_inner(maybe_ident, auth_req, auth_req_ctx, None, ct)
+        self.check_oauth2_authorisation_inner(maybe_ident, auth_req, auth_req_ctx, None, ct, None)
     }
 
     fn check_oauth2_authorisation_inner(
-        &self,
+        &mut self,
         maybe_ident: Option<&Identity>,
         auth_req: &AuthorisationRequest,
         auth_req_ctx: &AuthorisationRequestContext,
         transaction: Option<Uuid>,
         ct: Duration,
+        dynamic: Option<&DynamicClient>,
     ) -> Result<AuthoriseResponse, Oauth2Error> {
         // due to identity processing we already know that:
         // * the session must be authenticated, and valid
         // * is within it's valid time window.
         // The other parameters are not for the log, such as the state and nonce.
-        trace!(client_id = %auth_req.client_id, ?auth_req_ctx);
+        trace!(?transaction, ?auth_req_ctx);
 
         if auth_req.response_type != ResponseType::Code {
             admin_warn!("Unsupported OAuth2 response_type (should be 'code')");
@@ -2583,19 +2835,30 @@ impl IdmServerProxyReadTransaction<'_> {
          */
 
         //
-        let o2rs = self
-            .oauth2rs
-            .inner
-            .rs_set_get(&auth_req.client_id)
-            .ok_or_else(|| {
-                warn!(
-                    "Invalid OAuth2 client_id ({}) Have you configured the OAuth2 resource server?",
-                    &auth_req.client_id
-                );
-                Oauth2Error::InvalidClientId
-            })?;
+        let o2rs = match dynamic {
+            Some(client) => self.oauth2rs.inner.rs_from_uuid(&client.resource_server()),
+            None => self.oauth2rs.inner.rs_set_get(&auth_req.client_id),
+        }
+        .ok_or_else(|| {
+            warn!("Invalid OAuth2 client_id, check the resource server configuration");
+            Oauth2Error::InvalidClientId
+        })?;
 
-        let code_challenge = o2rs.check_authorisation_request(auth_req)?;
+        let code_challenge = o2rs.check_authorisation_request(auth_req, dynamic)?;
+        let issuer = if dynamic.is_some() {
+            o2rs.response_issuer()
+        } else {
+            o2rs.manual_response_issuer(&mut self.qs_read)
+        };
+        // The registered query is retained. Never return two issuer identifiers.
+        if issuer.is_some()
+            && auth_req
+                .redirect_uri
+                .query_pairs()
+                .any(|(name, _)| name == "iss")
+        {
+            return Err(Oauth2Error::InvalidOrigin);
+        }
 
         // =============================================================================
         // By this point, we have validated the majority of the security related
@@ -2625,6 +2888,7 @@ impl IdmServerProxyReadTransaction<'_> {
                 warn!("prompt=none was requested by the client, but no authenticated identity is available, returning authorise reject.");
 
                 return Ok(AuthoriseResponse::Reject(AuthoriseReject {
+                    issuer,
                     redirect_uri: auth_req.redirect_uri.clone(),
                     error: Oauth2Error::LoginRequired,
                     state: auth_req.state.clone(),
@@ -2696,6 +2960,20 @@ impl IdmServerProxyReadTransaction<'_> {
             return Err(Oauth2Error::AccessDenied);
         }
 
+        // Never look at the consent for the manual client, nor add its supplemental scopes.
+        if let Some(client) = dynamic {
+            return client.request_consent(
+                o2rs,
+                ident,
+                auth_req,
+                code_challenge,
+                response_mode,
+                &self.oauth2rs.inner.consent_key,
+                transaction,
+                ct,
+            );
+        }
+
         // scopes - you need to have every requested scope or this auth_req is denied.
         let (req_scopes, granted_scopes) =
             process_requested_scopes_for_identity(o2rs, ident, Some(&auth_req.scope))?;
@@ -2724,7 +3002,6 @@ impl IdmServerProxyReadTransaction<'_> {
                 // - This prevents a malicious localhost client hijacking an existing localhost
                 // - consent that was granted.
                 (!o2rs.is_basic() && o2rs.is_loopback_uri_allowed(&auth_req.redirect_uri))
-                // Future - if we add DCR then we will always force TRUE here.
             )
             // AND
             &&
@@ -2787,6 +3064,7 @@ impl IdmServerProxyReadTransaction<'_> {
             };
 
             Ok(AuthoriseResponse::Permitted(AuthorisePermitSuccess {
+                issuer,
                 redirect_uri: auth_req.redirect_uri.clone(),
                 state: auth_req.state.clone(),
                 code,
@@ -2799,6 +3077,7 @@ impl IdmServerProxyReadTransaction<'_> {
             if auth_req.prompt.contains(&Prompt::None) {
                 debug!("prompt=none was requested, but consent is required, returning error");
                 return Ok(AuthoriseResponse::Reject(AuthoriseReject {
+                    issuer,
                     redirect_uri: auth_req.redirect_uri.clone(),
                     error: Oauth2Error::InteractionRequired,
                     state: auth_req.state.clone(),
@@ -2841,6 +3120,7 @@ impl IdmServerProxyReadTransaction<'_> {
             // This session handle is what we use in "permit" to generate the redirect.
 
             let consent_req = ConsentToken {
+                issuer,
                 client_id: auth_req.client_id.clone(),
                 client_uuid: o2rs.uuid,
                 ident_id: ident.get_event_origin_id(),
@@ -2884,7 +3164,7 @@ impl IdmServerProxyReadTransaction<'_> {
 
     #[instrument(level = "debug", skip_all)]
     pub fn check_oauth2_authorise_reject(
-        &self,
+        &mut self,
         ident: &Identity,
         consent_token: &str,
         ct: Duration,
@@ -2893,7 +3173,7 @@ impl IdmServerProxyReadTransaction<'_> {
     }
 
     fn check_oauth2_authorise_reject_inner(
-        &self,
+        &mut self,
         ident: &Identity,
         consent_token: &str,
         transaction: Option<Uuid>,
@@ -2945,7 +3225,7 @@ impl IdmServerProxyReadTransaction<'_> {
         }
 
         // Get the resource server config based on this client_id.
-        let _o2rs = self
+        let o2rs = self
             .oauth2rs
             .inner
             .rs_set_get(&consent_req.client_id)
@@ -2956,6 +3236,7 @@ impl IdmServerProxyReadTransaction<'_> {
 
         // All good, now confirm the rejection to the client application.
         Ok(AuthoriseReject {
+            issuer: consent_req.response_issuer(&mut self.qs_read, o2rs)?,
             redirect_uri: consent_req.redirect_uri,
             error: Oauth2Error::AccessDenied,
             state: consent_req.state,
@@ -3025,18 +3306,35 @@ impl IdmServerProxyReadTransaction<'_> {
             nbf,
             iat,
             jti,
-            client_id: _,
+            client_id: token_client_id,
             extensions:
                 OAuth2RFC9068TokenExtensions {
-                    auth_time: _,
+                    auth_time,
                     acr: _,
                     amr: _,
                     scope: scopes,
-                    nonce: _,
+                    nonce,
                     session_id,
                     parent_session_id,
                 },
         } = access_token;
+
+        if is_dynamic(&token_client_id) {
+            let o2rs = o2rs.clone();
+            let token = DynamicAccess {
+                client_id: token_client_id,
+                scopes,
+                session_id,
+                parent_session_id: parent_session_id.ok_or(Oauth2Error::InvalidRequest)?,
+                uuid: sub,
+                exp,
+                iat,
+                nbf,
+                nonce,
+                auth_time,
+            };
+            return self.introspect_dynamic(&o2rs, token, ct);
+        }
 
         // Has this token expired?
         if exp <= ct.as_secs() as i64 {
@@ -3195,7 +3493,12 @@ impl IdmServerProxyReadTransaction<'_> {
                     jti: session_id,
                 })
             }
-            Oauth2TokenType::Refresh { session_id, .. } => {
+            Oauth2TokenType::DynamicAccess(token) => {
+                let o2rs = o2rs.clone();
+                self.introspect_dynamic(&o2rs, token, ct)
+            }
+            Oauth2TokenType::Refresh { session_id, .. }
+            | Oauth2TokenType::DynamicRefresh(DynamicRefresh { session_id, .. }) => {
                 Ok(AccessTokenIntrospectResponse::inactive(session_id))
             }
         }
@@ -3251,6 +3554,10 @@ impl IdmServerProxyReadTransaction<'_> {
                     Oauth2Error::InvalidRequest
                 })
             })?;
+
+        if let Oauth2TokenType::DynamicAccess(token) = token {
+            return self.userinfo_dynamic(o2rs, token, ct);
+        }
 
         let Oauth2TokenType::Access {
             scopes,
@@ -3364,7 +3671,7 @@ impl IdmServerProxyReadTransaction<'_> {
             nbf,
             iat,
             jti: _,
-            client_id: _,
+            client_id: token_client_id,
             extensions:
                 OAuth2RFC9068TokenExtensions {
                     auth_time,
@@ -3376,6 +3683,23 @@ impl IdmServerProxyReadTransaction<'_> {
                     parent_session_id,
                 },
         } = access_token;
+
+        if is_dynamic(&token_client_id) {
+            let token = DynamicAccess {
+                client_id: token_client_id,
+                scopes,
+                session_id,
+                parent_session_id: parent_session_id.ok_or(Oauth2Error::InvalidToken)?,
+                uuid: sub,
+                exp,
+                iat,
+                nbf,
+                nonce,
+                auth_time,
+            };
+            return self.userinfo_dynamic(o2rs, token, ct);
+        }
+
         // Has this token expired?
         if exp <= ct.as_secs() as i64 {
             security_info!(?sub, "access token has expired, returning inactive");
@@ -3480,6 +3804,7 @@ impl IdmServerProxyReadTransaction<'_> {
             token_endpoint,
             jwks_uri,
             registration_endpoint: None,
+            authorization_response_iss_parameter_supported: None,
             scopes_supported,
             response_types_supported,
             response_modes_supported,
@@ -3572,6 +3897,7 @@ impl IdmServerProxyReadTransaction<'_> {
             userinfo_endpoint,
             jwks_uri,
             registration_endpoint: None,
+            authorization_response_iss_parameter_supported: None,
             scopes_supported,
             response_types_supported,
             response_modes_supported,
@@ -4386,7 +4712,7 @@ mod tests {
         client_authz: ClientAuthInfo,
         scopes: String,
     ) -> AccessTokenResponse {
-        let idms_prox_read = idms.proxy_read().await.unwrap();
+        let mut idms_prox_read = idms.proxy_read().await.unwrap();
 
         let pkce_secret = PkceS256Secret::default();
 
@@ -4412,6 +4738,7 @@ mod tests {
 
         // == Submit the token exchange code.
         let token_req: AccessTokenRequest = GrantTypeReq::AuthorizationCode {
+            resource: Vec::new(),
             code: permit_success.code,
             redirect_uri: Url::parse("https://demo.example.com/oauth2/result").unwrap(),
             code_verifier: Some(pkce_secret.to_verifier()),
@@ -4493,7 +4820,7 @@ mod tests {
         let (secret, _uat, ident, _) =
             setup_oauth2_resource_server_basic(idms, ct, true, false).await;
 
-        let idms_prox_read = idms.proxy_read().await.unwrap();
+        let mut idms_prox_read = idms.proxy_read().await.unwrap();
 
         // == Setup the authorisation request
         let pkce_secret = PkceS256Secret::default();
@@ -4526,6 +4853,7 @@ mod tests {
 
         let token_req = AccessTokenRequest {
             grant_type: GrantTypeReq::AuthorizationCode {
+                resource: Vec::new(),
                 code: permit_success.code,
                 redirect_uri: Url::parse("https://demo.example.com/oauth2/result").unwrap(),
                 code_verifier: Some(pkce_secret.to_verifier()),
@@ -4554,7 +4882,7 @@ mod tests {
         let ct = Duration::from_secs(TEST_CURRENT_TIME);
         let (_uat, ident, _) = setup_oauth2_resource_server_public(idms, ct).await;
 
-        let idms_prox_read = idms.proxy_read().await.unwrap();
+        let mut idms_prox_read = idms.proxy_read().await.unwrap();
 
         // Get an ident/uat for now.
 
@@ -4589,6 +4917,7 @@ mod tests {
 
         let token_req = AccessTokenRequest {
             grant_type: GrantTypeReq::AuthorizationCode {
+                resource: Vec::new(),
                 code: permit_success.code,
                 redirect_uri: Url::parse("https://demo.example.com/oauth2/result").unwrap(),
                 // From the first step.
@@ -4625,7 +4954,7 @@ mod tests {
         let (_idm_admin_uat, idm_admin_ident) = setup_idm_admin(idms, ct).await;
 
         // Need a uat from a user not in the group. Probs anonymous.
-        let idms_prox_read = idms.proxy_read().await.unwrap();
+        let mut idms_prox_read = idms.proxy_read().await.unwrap();
 
         let pkce_secret = PkceS256Secret::default();
 
@@ -4961,7 +5290,7 @@ mod tests {
 
         // Now start the test
 
-        let idms_prox_read = idms.proxy_read().await.unwrap();
+        let mut idms_prox_read = idms.proxy_read().await.unwrap();
 
         let pkce_secret = PkceS256Secret::default();
 
@@ -5038,7 +5367,7 @@ mod tests {
                 + Duration::from_secs(TEST_CURRENT_TIME + UAT_EXPIRE - 1),
         );
 
-        let idms_prox_read = idms.proxy_read().await.unwrap();
+        let mut idms_prox_read = idms.proxy_read().await.unwrap();
 
         // == Setup the authorisation request
         let pkce_secret = PkceS256Secret::default();
@@ -5070,6 +5399,7 @@ mod tests {
         // Invalid token exchange
         //  * invalid client_authz (not base64)
         let token_req: AccessTokenRequest = GrantTypeReq::AuthorizationCode {
+            resource: Vec::new(),
             code: permit_success.code.clone(),
             redirect_uri: Url::parse("https://demo.example.com/oauth2/result").unwrap(),
             code_verifier: code_verifier.clone(),
@@ -5136,6 +5466,7 @@ mod tests {
         //  * incorrect grant_type
         // No longer possible due to changes in json api
         let token_req: AccessTokenRequest = GrantTypeReq::AuthorizationCode {
+            resource: Vec::new(),
             grant_type: "INCORRECT GRANT TYPE".to_string(),
             code: permit_success.code.clone(),
             redirect_uri: Url::parse("https://demo.example.com/oauth2/result").unwrap(),
@@ -5153,6 +5484,7 @@ mod tests {
 
         //  * Incorrect redirect uri
         let token_req: AccessTokenRequest = GrantTypeReq::AuthorizationCode {
+            resource: Vec::new(),
             code: permit_success.code.clone(),
             redirect_uri: Url::parse("https://totes.not.sus.org/oauth2/result").unwrap(),
             code_verifier: code_verifier.clone(),
@@ -5167,6 +5499,7 @@ mod tests {
 
         //  * code verifier incorrect
         let token_req: AccessTokenRequest = GrantTypeReq::AuthorizationCode {
+            resource: Vec::new(),
             code: permit_success.code,
             redirect_uri: Url::parse("https://demo.example.com/oauth2/result").unwrap(),
             code_verifier: Some("12345".to_string()),
@@ -5191,7 +5524,7 @@ mod tests {
         let (secret, uat, ident, _) =
             setup_oauth2_resource_server_basic(idms, ct, true, false).await;
 
-        let idms_prox_read = idms.proxy_read().await.unwrap();
+        let mut idms_prox_read = idms.proxy_read().await.unwrap();
 
         // == Setup the authorisation request
         let pkce_secret = PkceS256Secret::default();
@@ -5252,6 +5585,7 @@ mod tests {
         // ⚠️  This is where we submit a different origin!
         let token_req = AccessTokenRequest {
             grant_type: GrantTypeReq::AuthorizationCode {
+                resource: Vec::new(),
                 code: permit_success.code,
                 redirect_uri,
                 code_verifier: Some(pkce_secret.to_verifier()),
@@ -5318,6 +5652,7 @@ mod tests {
         // ⚠️  This is where we submit a different origin!
         let token_req = AccessTokenRequest {
             grant_type: GrantTypeReq::AuthorizationCode {
+                resource: Vec::new(),
                 code: permit_success.code,
                 redirect_uri: Url::parse("app://cheese").unwrap(),
                 code_verifier: Some(pkce_secret.to_verifier()),
@@ -5350,7 +5685,7 @@ mod tests {
             setup_oauth2_resource_server_basic(idms, ct, true, false).await;
         let client_authz = ClientAuthInfo::encode_basic("test_resource_server", secret.as_str());
 
-        let idms_prox_read = idms.proxy_read().await.unwrap();
+        let mut idms_prox_read = idms.proxy_read().await.unwrap();
 
         // == Setup the authorisation request
         let pkce_secret = PkceS256Secret::default();
@@ -5375,6 +5710,7 @@ mod tests {
             .expect("Failed to perform OAuth2 permit");
 
         let token_req: AccessTokenRequest = GrantTypeReq::AuthorizationCode {
+            resource: Vec::new(),
             code: permit_success.code,
             redirect_uri: Url::parse("https://demo.example.com/oauth2/result").unwrap(),
             code_verifier: Some(pkce_secret.to_verifier()),
@@ -5448,7 +5784,7 @@ mod tests {
             setup_oauth2_resource_server_basic(idms, ct, true, false).await;
         let client_authz = ClientAuthInfo::encode_basic("test_resource_server", secret.as_str());
 
-        let idms_prox_read = idms.proxy_read().await.unwrap();
+        let mut idms_prox_read = idms.proxy_read().await.unwrap();
 
         // == Setup the authorisation request
         let pkce_secret = PkceS256Secret::default();
@@ -5475,6 +5811,7 @@ mod tests {
 
         // Assert that the consent was submitted
         let token_req: AccessTokenRequest = GrantTypeReq::AuthorizationCode {
+            resource: Vec::new(),
             code: permit_success.code,
             redirect_uri: Url::parse("https://demo.example.com/oauth2/result").unwrap(),
             code_verifier: Some(pkce_secret.to_verifier()),
@@ -5602,7 +5939,7 @@ mod tests {
             setup_oauth2_resource_server_basic(idms, ct, true, false).await;
         let client_authz = ClientAuthInfo::encode_basic("test_resource_server", secret.as_str());
 
-        let idms_prox_read = idms.proxy_read().await.unwrap();
+        let mut idms_prox_read = idms.proxy_read().await.unwrap();
 
         // == Setup the authorisation request
         let pkce_secret = PkceS256Secret::default();
@@ -5628,6 +5965,7 @@ mod tests {
             .expect("Failed to perform OAuth2 permit");
 
         let token_req: AccessTokenRequest = GrantTypeReq::AuthorizationCode {
+            resource: Vec::new(),
             code: permit_success.code,
             redirect_uri: Url::parse("https://demo.example.com/oauth2/result").unwrap(),
             code_verifier: Some(pkce_secret.to_verifier()),
@@ -5725,7 +6063,7 @@ mod tests {
                 .expect("Unable to process uat")
         };
 
-        let idms_prox_read = idms.proxy_read().await.unwrap();
+        let mut idms_prox_read = idms.proxy_read().await.unwrap();
         let redirect_uri = Url::parse("https://demo.example.com/oauth2/result").unwrap();
 
         let pkce_secret = PkceS256Secret::default();
@@ -6104,7 +6442,7 @@ mod tests {
             setup_oauth2_resource_server_basic(idms, ct, true, false).await;
         let client_authz = ClientAuthInfo::encode_basic("test_resource_server", secret.as_str());
 
-        let idms_prox_read = idms.proxy_read().await.unwrap();
+        let mut idms_prox_read = idms.proxy_read().await.unwrap();
 
         let pkce_secret = PkceS256Secret::default();
 
@@ -6130,6 +6468,7 @@ mod tests {
 
         // == Submit the token exchange code.
         let token_req: AccessTokenRequest = GrantTypeReq::AuthorizationCode {
+            resource: Vec::new(),
             code: permit_success.code,
             redirect_uri: Url::parse("https://demo.example.com/oauth2/result").unwrap(),
             code_verifier: Some(pkce_secret.to_verifier()),
@@ -6253,6 +6592,7 @@ mod tests {
         let mut idms_prox_write = idms.proxy_write(ct).await.unwrap();
 
         let token_req: AccessTokenRequest = GrantTypeReq::RefreshToken {
+            resource: Vec::new(),
             refresh_token,
             scope: None,
         }
@@ -6310,7 +6650,7 @@ mod tests {
             setup_oauth2_resource_server_basic(idms, ct, true, true).await;
         let client_authz = ClientAuthInfo::encode_basic("test_resource_server", secret.as_str());
 
-        let idms_prox_read = idms.proxy_read().await.unwrap();
+        let mut idms_prox_read = idms.proxy_read().await.unwrap();
 
         let pkce_secret = PkceS256Secret::default();
 
@@ -6336,6 +6676,7 @@ mod tests {
 
         // == Submit the token exchange code.
         let token_req: AccessTokenRequest = GrantTypeReq::AuthorizationCode {
+            resource: Vec::new(),
             code: permit_success.code,
             redirect_uri: Url::parse("https://demo.example.com/oauth2/result").unwrap(),
             code_verifier: Some(pkce_secret.to_verifier()),
@@ -6568,7 +6909,7 @@ mod tests {
 
         let client_authz = ClientAuthInfo::encode_basic("test_resource_server", secret.as_str());
 
-        let idms_prox_read = idms.proxy_read().await.unwrap();
+        let mut idms_prox_read = idms.proxy_read().await.unwrap();
 
         let pkce_secret = PkceS256Secret::default();
 
@@ -6594,6 +6935,7 @@ mod tests {
 
         // == Submit the token exchange code.
         let token_req: AccessTokenRequest = GrantTypeReq::AuthorizationCode {
+            resource: Vec::new(),
             code: permit_success.code,
             redirect_uri: Url::parse("https://demo.example.com/oauth2/result").unwrap(),
             code_verifier: Some(pkce_secret.to_verifier()),
@@ -6664,7 +7006,7 @@ mod tests {
         let (_secret, _uat, ident, _) =
             setup_oauth2_resource_server_basic(idms, ct, false, false).await;
 
-        let idms_prox_read = idms.proxy_read().await.unwrap();
+        let mut idms_prox_read = idms.proxy_read().await.unwrap();
 
         // == Setup the authorisation request
         let pkce_secret = PkceS256Secret::default();
@@ -6753,7 +7095,7 @@ mod tests {
 
         idms_prox_write.commit().expect("failed to commit");
 
-        let idms_prox_read = idms.proxy_read().await.unwrap();
+        let mut idms_prox_read = idms.proxy_read().await.unwrap();
         // The public key url should offer an rs key
         // discovery should offer RS256
         let discovery = idms_prox_read
@@ -6808,6 +7150,7 @@ mod tests {
         // == Submit the token exchange code.
         let token_req = AccessTokenRequest {
             grant_type: GrantTypeReq::AuthorizationCode {
+                resource: Vec::new(),
                 code: permit_success.code,
                 redirect_uri: Url::parse("https://demo.example.com/oauth2/result").unwrap(),
                 code_verifier: Some(pkce_secret.to_verifier()),
@@ -6855,7 +7198,7 @@ mod tests {
         let (_secret, uat, ident, _) =
             setup_oauth2_resource_server_basic(idms, ct, true, false).await;
 
-        let idms_prox_read = idms.proxy_read().await.unwrap();
+        let mut idms_prox_read = idms.proxy_read().await.unwrap();
 
         let pkce_secret = PkceS256Secret::default();
 
@@ -7058,7 +7401,7 @@ mod tests {
         // Assert there are no consent maps yet.
         assert!(ident.get_oauth2_consent_scopes(o2rs_uuid).is_none());
 
-        let idms_prox_read = idms.proxy_read().await.unwrap();
+        let mut idms_prox_read = idms.proxy_read().await.unwrap();
 
         let pkce_secret = PkceS256Secret::default();
         let consent_request = good_authorisation_request!(
@@ -7144,7 +7487,7 @@ mod tests {
         let (secret, _uat, ident, _) =
             setup_oauth2_resource_server_basic(idms, ct, false, false).await;
 
-        let idms_prox_read = idms.proxy_read().await.unwrap();
+        let mut idms_prox_read = idms.proxy_read().await.unwrap();
 
         // Get an ident/uat for now.
 
@@ -7193,6 +7536,7 @@ mod tests {
         // has NO code challenge present.
         let token_req = AccessTokenRequest {
             grant_type: GrantTypeReq::AuthorizationCode {
+                resource: Vec::new(),
                 code: permit_success.code,
                 redirect_uri: Url::parse("https://demo.example.com/oauth2/result").unwrap(),
                 code_verifier: Some(pkce_secret.to_verifier()),
@@ -7225,7 +7569,7 @@ mod tests {
         let (secret, _uat, ident, _) =
             setup_oauth2_resource_server_basic(idms, ct, false, false).await;
 
-        let idms_prox_read = idms.proxy_read().await.unwrap();
+        let mut idms_prox_read = idms.proxy_read().await.unwrap();
 
         // Get an ident/uat for now.
 
@@ -7285,6 +7629,7 @@ mod tests {
         // NOTE the url is http again
         let token_req = AccessTokenRequest {
             grant_type: GrantTypeReq::AuthorizationCode {
+                resource: Vec::new(),
                 code: permit_success.code,
                 redirect_uri: Url::parse("http://demo.example.com/oauth2/result").unwrap(),
                 code_verifier: Some(pkce_secret.to_verifier()),
@@ -7315,7 +7660,7 @@ mod tests {
             setup_oauth2_resource_server_basic(idms, ct, true, false).await;
         let client_authz = ClientAuthInfo::encode_basic("test_resource_server", secret.as_str());
 
-        let idms_prox_read = idms.proxy_read().await.unwrap();
+        let mut idms_prox_read = idms.proxy_read().await.unwrap();
 
         // == Setup the authorisation request
         let pkce_secret = PkceS256Secret::default();
@@ -7341,6 +7686,7 @@ mod tests {
             .expect("Failed to perform OAuth2 permit");
 
         let token_req: AccessTokenRequest = GrantTypeReq::AuthorizationCode {
+            resource: Vec::new(),
             code: permit_success.code,
             redirect_uri: Url::parse("https://demo.example.com/oauth2/result").unwrap(),
             code_verifier: Some(pkce_secret.to_verifier()),
@@ -7381,6 +7727,7 @@ mod tests {
             .clone();
 
         let token_req: AccessTokenRequest = GrantTypeReq::RefreshToken {
+            resource: Vec::new(),
             refresh_token,
             scope: None,
         }
@@ -7418,10 +7765,14 @@ mod tests {
 
         let refresh_exp = match reflected_token {
             Oauth2TokenType::Refresh { exp, .. } => exp,
-            Oauth2TokenType::Access { .. } | Oauth2TokenType::ClientAccess { .. } => unreachable!(),
+            Oauth2TokenType::Access { .. }
+            | Oauth2TokenType::ClientAccess { .. }
+            | Oauth2TokenType::DynamicAccess(_)
+            | Oauth2TokenType::DynamicRefresh(_) => unreachable!(),
         };
 
         let token_req: AccessTokenRequest = GrantTypeReq::RefreshToken {
+            resource: Vec::new(),
             refresh_token,
             scope: None,
         }
@@ -7497,6 +7848,7 @@ mod tests {
             .clone();
 
         let token_req: AccessTokenRequest = GrantTypeReq::RefreshToken {
+            resource: Vec::new(),
             refresh_token,
             scope: None,
         }
@@ -7545,6 +7897,7 @@ mod tests {
             .clone();
 
         let token_req: AccessTokenRequest = GrantTypeReq::RefreshToken {
+            resource: Vec::new(),
             refresh_token,
             scope: None,
         }
@@ -7595,6 +7948,7 @@ mod tests {
             .clone();
 
         let token_req: AccessTokenRequest = GrantTypeReq::RefreshToken {
+            resource: Vec::new(),
             refresh_token,
             scope: None,
         }
@@ -7635,6 +7989,7 @@ mod tests {
             .clone();
 
         let token_req: AccessTokenRequest = GrantTypeReq::RefreshToken {
+            resource: Vec::new(),
             refresh_token,
             scope: None,
         }
@@ -7672,6 +8027,7 @@ mod tests {
             .clone();
 
         let token_req: AccessTokenRequest = GrantTypeReq::RefreshToken {
+            resource: Vec::new(),
             refresh_token,
             scope: Some(btreeset!["invalid_scope".to_string()]),
         }
@@ -7711,6 +8067,7 @@ mod tests {
             .clone();
 
         let token_req: AccessTokenRequest = GrantTypeReq::RefreshToken {
+            resource: Vec::new(),
             refresh_token,
             scope: None,
         }
@@ -7733,6 +8090,7 @@ mod tests {
             .clone();
 
         let token_req: AccessTokenRequest = GrantTypeReq::RefreshToken {
+            resource: Vec::new(),
             refresh_token,
             scope: None,
         }
@@ -7789,6 +8147,7 @@ mod tests {
             .clone();
 
         let token_req: AccessTokenRequest = GrantTypeReq::RefreshToken {
+            resource: Vec::new(),
             refresh_token,
             scope: None,
         }
@@ -7813,6 +8172,7 @@ mod tests {
             .clone();
 
         let token_req: AccessTokenRequest = GrantTypeReq::RefreshToken {
+            resource: Vec::new(),
             refresh_token,
             scope: None,
         }
@@ -7861,6 +8221,7 @@ mod tests {
 
         // Should be the same scopes as initial.
         let token_req: AccessTokenRequest = GrantTypeReq::RefreshToken {
+            resource: Vec::new(),
             refresh_token,
             scope: None,
         }
@@ -7880,6 +8241,7 @@ mod tests {
 
         // Now the scopes can be constrained.
         let token_req: AccessTokenRequest = GrantTypeReq::RefreshToken {
+            resource: Vec::new(),
             refresh_token,
             scope: Some(["openid".to_string()].into()),
         }
@@ -7902,6 +8264,7 @@ mod tests {
 
         // No scope request still issues the constrained values.
         let token_req: AccessTokenRequest = GrantTypeReq::RefreshToken {
+            resource: Vec::new(),
             refresh_token,
             scope: None,
         }
@@ -7922,6 +8285,7 @@ mod tests {
 
         // We can't now extend back to the initial scopes.
         let token_req: AccessTokenRequest = GrantTypeReq::RefreshToken {
+            resource: Vec::new(),
             refresh_token,
             scope: Some(initial_scopes),
         }
@@ -8051,7 +8415,7 @@ mod tests {
         // Claim maps setup, lets go.
         let client_authz = ClientAuthInfo::encode_basic("test_resource_server", secret.as_str());
 
-        let idms_prox_read = idms.proxy_read().await.unwrap();
+        let mut idms_prox_read = idms.proxy_read().await.unwrap();
 
         let pkce_secret = PkceS256Secret::default();
 
@@ -8077,6 +8441,7 @@ mod tests {
 
         // == Submit the token exchange code.
         let token_req: AccessTokenRequest = GrantTypeReq::AuthorizationCode {
+            resource: Vec::new(),
             code: permit_success.code,
             redirect_uri: Url::parse("https://demo.example.com/oauth2/result").unwrap(),
             code_verifier: Some(pkce_secret.to_verifier()),
@@ -8260,7 +8625,7 @@ mod tests {
 
         assert!(idms_prox_write.commit().is_ok());
 
-        let idms_prox_read = idms.proxy_read().await.unwrap();
+        let mut idms_prox_read = idms.proxy_read().await.unwrap();
 
         // == Setup the authorisation request
         let pkce_secret = PkceS256Secret::default();
@@ -8306,6 +8671,7 @@ mod tests {
         // == Submit the token exchange code.
         let token_req = AccessTokenRequest {
             grant_type: GrantTypeReq::AuthorizationCode {
+                resource: Vec::new(),
                 code: permit_success.code,
                 redirect_uri,
                 code_verifier: Some(pkce_secret.to_verifier()),
@@ -8745,7 +9111,7 @@ mod tests {
         let (_secret, _uat, ident, _) =
             setup_oauth2_resource_server_basic(idms, ct, true, false).await;
 
-        let idms_prox_read = idms.proxy_read().await.unwrap();
+        let mut idms_prox_read = idms.proxy_read().await.unwrap();
 
         // == Setup the authorisation request
         let pkce_secret = PkceS256Secret::default();
@@ -8809,7 +9175,7 @@ mod tests {
         // Assert there are no consent maps yet so consent should be required if not disabled
         assert!(ident.get_oauth2_consent_scopes(o2rs_uuid).is_none());
 
-        let idms_prox_read = idms.proxy_read().await.unwrap();
+        let mut idms_prox_read = idms.proxy_read().await.unwrap();
 
         let pkce_secret = PkceS256Secret::default();
         let consent_request = good_authorisation_request!(
@@ -8856,7 +9222,7 @@ mod tests {
         uat: &UserAuthToken,
         ct: Duration,
     ) -> Identity {
-        let idms_prox_read = idms.proxy_read().await.unwrap();
+        let mut idms_prox_read = idms.proxy_read().await.unwrap();
 
         let pkce_secret = PkceS256Secret::default();
         let consent_request = good_authorisation_request!(
@@ -8897,7 +9263,7 @@ mod tests {
         let (_secret, _uat, ident, _) =
             setup_oauth2_resource_server_basic(idms, ct, true, false).await;
 
-        let idms_prox_read = idms.proxy_read().await.unwrap();
+        let mut idms_prox_read = idms.proxy_read().await.unwrap();
         let pkce_secret = PkceS256Secret::default();
 
         let auth_req_ctx = AuthorisationRequestContext { resumed: false };
@@ -8941,7 +9307,7 @@ mod tests {
         let (_secret, _uat, ident, _) =
             setup_oauth2_resource_server_basic(idms, ct, true, false).await;
 
-        let idms_prox_read = idms.proxy_read().await.unwrap();
+        let mut idms_prox_read = idms.proxy_read().await.unwrap();
         let pkce_secret = PkceS256Secret::default();
 
         let auth_req_ctx = AuthorisationRequestContext { resumed: false };
@@ -8977,7 +9343,7 @@ mod tests {
         let (_secret, _uat, _ident, _) =
             setup_oauth2_resource_server_basic(idms, ct, true, false).await;
 
-        let idms_prox_read = idms.proxy_read().await.unwrap();
+        let mut idms_prox_read = idms.proxy_read().await.unwrap();
         let pkce_secret = PkceS256Secret::default();
 
         let auth_req_ctx = AuthorisationRequestContext { resumed: false };
@@ -9013,7 +9379,7 @@ mod tests {
         let (_secret, _uat, ident, _) =
             setup_oauth2_resource_server_basic(idms, ct, true, false).await;
 
-        let idms_prox_read = idms.proxy_read().await.unwrap();
+        let mut idms_prox_read = idms.proxy_read().await.unwrap();
         let pkce_secret = PkceS256Secret::default();
 
         let auth_req_ctx = AuthorisationRequestContext { resumed: false };
@@ -9053,7 +9419,7 @@ mod tests {
         let ident = grant_consent_for_identity(idms, &ident, &uat, ct).await;
 
         // Now issue a prompt=none request - should succeed silently.
-        let idms_prox_read = idms.proxy_read().await.unwrap();
+        let mut idms_prox_read = idms.proxy_read().await.unwrap();
         let pkce_secret = PkceS256Secret::default();
 
         let auth_req_ctx = AuthorisationRequestContext { resumed: false };
@@ -9086,7 +9452,7 @@ mod tests {
         let (_secret, _uat, ident, _) =
             setup_oauth2_resource_server_basic(idms, ct, true, false).await;
 
-        let idms_prox_read = idms.proxy_read().await.unwrap();
+        let mut idms_prox_read = idms.proxy_read().await.unwrap();
         let pkce_secret = PkceS256Secret::default();
 
         let auth_req_ctx = AuthorisationRequestContext { resumed: false };

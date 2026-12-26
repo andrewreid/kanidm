@@ -335,6 +335,42 @@ impl AuthRequest {
     }
 }
 
+/// The bearer API preserves the manual-only client's response contract on both rejection paths.
+#[kanidmd_testkit::test(role = ServerRole::WriteReplica)]
+async fn test_authorise_manual_legacy_rejection(rsclient: &KanidmClient) {
+    let browser = Browser::new(rsclient);
+    setup(rsclient).await;
+    let bearer = browser
+        .cookie_login(NOT_ADMIN_TEST_USERNAME, NOT_ADMIN_TEST_PASSWORD)
+        .await;
+    let bearer = bearer.strip_prefix("bearer=").expect("Missing bearer");
+    let get = |path: &str| browser.bare(Method::GET, path, None).bearer_auth(bearer);
+    let request = AuthRequest::new();
+    let response = get(&request.path()).send().await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body: Value = response.json().await.unwrap();
+    let consent = body["ConsentRequested"]["consent_token"].as_str().unwrap();
+    let rejected = get("/oauth2/authorise/reject")
+        .query(&[("token", consent)])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(rejected.status(), StatusCode::OK);
+    let silent = get(&request.set("prompt", "none").path())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(silent.status(), StatusCode::FOUND);
+    for (response, error) in [
+        (rejected, "access_denied"),
+        (silent, "interaction_required"),
+    ] {
+        let uri = returned(response.headers()["location"].to_str().unwrap());
+        assert_rejected(&uri, error);
+        assert!(!uri.query_pairs().any(|(name, _)| name == "iss"));
+    }
+}
+
 /// The consent step tells the user which address the application will receive.
 #[kanidmd_testkit::test(role = ServerRole::WriteReplica)]
 async fn test_authorise_consent_email(rsclient: &KanidmClient) {
@@ -457,6 +493,13 @@ async fn test_authorise_permit(rsclient: &KanidmClient) {
         .build()
         .expect("Failed to build client")
         .post(rsclient.make_url("/oauth2/token"))
+        // An unsupported extension remains ignored for this manually configured
+        // client, including duplicate and non-UTF-8 proof fields.
+        .header("DPoP", "invalid-proof")
+        .header(
+            "dpop",
+            reqwest::header::HeaderValue::from_bytes(&[0xff]).unwrap(),
+        )
         .basic_auth(TEST_INTEGRATION_RS_ID, client_secret)
         .form(&[
             ("grant_type", "authorization_code"),

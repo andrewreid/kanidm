@@ -5,7 +5,10 @@ use crate::{
     schema::manifest::{DomainSchemaManifest, DOMAIN_SCHEMA_MANIFEST_LEVEL},
     server::{ChangeFlag, ServerPhase},
 };
-use std::{collections::BTreeSet, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 impl QueryServerWriteTransaction<'_> {
     // Apply the state changes if they are valid.
@@ -13,6 +16,7 @@ impl QueryServerWriteTransaction<'_> {
     fn consumer_incremental_apply_entries(
         &mut self,
         ctx_entries: Vec<ReplIncrementalEntryV1>,
+        supplied: &BTreeSet<Cid>,
     ) -> Result<bool, OperationError> {
         // trace!(?ctx_entries);
 
@@ -29,6 +33,15 @@ impl QueryServerWriteTransaction<'_> {
          *  it correctly. This takes an extra backend interface that prepares the
          *  entry stubs for us.
          */
+
+        let incoming_dynamic_eligibility: BTreeMap<_, _> = ctx_entries
+            .iter()
+            .filter_map(|entry| {
+                entry
+                    .dynamic_eligibility_state()
+                    .map(|state| (entry.uuid, state))
+            })
+            .collect();
 
         // I think we need to rehydrate all the repl content to a partial
         // entry. This way all the types are consistent and ready.
@@ -187,7 +200,7 @@ impl QueryServerWriteTransaction<'_> {
         // incremental_apply here handles both the creations and the update processes to ensure that
         // everything is updated in a single consistent operation.
         self.be_txn
-            .incremental_apply(&all_updates_valid, conflict_create)
+            .incremental_apply(&all_updates_valid, conflict_create, supplied)
             .map_err(|e| {
                 admin_error!("betxn create failure {:?}", e);
                 e
@@ -239,6 +252,8 @@ impl QueryServerWriteTransaction<'_> {
             error!("Operation failed (post_repl_incremental plugin), {:?}", e);
             e
         })?;
+
+        self.track_dynamic_eligibility_joins(&pre_cand, &cand, &incoming_dynamic_eligibility);
 
         self.changed_uuid.extend(cand.iter().map(|e| e.get_uuid()));
 
@@ -465,13 +480,27 @@ impl QueryServerWriteTransaction<'_> {
 
         debug!(?ctx_ranges);
 
+        // A range starting at zero can span changes the supplier has trimmed.
+        // Only the advertised anchors and upper bound identify supplied CIDs.
+        // The lower bound is the consumer's existing cursor.
+        let supplied = ctx_ranges
+            .iter()
+            .flat_map(|(server, range)| {
+                range
+                    .anchors
+                    .iter()
+                    .chain([&range.ts_max])
+                    .map(move |ts| Cid::new(*server, *ts))
+            })
+            .collect();
+
         if ctx_domain_version < DOMAIN_LEVEL_1_11 {
             // Schema is an in memory property attached to domain level from 1_11, and so the meta entries
             // will trigger the schema to reload if required.
             debug!("Applying {} schema entries", ctx_schema_entries.len());
             // Apply the schema entries first.
             let schema_changed = self
-                .consumer_incremental_apply_entries(ctx_schema_entries)
+                .consumer_incremental_apply_entries(ctx_schema_entries, &supplied)
                 .inspect_err(|err| {
                     error!(?err, "Failed to apply incremental schema entries");
                 })?;
@@ -493,7 +522,7 @@ impl QueryServerWriteTransaction<'_> {
         debug!("Applying {} meta entries", ctx_meta_entries.len());
         // Apply meta entries now.
         let meta_changed = self
-            .consumer_incremental_apply_entries(ctx_meta_entries)
+            .consumer_incremental_apply_entries(ctx_meta_entries, &supplied)
             .inspect_err(|err| {
                 error!(?err, "Failed to apply incremental meta entries");
             })?;
@@ -513,7 +542,7 @@ impl QueryServerWriteTransaction<'_> {
 
         debug!("Applying {} context entries", ctx_entries.len());
         // Update all other entries now.
-        self.consumer_incremental_apply_entries(ctx_entries)
+        self.consumer_incremental_apply_entries(ctx_entries, &supplied)
             .inspect_err(|err| {
                 error!(?err, "Failed to apply incremental meta entries");
             })?;

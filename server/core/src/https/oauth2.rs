@@ -5,13 +5,13 @@ use crate::config::ServerRole;
 use crate::https::extractors::{AuthorisationHeaders, VerifiedClientInformation};
 use axum::{
     body::Body,
-    extract::{Path, Query, State},
+    extract::{Path, Query, RawQuery, State},
     http::{
         header::{
-            ACCESS_CONTROL_ALLOW_HEADERS, ACCESS_CONTROL_ALLOW_ORIGIN, CONTENT_TYPE, LOCATION,
-            WWW_AUTHENTICATE,
+            ACCESS_CONTROL_ALLOW_HEADERS, ACCESS_CONTROL_ALLOW_ORIGIN,
+            ACCESS_CONTROL_EXPOSE_HEADERS, CONTENT_TYPE, LOCATION, WWW_AUTHENTICATE,
         },
-        HeaderValue, StatusCode,
+        HeaderMap, HeaderValue, StatusCode,
     },
     middleware::from_fn,
     response::{IntoResponse, Response},
@@ -24,10 +24,11 @@ use kanidm_proto::{
         uri::{OAUTH2_AUTHORISE, OAUTH2_AUTHORISE_PERMIT, OAUTH2_AUTHORISE_REJECT},
         APPLICATION_JSON,
     },
-    oauth2::AuthorisationResponse,
+    oauth2::{AuthorisationResponse, DpopJktCapture},
 };
 use kanidmd_lib::{
     idm::oauth2::{
+        dynamic::{admin::Introspection, is_dynamic, TokenEndpointError},
         AccessTokenIntrospectRequest, AccessTokenRequest, AuthorisationRequest,
         AuthorisationRequestContext, AuthoriseResponse, ErrorResponse, Oauth2Error,
         TokenRevokeRequest,
@@ -46,6 +47,123 @@ use uri::OAUTH2_AUTHORISE_DEVICE;
 use uri::{OAUTH2_TOKEN_ENDPOINT, OAUTH2_TOKEN_INTROSPECT_ENDPOINT, OAUTH2_TOKEN_REVOKE_ENDPOINT};
 
 // == Oauth2 Configuration Endpoints ==
+
+/// Capture only the extension's shape here. Its meaning belongs to the service
+/// after registration verification. Bound retained strings before signing a
+/// browser transaction; an oversized value remains an invalid, ignored extension
+/// for manual and legacy clients.
+#[derive(Default)]
+struct JktCapture {
+    value: Option<DpopJktCapture>,
+}
+
+impl JktCapture {
+    fn member(&mut self, value: Option<&str>) {
+        if value == Some("") {
+            return;
+        }
+        self.value = Some(if self.value.is_some() {
+            DpopJktCapture::Duplicate
+        } else {
+            match value {
+                Some(value) if value.len() <= 43 => DpopJktCapture::Single(value.to_string()),
+                _ => DpopJktCapture::Invalid,
+            }
+        });
+    }
+
+    fn finish(self) -> DpopJktCapture {
+        self.value.unwrap_or(DpopJktCapture::Absent)
+    }
+}
+
+pub(crate) fn authorisation_query_capture(raw: Option<&str>) -> DpopJktCapture {
+    let pairs = match serde_urlencoded::from_str::<Vec<(String, String)>>(raw.unwrap_or_default()) {
+        Ok(pairs) => pairs,
+        Err(_) => return DpopJktCapture::Invalid,
+    };
+    let mut capture = JktCapture::default();
+    for (key, value) in pairs {
+        if key == "dpop_jkt" {
+            capture.member(Some(&value));
+        }
+    }
+    capture.finish()
+}
+
+/// A JSON sidecar, leaving the ordinary request deserializer in control of all
+/// other parameters, including its duplicate-field and type errors.
+pub(crate) struct CapturedAuthorisationRequest {
+    request: AuthorisationRequest,
+    capture: DpopJktCapture,
+}
+
+impl<'de> Deserialize<'de> for CapturedAuthorisationRequest {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Visitor;
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = CapturedAuthorisationRequest;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+                formatter.write_str("an authorisation request")
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                map: A,
+            ) -> Result<Self::Value, A::Error> {
+                let mut capture = JktCapture::default();
+                let request = AuthorisationRequest::deserialize(
+                    serde::de::value::MapAccessDeserializer::new(CaptureMap {
+                        map,
+                        capture: &mut capture,
+                        is_jkt: false,
+                    }),
+                )?;
+                Ok(CapturedAuthorisationRequest {
+                    request,
+                    capture: capture.finish(),
+                })
+            }
+        }
+        deserializer.deserialize_map(Visitor)
+    }
+}
+
+struct CaptureMap<'a, A> {
+    map: A,
+    capture: &'a mut JktCapture,
+    is_jkt: bool,
+}
+
+impl<'de, A: serde::de::MapAccess<'de>> serde::de::MapAccess<'de> for CaptureMap<'_, A> {
+    type Error = A::Error;
+
+    fn next_key_seed<K: serde::de::DeserializeSeed<'de>>(
+        &mut self,
+        seed: K,
+    ) -> Result<Option<K::Value>, Self::Error> {
+        let Some(key) = self.map.next_key::<String>()? else {
+            return Ok(None);
+        };
+        self.is_jkt = key == "dpop_jkt";
+        seed.deserialize(serde::de::value::StringDeserializer::<A::Error>::new(key))
+            .map(Some)
+    }
+
+    fn next_value_seed<V: serde::de::DeserializeSeed<'de>>(
+        &mut self,
+        seed: V,
+    ) -> Result<V::Value, Self::Error> {
+        if self.is_jkt {
+            let value = self.map.next_value::<serde_json::Value>()?;
+            self.capture.member(value.as_str());
+            seed.deserialize(value).map_err(serde::de::Error::custom)
+        } else {
+            self.map.next_value_seed(seed)
+        }
+    }
+}
 
 /// Get a filter matching a given OAuth2 Resource Server, by its name or UUID. No name has the form of
 /// a UUID.
@@ -156,16 +274,22 @@ pub(crate) async fn oauth2_image_get(
 //  valid Kanidm instance in the topology can handle these request.
 //
 
-#[instrument(level = "debug", skip(state, kopid))]
+#[instrument(level = "debug", skip(state, kopid, auth_req))]
 pub async fn oauth2_authorise_post(
     State(state): State<ServerState>,
     Extension(kopid): Extension<KOpId>,
     AuthorisationHeaders(client_auth_info): AuthorisationHeaders,
-    Json(auth_req): Json<AuthorisationRequest>,
+    Json(auth_req): Json<CapturedAuthorisationRequest>,
 ) -> impl IntoResponse {
-    let mut res = oauth2_authorise(state, auth_req, kopid, client_auth_info)
-        .await
-        .into_response();
+    let mut res = oauth2_authorise(
+        state,
+        auth_req.request,
+        auth_req.capture,
+        kopid,
+        client_auth_info,
+    )
+    .await
+    .into_response();
     if res.status() == StatusCode::FOUND {
         // in post, we need the redirect not to be issued, so we mask 302 to 200
         *res.status_mut() = StatusCode::OK;
@@ -173,31 +297,66 @@ pub async fn oauth2_authorise_post(
     res
 }
 
-#[instrument(level = "debug", skip(state, kopid))]
+#[instrument(level = "debug", skip(state, kopid, auth_req, raw))]
 pub async fn oauth2_authorise_get(
     State(state): State<ServerState>,
     Extension(kopid): Extension<KOpId>,
     AuthorisationHeaders(client_auth_info): AuthorisationHeaders,
     Query(auth_req): Query<AuthorisationRequest>,
+    RawQuery(raw): RawQuery,
 ) -> impl IntoResponse {
     // Start the oauth2 authorisation flow to present to the user.
-    oauth2_authorise(state, auth_req, kopid, client_auth_info).await
+    let capture = authorisation_query_capture(raw.as_deref());
+    oauth2_authorise(state, auth_req, capture, kopid, client_auth_info).await
 }
 
 async fn oauth2_authorise(
     state: ServerState,
     auth_req: AuthorisationRequest,
+    capture: DpopJktCapture,
     kopid: KOpId,
     client_auth_info: ClientAuthInfo,
 ) -> impl IntoResponse {
     let auth_req_ctx = AuthorisationRequestContext::default();
 
-    let res: Result<AuthoriseResponse, Oauth2Error> = state
-        .qe_r_ref
-        .handle_oauth2_authorise(client_auth_info, auth_req, auth_req_ctx, kopid.eventid)
-        .await;
+    let res: Result<AuthoriseResponse, Oauth2Error> = if is_dynamic(&auth_req.client_id) {
+        state
+            .qe_r_ref
+            .handle_oauth2_dynamic_authorise(
+                client_auth_info,
+                auth_req,
+                Some(capture),
+                kopid.eventid,
+            )
+            .await
+    } else {
+        state
+            .qe_r_ref
+            .handle_oauth2_authorise(client_auth_info, auth_req, auth_req_ctx, kopid.eventid)
+            .await
+    };
 
     match res {
+        Ok(AuthoriseResponse::DynamicConsentRequested {
+            service_name,
+            unverified_label,
+            registration,
+            account,
+            scopes,
+            pii_scopes,
+            background_access,
+            consent_token,
+        }) => Json(AuthorisationResponse::DynamicConsentRequested {
+            service_name,
+            unverified_label,
+            registration,
+            account,
+            scopes,
+            pii_scopes,
+            background_access,
+            consent_token,
+        })
+        .into_response(),
         Ok(AuthoriseResponse::ConsentRequested {
             client_name,
             scopes,
@@ -278,6 +437,9 @@ async fn oauth2_authorise(
                 .body(Body::empty())
                 .unwrap()
         }
+        Err(Oauth2Error::TemporarilyUnavailable) => {
+            WebError::OAuth2(Oauth2Error::TemporarilyUnavailable).into_response()
+        }
         Err(Oauth2Error::AccessDenied) => {
             // If scopes are not available for this account.
             #[allow(clippy::expect_used)]
@@ -341,7 +503,13 @@ pub async fn oauth2_authorise_permit_get(
     AuthorisationHeaders(client_auth_info): AuthorisationHeaders,
 ) -> impl IntoResponse {
     // When this is called, this indicates consent to proceed from the user.
-    oauth2_authorise_permit(state, token.token, kopid, client_auth_info).await
+    if is_dynamic(&token.token) {
+        // Following a link isn't consent.
+        return StatusCode::METHOD_NOT_ALLOWED.into_response();
+    }
+    oauth2_authorise_permit(state, token.token, kopid, client_auth_info)
+        .await
+        .into_response()
 }
 
 async fn oauth2_authorise_permit(
@@ -350,10 +518,17 @@ async fn oauth2_authorise_permit(
     kopid: KOpId,
     client_auth_info: ClientAuthInfo,
 ) -> impl IntoResponse {
-    let res = state
-        .qe_w_ref
-        .handle_oauth2_authorise_permit(client_auth_info, consent_req, kopid.eventid)
-        .await;
+    let res = if is_dynamic(&consent_req) {
+        state
+            .qe_w_ref
+            .handle_oauth2_dynamic_permit(client_auth_info, consent_req, kopid.eventid)
+            .await
+    } else {
+        state
+            .qe_w_ref
+            .handle_oauth2_authorise_permit(client_auth_info, consent_req, kopid.eventid)
+            .await
+    };
 
     match res {
         Ok(success) => {
@@ -374,7 +549,7 @@ async fn oauth2_authorise_permit(
         }
         Err(err) => {
             match err {
-                OperationError::NotAuthenticated => {
+                OperationError::NotAuthenticated | OperationError::TemporarilyUnavailable => {
                     WebError::from(err).response_with_access_control_origin_header()
                 }
                 _ => {
@@ -396,6 +571,26 @@ async fn oauth2_authorise_permit(
             }
         }
     }
+}
+
+fn rejection_response(redirect_uri: &url::Url, has_issuer: bool) -> Response<Body> {
+    // Issuers advertising RFC 9207 must send the user agent back with the error.
+    // Manual-only clients retain the legacy 200 response with a Location header.
+    let status = if has_issuer {
+        StatusCode::FOUND
+    } else {
+        StatusCode::OK
+    };
+    #[allow(clippy::expect_used)]
+    Response::builder()
+        .status(status)
+        .header(LOCATION, redirect_uri.as_str())
+        .header(
+            ACCESS_CONTROL_ALLOW_ORIGIN,
+            redirect_uri.origin().ascii_serialization(),
+        )
+        .body(Body::empty())
+        .expect("Failed to generate rejection response")
 }
 
 // When this is called, this indicates the user has REJECTED the intent to proceed.
@@ -429,26 +624,20 @@ async fn oauth2_authorise_reject(
     // Need to go back to the redir_uri
     // For this, we'll need to lookup where to go.
 
-    let res = state
-        .qe_r_ref
-        .handle_oauth2_authorise_reject(client_auth_info, consent_req, kopid.eventid)
-        .await;
+    let res = if is_dynamic(&consent_req) {
+        state
+            .qe_r_ref
+            .handle_oauth2_dynamic_reject(client_auth_info, consent_req, kopid.eventid)
+            .await
+    } else {
+        state
+            .qe_r_ref
+            .handle_oauth2_authorise_reject(client_auth_info, consent_req, kopid.eventid)
+            .await
+    };
 
     match res {
-        Ok(reject) => {
-            let redirect_uri = reject.build_redirect_uri();
-
-            #[allow(clippy::unwrap_used)]
-            Response::builder()
-                .header(LOCATION, redirect_uri.as_str())
-                .header(
-                    ACCESS_CONTROL_ALLOW_ORIGIN,
-                    redirect_uri.origin().ascii_serialization(),
-                )
-                .body(Body::empty())
-                .unwrap()
-            // I think the client server needs this
-        }
+        Ok(reject) => rejection_response(&reject.build_redirect_uri(), reject.has_issuer()),
         Err(err) => {
             match err {
                 OperationError::NotAuthenticated => {
@@ -471,32 +660,291 @@ async fn oauth2_authorise_reject(
     }
 }
 
+/// Keep repeated RFC 8707 indicators instead of letting the ordinary form
+/// decoder reject duplicates or discard an unknown grant parameter. Existing
+/// single-valued grant parameters retain the ordinary decoder's checks.
+fn parse_access_token_request(
+    mut form: Vec<(String, String)>,
+) -> Result<AccessTokenRequest, Oauth2Error> {
+    let collect_resources = form.iter().any(|(key, value)| {
+        key == "grant_type" && matches!(value.as_str(), "authorization_code" | "refresh_token")
+    });
+    let mut resources = Vec::new();
+    if collect_resources {
+        form.retain(|(key, value)| {
+            if key == "resource" {
+                resources.push(value.clone());
+                false
+            } else {
+                true
+            }
+        });
+    }
+    let encoded = serde_urlencoded::to_string(form).map_err(|_| Oauth2Error::InvalidRequest)?;
+    let mut request: AccessTokenRequest =
+        serde_urlencoded::from_str(&encoded).map_err(|_| Oauth2Error::InvalidRequest)?;
+    match &mut request.grant_type {
+        kanidm_proto::oauth2::GrantTypeReq::AuthorizationCode { resource, .. }
+        | kanidm_proto::oauth2::GrantTypeReq::RefreshToken { resource, .. } => {
+            *resource = resources
+        }
+        _ => {}
+    }
+    Ok(request)
+}
+
 #[axum_macros::debug_handler]
-#[instrument(skip(state, kopid, client_auth_info), level = "DEBUG")]
+#[instrument(skip(state, kopid, client_auth_info, headers, form), level = "DEBUG")]
 pub async fn oauth2_token_post(
     State(state): State<ServerState>,
     Extension(kopid): Extension<KOpId>,
     AuthorisationHeaders(client_auth_info): AuthorisationHeaders,
-    Form(tok_req): Form<AccessTokenRequest>,
+    headers: HeaderMap,
+    Form(form): Form<Vec<(String, String)>>,
 ) -> impl IntoResponse {
+    let tok_req = match parse_access_token_request(form) {
+        Ok(request) => request,
+        // Preserve the form extractor's existing rejection status. Do not
+        // include decoded credentials or token parameters in an error body.
+        Err(_) => {
+            return (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "Failed to deserialize form body",
+            )
+                .into_response()
+        }
+    };
+
     // This is called directly by the resource server, where we then issue
     // the token to the caller.
 
     // Do we change the method/path we take here based on the type of requested
     // grant? Should we cease the delayed/async session update here and just opt
     // for a wr txn?
-    match state
+    // Preserve every raw value. Decoding and validation belong to the grant
+    // path, so an ignored extension cannot change a manual client's behaviour.
+    let dpop = dpop_headers(&headers);
+    // Any Authorization field stays on the original local path, including
+    // malformed fields the extractor may not represent. Never strip credentials
+    // while transforming a request into the narrow public relay form.
+    if headers.contains_key(axum::http::header::AUTHORIZATION) {
+        return token_endpoint_response(
+            state
+                .qe_w_ref
+                .handle_oauth2_token_exchange(client_auth_info, tok_req, dpop, kopid.eventid)
+                .await,
+        );
+    }
+    state
         .qe_w_ref
-        .handle_oauth2_token_exchange(client_auth_info, tok_req, kopid.eventid)
+        .handle_oauth2_token_request(client_auth_info, tok_req, dpop, kopid.eventid)
         .await
-    {
+        .into_response()
+}
+
+fn dpop_headers(headers: &HeaderMap) -> Vec<Vec<u8>> {
+    headers
+        .get_all("dpop")
+        .iter()
+        .map(|value| value.as_bytes().to_vec())
+        .collect()
+}
+
+/// Keep ordinary local responses on their original mapper without a relay
+/// body limit or a second serialisation pass.
+pub(crate) enum TokenEndpointOutcome {
+    Local(Result<kanidm_proto::oauth2::AccessTokenResponse, TokenEndpointError>),
+    Relayed(PublicTokenResponse),
+}
+impl IntoResponse for TokenEndpointOutcome {
+    fn into_response(self) -> Response {
+        match self {
+            Self::Local(result) => token_endpoint_response(result),
+            Self::Relayed(response) => response.into_response(),
+        }
+    }
+}
+
+/// The public response projection is shared with the private relay. Conversion
+/// starts from the ordinary owning mapper below so status/error rules stay in
+/// one place. Cache headers remain the public router middleware's responsibility.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PublicTokenResponse {
+    pub status: u16,
+    #[serde(with = "relay_body")]
+    pub body: Vec<u8>,
+    pub json: bool,
+    pub dpop_nonce: Option<String>,
+    pub bearer_challenge: bool,
+}
+
+pub(crate) const RELAY_TOKEN_BODY_MAX_BYTES: usize = 32 * 1024;
+
+/// Match Json's compact serialization without allocating the body or doing I/O.
+/// Only the private receiver uses this before commit; local HTTP stays uncapped.
+pub(crate) fn relay_token_body_fits(tokens: &kanidm_proto::oauth2::AccessTokenResponse) -> bool {
+    struct Counter(usize);
+    impl std::io::Write for Counter {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            if bytes.len() > RELAY_TOKEN_BODY_MAX_BYTES.saturating_sub(self.0) {
+                return Err(std::io::Error::other("relay token response limit"));
+            }
+            self.0 += bytes.len();
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    serde_json::to_writer(&mut Counter(0), tokens).is_ok()
+}
+
+// A byte array's JSON representation expands each octet to a decimal number.
+// Base64 gives a fixed upper bound: the 32 KiB public body plus the response
+// envelope fits the relay's 64 KiB outer frame even at the maximum boundary.
+mod relay_body {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    use serde::{de::Error, Deserialize, Deserializer, Serializer};
+    pub fn serialize<S: Serializer>(bytes: &[u8], serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&STANDARD.encode(bytes))
+    }
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<u8>, D::Error> {
+        let encoded = String::deserialize(deserializer)?;
+        if encoded.len() > 43_692 {
+            return Err(D::Error::custom("relay response body limit"));
+        }
+        let body = STANDARD
+            .decode(encoded)
+            .map_err(|_| D::Error::custom("relay response body encoding"))?;
+        if body.len() > 32 * 1024 {
+            return Err(D::Error::custom("relay response body limit"));
+        }
+        Ok(body)
+    }
+}
+
+impl PublicTokenResponse {
+    pub(crate) async fn from_result(
+        result: Result<kanidm_proto::oauth2::AccessTokenResponse, TokenEndpointError>,
+    ) -> Self {
+        let response = token_endpoint_response(result);
+        let status = response.status().as_u16();
+        let json = response
+            .headers()
+            .get(CONTENT_TYPE)
+            .is_some_and(|v| v == APPLICATION_JSON);
+        let dpop_nonce = response
+            .headers()
+            .get("dpop-nonce")
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned);
+        let bearer_challenge = response
+            .headers()
+            .get(WWW_AUTHENTICATE)
+            .is_some_and(|v| v == "Bearer");
+        match axum::body::to_bytes(response.into_body(), RELAY_TOKEN_BODY_MAX_BYTES).await {
+            Ok(body) => Self {
+                status,
+                body: body.to_vec(),
+                json,
+                dpop_nonce,
+                bearer_challenge,
+            },
+            Err(_) => Self::server_failure(),
+        }
+    }
+    pub(crate) fn server_failure() -> Self {
+        Self {
+            status: 500,
+            body: Vec::new(),
+            json: false,
+            dpop_nonce: None,
+            bearer_challenge: false,
+        }
+    }
+}
+impl IntoResponse for PublicTokenResponse {
+    fn into_response(self) -> Response {
+        // This finite set is the public token mapper's status contract. A private
+        // peer cannot turn the relay into an arbitrary redirect/header service.
+        let status = match self.status {
+            200 | 400 | 401 | 500 | 503 => {
+                StatusCode::from_u16(self.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR)
+            }
+            _ => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+        };
+        let mut response = Response::new(Body::from(self.body));
+        *response.status_mut() = status;
+        response
+            .headers_mut()
+            .insert(ACCESS_CONTROL_ALLOW_ORIGIN, HeaderValue::from_static("*"));
+        if self.json {
+            response
+                .headers_mut()
+                .insert(CONTENT_TYPE, HeaderValue::from_static(APPLICATION_JSON));
+        }
+        if self.bearer_challenge {
+            response
+                .headers_mut()
+                .insert(WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
+        }
+        if let Some(nonce) = self.dpop_nonce {
+            let Ok(nonce) = HeaderValue::from_str(&nonce) else {
+                return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+            };
+            response.headers_mut().insert("dpop-nonce", nonce);
+            response.headers_mut().insert(
+                ACCESS_CONTROL_EXPOSE_HEADERS,
+                HeaderValue::from_static("DPoP-Nonce"),
+            );
+        }
+        response
+    }
+}
+
+fn token_endpoint_response(
+    result: Result<kanidm_proto::oauth2::AccessTokenResponse, TokenEndpointError>,
+) -> Response {
+    // The OAuth router's existing dont_cache_me middleware owns cache policy.
+    match result {
         Ok(tok_res) => (
             StatusCode::OK,
             [(ACCESS_CONTROL_ALLOW_ORIGIN, "*")],
             Json(tok_res),
         )
             .into_response(),
-        Err(e) => WebError::OAuth2(e).into_response(),
+        Err(TokenEndpointError::OAuth2(error)) => WebError::OAuth2(error).into_response(),
+        Err(TokenEndpointError::InvalidDpopProof) => (
+            StatusCode::BAD_REQUEST,
+            [(ACCESS_CONTROL_ALLOW_ORIGIN, "*")],
+            Json(ErrorResponse {
+                error: "invalid_dpop_proof".to_string(),
+                ..Default::default()
+            }),
+        )
+            .into_response(),
+        Err(TokenEndpointError::UseDpopNonce(nonce)) => {
+            // Only a fully verified proof can produce this challenge. Never
+            // derive its nonce from a request header or expose a malformed one.
+            let Ok(nonce) = HeaderValue::from_str(&nonce) else {
+                return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+            };
+            let mut response = (
+                StatusCode::BAD_REQUEST,
+                [
+                    (ACCESS_CONTROL_ALLOW_ORIGIN, "*"),
+                    (ACCESS_CONTROL_EXPOSE_HEADERS, "DPoP-Nonce"),
+                ],
+                Json(ErrorResponse {
+                    error: "use_dpop_nonce".to_string(),
+                    ..Default::default()
+                }),
+            )
+                .into_response();
+            response.headers_mut().insert("dpop-nonce", nonce);
+            response
+        }
     }
 }
 
@@ -636,16 +1084,29 @@ pub async fn oauth2_openid_publickey_get(
 pub async fn oauth2_token_introspect_post(
     State(state): State<ServerState>,
     Extension(kopid): Extension<KOpId>,
+    AuthorisationHeaders(client_auth_info): AuthorisationHeaders,
     Form(intr_req): Form<AccessTokenIntrospectRequest>,
-) -> impl IntoResponse {
-    request_trace!("Introspect Request - {:?}", intr_req);
+) -> Response {
     let res = state
         .qe_r_ref
-        .handle_oauth2_token_introspect(intr_req, kopid.eventid)
+        .handle_oauth2_token_introspect(client_auth_info, intr_req, kopid.eventid)
         .await;
 
     match res {
-        Ok(atr) => {
+        Ok(Introspection::Inactive) => (
+            [(ACCESS_CONTROL_ALLOW_ORIGIN, "*")],
+            Json(serde_json::json!({ "active": false })),
+        )
+            .into_response(),
+        Ok(Introspection::Unauthenticated) => (
+            StatusCode::UNAUTHORIZED,
+            [
+                (ACCESS_CONTROL_ALLOW_ORIGIN, "*"),
+                (WWW_AUTHENTICATE, "Basic"),
+            ],
+        )
+            .into_response(),
+        Ok(Introspection::Response(atr)) => {
             let body = match serde_json::to_string(&atr) {
                 Ok(val) => val,
                 Err(e) => {
@@ -668,6 +1129,9 @@ pub async fn oauth2_token_introspect_post(
                 .status(StatusCode::UNAUTHORIZED)
                 .body(Body::empty())
                 .expect("Failed to generate an unauthorized response")
+        }
+        Err(Oauth2Error::TemporarilyUnavailable) => {
+            WebError::OAuth2(Oauth2Error::TemporarilyUnavailable).into_response()
         }
         Err(e) => {
             // https://datatracker.ietf.org/doc/html/rfc6749#section-5.2
@@ -739,7 +1203,7 @@ pub async fn oauth2_preflight_options() -> Response {
         StatusCode::OK,
         [
             (ACCESS_CONTROL_ALLOW_ORIGIN, "*"),
-            (ACCESS_CONTROL_ALLOW_HEADERS, "Authorization"),
+            (ACCESS_CONTROL_ALLOW_HEADERS, "Authorization, DPoP"),
         ],
         String::new(),
     )
@@ -873,8 +1337,299 @@ pub fn route_setup(state: ServerState, role: ServerRole) -> Router<ServerState> 
         )
         .route(OAUTH2_TOKEN_REVOKE_ENDPOINT, post(oauth2_token_revoke_post))
         .merge(openid_router)
+        .merge(super::oauth2_registration::route_setup())
         .with_state(state)
         .layer(from_fn(super::middleware::caching::dont_cache_me));
 
     router
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn authorisation_capture_preserves_raw_occurrences_and_bounds_state() {
+        use DpopJktCapture::{Absent, Duplicate, Invalid, Single};
+        for (query, expected) in [
+            ("", Absent),
+            ("dpop_jkt=&dpop_jkt=", Absent),
+            ("dpop_jkt=&dpop_jkt=x", Single("x".into())),
+            ("dpop%5Fjkt=x", Single("x".into())),
+            ("dpop_jkt=x&dpop_jkt=x", Duplicate),
+            ("dpop_jkt=x&dpop_jkt=y", Duplicate),
+        ] {
+            assert_eq!(authorisation_query_capture(Some(query)), expected);
+        }
+        assert_eq!(
+            authorisation_query_capture(Some(&format!("dpop_jkt={}", "x".repeat(4096)))),
+            Invalid
+        );
+
+        let base = r#""response_type":"code","client_id":"service","redirect_uri":"com.example.mail:/callback","scope":"read""#;
+        for (members, expected) in [
+            ("", Absent),
+            (r#", "dpop_jkt":"""#, Absent),
+            (r#", "dpop_jkt":"", "dpop_jkt":"x""#, Single("x".into())),
+            (r#", "dpop_jkt":null"#, Invalid),
+            (r#", "dpop_jkt":1"#, Invalid),
+            (r#", "dpop_jkt":{}"#, Invalid),
+            (r#", "dpop_jkt":"x", "dpop_jkt":"x""#, Duplicate),
+            (r#", "dpop_jkt":null, "dpop_jkt":"x""#, Duplicate),
+        ] {
+            let json = format!("{{{base}{members}}}");
+            let ordinary: AuthorisationRequest = serde_json::from_str(&json).unwrap();
+            let captured: CapturedAuthorisationRequest = serde_json::from_str(&json).unwrap();
+            assert_eq!(captured.capture, expected);
+            assert_eq!(
+                serde_json::to_value(ordinary).unwrap(),
+                serde_json::to_value(captured.request).unwrap()
+            );
+        }
+        // Other errors still come from the ordinary request deserializer, before
+        // the service decides whether this extension is meaningful.
+        for members in [r#", "client_id":"again""#, r#", "max_age":{}"#] {
+            let json = format!("{{{base}{members},\"dpop_jkt\":null}}");
+            let ordinary = serde_json::from_str::<AuthorisationRequest>(&json)
+                .err()
+                .unwrap();
+            let captured = serde_json::from_str::<CapturedAuthorisationRequest>(&json)
+                .err()
+                .unwrap();
+            assert_eq!(ordinary.to_string(), captured.to_string());
+        }
+    }
+
+    #[tokio::test]
+    async fn ordinary_local_token_response_keeps_large_claims_without_relay_limit() {
+        let result = kanidm_proto::oauth2::AccessTokenResponse {
+            access_token: "synthetic-access-token".to_string(),
+            token_type: kanidm_proto::oauth2::AccessTokenType::Bearer,
+            issued_token_type: None,
+            expires_in: 3600,
+            refresh_token: None,
+            scope: Default::default(),
+            id_token: Some("x".repeat(64 * 1024)),
+        };
+        let response = TokenEndpointOutcome::Local(Ok(result)).into_response();
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(response.into_body(), 128 * 1024)
+            .await
+            .unwrap();
+        assert!(bytes.len() > 64 * 1024);
+    }
+
+    #[tokio::test]
+    async fn relay_projection_matches_public_status_body_and_allowed_headers() {
+        fn result(
+            case: usize,
+        ) -> Result<kanidm_proto::oauth2::AccessTokenResponse, TokenEndpointError> {
+            match case {
+                0 => Ok(kanidm_proto::oauth2::AccessTokenResponse {
+                    access_token: "synthetic-access".to_string(),
+                    token_type: kanidm_proto::oauth2::AccessTokenType::Bearer,
+                    issued_token_type: None,
+                    expires_in: 3600,
+                    refresh_token: Some("synthetic-refresh".to_string()),
+                    scope: ["read".to_string()].into(),
+                    id_token: None,
+                }),
+                1 => Err(TokenEndpointError::UseDpopNonce(
+                    "synthetic-nonce".to_string(),
+                )),
+                2 => Err(TokenEndpointError::InvalidDpopProof),
+                3 => Err(Oauth2Error::InvalidGrant.into()),
+                4 => Err(Oauth2Error::AuthenticationRequired.into()),
+                _ => Err(Oauth2Error::TemporarilyUnavailable.into()),
+            }
+        }
+        for case in 0..6 {
+            let local = token_endpoint_response(result(case));
+            let relayed = PublicTokenResponse::from_result(result(case))
+                .await
+                .into_response();
+            if case == 5 {
+                assert_eq!(local.status(), StatusCode::SERVICE_UNAVAILABLE);
+            }
+            assert_eq!(local.status(), relayed.status());
+            for header in [
+                CONTENT_TYPE,
+                WWW_AUTHENTICATE,
+                ACCESS_CONTROL_ALLOW_ORIGIN,
+                ACCESS_CONTROL_EXPOSE_HEADERS,
+                axum::http::header::HeaderName::from_static("dpop-nonce"),
+            ] {
+                assert_eq!(local.headers().get(&header), relayed.headers().get(&header));
+            }
+            assert!(relayed.headers().get("set-cookie").is_none());
+            assert!(relayed.headers().get("retry-after").is_none());
+            let local = axum::body::to_bytes(local.into_body(), 4096).await.unwrap();
+            let relayed = axum::body::to_bytes(relayed.into_body(), 4096)
+                .await
+                .unwrap();
+            assert_eq!(local, relayed);
+        }
+    }
+
+    #[test]
+    fn relay_response_size_check_matches_exact_json_boundary() {
+        let mut tokens = kanidm_proto::oauth2::AccessTokenResponse {
+            access_token: String::new(),
+            token_type: kanidm_proto::oauth2::AccessTokenType::Bearer,
+            issued_token_type: None,
+            expires_in: 3600,
+            refresh_token: None,
+            scope: Default::default(),
+            id_token: None,
+        };
+        let overhead = serde_json::to_vec(&tokens).unwrap().len();
+        tokens.access_token = "x".repeat(RELAY_TOKEN_BODY_MAX_BYTES - overhead);
+        assert_eq!(
+            serde_json::to_vec(&tokens).unwrap().len(),
+            RELAY_TOKEN_BODY_MAX_BYTES
+        );
+        assert!(relay_token_body_fits(&tokens));
+        tokens.access_token.push('x');
+        assert_eq!(
+            serde_json::to_vec(&tokens).unwrap().len(),
+            RELAY_TOKEN_BODY_MAX_BYTES + 1
+        );
+        assert!(!relay_token_body_fits(&tokens));
+    }
+
+    #[test]
+    fn token_proof_headers_preserve_every_raw_field() {
+        let mut headers = HeaderMap::new();
+        assert!(dpop_headers(&headers).is_empty());
+        headers.append("DPoP", HeaderValue::from_static("first"));
+        headers.append("dpop", HeaderValue::from_static("second, combined"));
+        headers.append("dPoP", HeaderValue::from_bytes(&[0xff]).unwrap());
+        assert_eq!(
+            dpop_headers(&headers),
+            [b"first".to_vec(), b"second, combined".to_vec(), vec![0xff]]
+        );
+    }
+
+    #[tokio::test]
+    async fn token_proof_errors_use_the_authorisation_server_contract() {
+        let response = token_endpoint_response(Err(TokenEndpointError::UseDpopNonce(
+            "opaque-process-nonce".to_string(),
+        )));
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            response.headers().get("dpop-nonce").unwrap(),
+            "opaque-process-nonce"
+        );
+        assert_eq!(
+            response
+                .headers()
+                .get(ACCESS_CONTROL_EXPOSE_HEADERS)
+                .unwrap(),
+            "DPoP-Nonce"
+        );
+        assert_eq!(
+            response.headers().get(ACCESS_CONTROL_ALLOW_ORIGIN).unwrap(),
+            "*"
+        );
+        assert!(response.headers().get(WWW_AUTHENTICATE).is_none());
+        let body = axum::body::to_bytes(response.into_body(), 4096)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(body["error"], "use_dpop_nonce");
+        assert!(body.get("access_token").is_none());
+        let response = token_endpoint_response(Err(TokenEndpointError::InvalidDpopProof));
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert!(response.headers().get("dpop-nonce").is_none());
+        let body = axum::body::to_bytes(response.into_body(), 4096)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(body["error"], "invalid_dpop_proof");
+        let manual = token_endpoint_response(Err(TokenEndpointError::OAuth2(
+            Oauth2Error::AuthenticationRequired,
+        )));
+        assert_eq!(manual.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(manual.headers().get(WWW_AUTHENTICATE).unwrap(), "Bearer");
+        let invalid_nonce = token_endpoint_response(Err(TokenEndpointError::UseDpopNonce(
+            "bad\r\nnonce".to_string(),
+        )));
+        assert_eq!(invalid_nonce.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert!(invalid_nonce.headers().get("dpop-nonce").is_none());
+        let preflight = oauth2_preflight_options().await;
+        assert_eq!(
+            preflight
+                .headers()
+                .get(ACCESS_CONTROL_ALLOW_HEADERS)
+                .unwrap(),
+            "Authorization, DPoP"
+        );
+    }
+
+    #[test]
+    fn token_form_preserves_repeated_and_malformed_resources() {
+        for grant in [
+            "grant_type=authorization_code&code=code&redirect_uri=com.example.mail%3A%2Fcallback",
+            "grant_type=refresh_token&refresh_token=refresh",
+        ] {
+            let encoded = format!("{grant}&resource=imaps%3A%2F%2Fmail.example.com&resource=https%3A%2F%2Fmail.example.com%2Fjmap%2F&resource=&resource=relative%23fragment&resource=not+a+URI");
+            let form: Vec<(String, String)> = serde_urlencoded::from_str(&encoded).unwrap();
+            let request = parse_access_token_request(form).unwrap();
+            assert_eq!(
+                request.grant_type.resource_indicators(),
+                [
+                    "imaps://mail.example.com",
+                    "https://mail.example.com/jmap/",
+                    "",
+                    "relative#fragment",
+                    "not a URI"
+                ]
+            );
+            let form: Vec<(String, String)> = serde_urlencoded::from_str(grant).unwrap();
+            let request = parse_access_token_request(form).unwrap();
+            assert!(request.grant_type.resource_indicators().is_empty());
+        }
+        let form = serde_urlencoded::from_str("grant_type=refresh_token&refresh_token=a&refresh_token=b&resource=imaps%3A%2F%2Fmail.example.com").unwrap();
+        assert!(matches!(
+            parse_access_token_request(form),
+            Err(Oauth2Error::InvalidRequest)
+        ));
+        // RFC 8693 token exchange keeps its existing, single-valued resource.
+        let form = serde_urlencoded::from_str("grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Atoken-exchange&subject_token=token&subject_token_type=type&resource=unchanged").unwrap();
+        let request = parse_access_token_request(form).unwrap();
+        assert!(
+            matches!(request.grant_type, kanidm_proto::oauth2::GrantTypeReq::TokenExchange { resource: Some(value), .. } if value == "unchanged")
+        );
+    }
+
+    #[test]
+    fn rejection_redirects_only_for_issuer_responses() -> Result<(), url::ParseError> {
+        let issuer = "https%3A%2F%2Fidm.example.com%2Foauth2%2Fopenid%2Fservice";
+        for separator in ['?', '#'] {
+            let uri = url::Url::parse(&format!(
+                "https://service.example.com/cb{separator}error=access_denied&state=123&iss={issuer}"
+            ))?;
+            let response = rejection_response(&uri, true);
+            assert_eq!(response.status(), StatusCode::FOUND);
+            assert_eq!(
+                response
+                    .headers()
+                    .get(LOCATION)
+                    .and_then(|h| h.to_str().ok()),
+                Some(uri.as_str())
+            );
+        }
+        let manual =
+            url::Url::parse("https://service.example.com/cb?iss=custom&error=access_denied")?;
+        let response = rejection_response(&manual, false);
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response
+                .headers()
+                .get(LOCATION)
+                .and_then(|h| h.to_str().ok()),
+            Some(manual.as_str())
+        );
+        Ok(())
+    }
 }
