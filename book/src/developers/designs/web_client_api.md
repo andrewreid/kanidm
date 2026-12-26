@@ -524,8 +524,9 @@ asks for the next step.
 { "step": "verify", "client_name": "Grafana" }
 ```
 
-`consent`: the user decides whether the OAuth2 client may have access. The consent token is valid for 5 minutes, and
-only for this transaction, user and session.
+`consent`: the user decides whether the OAuth2 client may have access. `scopes` has every scope that would be granted,
+including those that the server adds. `pii_scopes` names the personal data that these give access to. The consent token
+is valid for 5 minutes, and only for this transaction, user and session. Each `consent` step has a new token.
 
 ```json
 {
@@ -543,12 +544,15 @@ only for this transaction, user and session.
 { "step": "redirect", "location": "https://grafana.example/callback?code=..." }
 ```
 
-`denied`: the user may not use this OAuth2 client. This also applies to `anonymous`. The transaction does not end, so
-the user can log in as somebody else and return to it.
+`denied`: the user may not use this OAuth2 client. This also applies to `anonymous`.
 
 ```json
 { "step": "denied", "client_name": "Grafana" }
 ```
+
+At any step, the user can continue with another account. The client begins a new cookie-mode login without logging out,
+and then asks for the next step. The transaction remains, and the new session decides the step. A consent token of the
+earlier session is then refused with `invalidsessionstate`. Logging out instead ends the transaction in this browser.
 
 `_next` has no effect on the transaction. It can be repeated after a network failure, also when it returned a code: it
 then issues another one, and an unused code expires after a minute. `_permit` and `_reject` can't be repeated after they

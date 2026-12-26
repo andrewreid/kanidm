@@ -852,6 +852,54 @@ async fn test_authorise_denied(rsclient: &KanidmClient) {
     window.assert_refused(tx, &consent_token).await;
 }
 
+/// The user can choose another account at any step, without logging out first.
+#[kanidmd_testkit::test(role = ServerRole::WriteReplica)]
+async fn test_authorise_other_account(rsclient: &KanidmClient) {
+    let browser = Browser::new(rsclient);
+    setup(rsclient).await;
+    rsclient
+        .idm_oauth2_rs_update_sup_scope_map(TEST_INTEGRATION_RS_ID, "test_group", vec!["added"])
+        .await
+        .expect("Failed to set scopes");
+    let mut window = Window::with_person(&browser).await;
+    let person = window.cookie("bearer");
+    let tx = window.begin(&AuthRequest::new()).await;
+
+    // This has every scope, and a new token each time.
+    let step = window.next(tx).await;
+    assert_eq!(step["scopes"], json!(["added", "openid"]));
+    let person_token = window.consent_token(tx).await;
+    assert_ne!(step["consent_token"], person_token.as_str());
+
+    // The browser sends the cookies of the session and the transaction with the new login.
+    let start = format!("?return_to=/ui/authorise?tx={tx}");
+    let log_in = async |window: &mut Window, name: &str, value: &str| {
+        let (login, _) = Login::begin_to(&browser, name, &start, &window.cookies()).await;
+        login.begin_mech(AuthMech::Password).await;
+        window.keep(&login.succeed(password(value)).await);
+    };
+    log_in(&mut window, IDM_ADMIN_TEST_USER, IDM_ADMIN_TEST_PASSWORD).await;
+    assert_ne!(window.cookie("bearer"), person);
+
+    // This account has no access, and can't use the consent token of the other.
+    assert_eq!(window.next(tx).await["step"], "denied");
+    let response = window.decide(tx, "_permit", &person_token).await;
+    assert_error(response, StatusCode::BAD_REQUEST, ASK_AGAIN).await;
+
+    // From there, the user can return to the first account, which has a new session.
+    log_in(
+        &mut window,
+        NOT_ADMIN_TEST_USERNAME,
+        NOT_ADMIN_TEST_PASSWORD,
+    )
+    .await;
+    let response = window.decide(tx, "_permit", &person_token).await;
+    assert_error(response, StatusCode::BAD_REQUEST, ASK_AGAIN).await;
+    window.assert_no_consent().await;
+    let consent_token = window.consent_token(tx).await;
+    assert_permitted(&window.end(tx, "_permit", &consent_token).await);
+}
+
 /// A session of an external provider can't be verified, so it has to be replaced by another login.
 #[kanidmd_testkit::test(role = ServerRole::WriteReplica)]
 async fn test_authorise_external_provider(rsclient: &KanidmClient) {
