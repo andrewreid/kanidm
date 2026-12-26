@@ -16,7 +16,7 @@ use askama::Template;
 use askama_web::WebTemplate;
 use axum::{
     extract::{Query, State},
-    http::header::ACCESS_CONTROL_ALLOW_ORIGIN,
+    http::{header::ACCESS_CONTROL_ALLOW_ORIGIN, StatusCode},
     response::{IntoResponse, Redirect, Response},
     Extension, Form,
 };
@@ -31,9 +31,6 @@ use kanidmd_lib::{
 };
 use serde::Deserialize;
 use std::collections::BTreeSet;
-
-#[cfg(feature = "dev-oauth2-device-flow")]
-use axum::http::StatusCode;
 
 #[derive(Template, WebTemplate)]
 #[template(path = "oauth2_consent_request.html")]
@@ -178,6 +175,20 @@ async fn oauth2_auth_req(
             )
                 .into_response()
         }
+        Ok(AuthoriseResponse::DynamicConsentRequested { .. }) => {
+            // The read actor already refuses these clients here. This view can't show that nobody
+            // has checked the application, so it must never ask for consent.
+            error!("Dynamically registered clients aren't supported by this view");
+            (
+                jar,
+                UnrecoverableErrorView {
+                    err_code: OperationError::InvalidState,
+                    operation_id: kopid.eventid,
+                    domain_info,
+                },
+            )
+                .into_response()
+        }
         Ok(AuthoriseResponse::ReauthenticationRequired { client_name }) => {
             // Sign the auth req and hide it in our cookie - we'll come back for
             // you later.
@@ -287,6 +298,16 @@ async fn oauth2_auth_req(
             )
                 .into_response()
         }
+        Err(Oauth2Error::TemporarilyUnavailable) => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            jar,
+            UnrecoverableErrorView {
+                err_code: OperationError::TemporarilyUnavailable,
+                operation_id: kopid.eventid,
+                domain_info,
+            },
+        )
+            .into_response(),
         Err(Oauth2Error::AccessDenied) => {
             // If scopes are not available for this account.
             (

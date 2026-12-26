@@ -147,6 +147,23 @@ pub enum AuthorisationResponse {
         // The token we need to be given back to allow this to proceed
         consent_token: String,
     },
+    /// The client registered itself, so nobody has checked what it claims to be. This is separate
+    /// from `ConsentRequested` so that it can't be presented as a client that an administrator
+    /// configured.
+    DynamicConsentRequested {
+        /// The administrator's name for the service that the client wants to access.
+        service_name: String,
+        /// The name that the application chose for itself.
+        unverified_label: Option<String>,
+        registration: Uuid,
+        /// The account that is giving access.
+        account: String,
+        scopes: BTreeSet<String>,
+        pii_scopes: BTreeSet<String>,
+        /// The client can keep its access while the person isn't present.
+        background_access: bool,
+        consent_token: String,
+    },
     Permitted,
 }
 
@@ -161,12 +178,28 @@ pub enum GrantTypeReq {
         // Must be the same as the original redirect uri.
         redirect_uri: Url,
         code_verifier: Option<String>,
+        /// RFC 8707 resource identifiers, retained exactly as supplied.
+        /// See [`AccessTokenRequest`] for form encoding of nonempty values.
+        #[serde(
+            default,
+            skip_serializing_if = "Vec::is_empty",
+            deserialize_with = "deserialize_resources"
+        )]
+        resource: Vec<String>,
     },
     ClientCredentials {
         #[serde_as(as = "Option<StringWithSeparator::<SpaceSeparator, String>>")]
         scope: Option<BTreeSet<String>>,
     },
     RefreshToken {
+        /// RFC 8707 resource identifiers, retained exactly as supplied.
+        /// See [`AccessTokenRequest`] for form encoding of nonempty values.
+        #[serde(
+            default,
+            skip_serializing_if = "Vec::is_empty",
+            deserialize_with = "deserialize_resources"
+        )]
+        resource: Vec<String>,
         refresh_token: String,
         #[serde_as(as = "Option<StringWithSeparator::<SpaceSeparator, String>>")]
         scope: Option<BTreeSet<String>>,
@@ -192,7 +225,58 @@ pub enum GrantTypeReq {
     },
 }
 
+// A single form/JSON value and a JSON array have the same meaning. Repeated form
+// parameters are collected by the HTTP decoder before deserialising the grant.
+fn deserialize_resources<'de, D>(deserializer: D) -> Result<Vec<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Values {
+        One(String),
+        Many(Vec<String>),
+    }
+    Values::deserialize(deserializer).map(|values| match values {
+        Values::One(value) => vec![value],
+        Values::Many(values) => values,
+    })
+}
+
+impl GrantTypeReq {
+    /// Resource selection is not an authorisation decision. The server must
+    /// enforce the resource and audience policy before using these identifiers.
+    pub fn resource_indicators(&self) -> &[String] {
+        match self {
+            Self::AuthorizationCode { resource, .. } | Self::RefreshToken { resource, .. } => {
+                resource
+            }
+            _ => &[],
+        }
+    }
+}
+
 /// An Access Token request. This requires a set of grant-type parameters to satisfy the request.
+///
+/// Code and refresh grants with nonempty `resource` values require explicit
+/// key/value pairs for `application/x-www-form-urlencoded` requests. Serialising
+/// this struct directly with `serde_urlencoded` (including reqwest's
+/// `.form(&request)`) cannot encode the nonempty vector. Use repeated pairs with
+/// `serde_urlencoded::to_string` or reqwest's `.form(&pairs)` instead:
+///
+/// ```
+/// let pairs = [
+///     ("grant_type", "refresh_token"),
+///     ("refresh_token", "opaque"),
+///     ("resource", "imaps://mail.example.com"),
+///     ("resource", "https://mail.example.com/jmap/"),
+/// ];
+/// let encoded = serde_urlencoded::to_string(pairs).unwrap();
+/// assert_eq!(encoded, "grant_type=refresh_token&refresh_token=opaque&resource=imaps%3A%2F%2Fmail.example.com&resource=https%3A%2F%2Fmail.example.com%2Fjmap%2F");
+/// ```
+///
+/// This describes encoding only; an experimental dynamic client request with
+/// explicit resources is currently rejected until resource/audience policy exists.
 #[skip_serializing_none]
 #[derive(Serialize, Deserialize, Debug)]
 pub struct AccessTokenRequest {
@@ -632,6 +716,8 @@ pub struct OidcDiscoveryResponse {
     pub userinfo_endpoint: Option<Url>,
     pub jwks_uri: Url,
     pub registration_endpoint: Option<Url>,
+    /// RFC 9207 §3. This describes the issuer as a whole, across all clients.
+    pub authorization_response_iss_parameter_supported: Option<bool>,
     pub scopes_supported: Option<Vec<String>>,
     // https://datatracker.ietf.org/doc/html/rfc6749#section-3.1.1
     pub response_types_supported: Vec<ResponseType>,
@@ -714,6 +800,8 @@ pub struct Oauth2Rfc8414MetadataResponse {
 
     // rfc7591 reg endpoint.
     pub registration_endpoint: Option<Url>,
+    /// RFC 9207 §3. This describes the issuer as a whole, across all clients.
+    pub authorization_response_iss_parameter_supported: Option<bool>,
 
     pub scopes_supported: Option<Vec<String>>,
 
@@ -798,6 +886,7 @@ mod tests {
     #[test]
     fn test_oauth2_access_token_req() {
         let atr: AccessTokenRequest = GrantTypeReq::AuthorizationCode {
+            resource: Vec::new(),
             code: "demo code".to_string(),
             redirect_uri: Url::parse("http://[::1]").unwrap(),
             code_verifier: None,
@@ -805,6 +894,54 @@ mod tests {
         .into();
 
         println!("{:?}", serde_json::to_string(&atr).expect("JSON failure"));
+    }
+
+    #[test]
+    fn token_resource_indicators_preserve_identifiers() {
+        for grant in [
+            serde_json::json!({"grant_type": "authorization_code", "code": "code", "redirect_uri": "com.example.mail:/callback"}),
+            serde_json::json!({"grant_type": "refresh_token", "refresh_token": "refresh"}),
+        ] {
+            let mut grant = grant;
+            let request: AccessTokenRequest = serde_json::from_value(grant.clone()).unwrap();
+            assert!(request.grant_type.resource_indicators().is_empty());
+            // Existing clients must still encode an ordinary form without a
+            // resource parameter, rather than an empty array or empty value.
+            let form = serde_urlencoded::to_string(&request).unwrap();
+            assert!(!form.contains("resource="));
+            grant["resource"] =
+                serde_json::json!(["imaps://mail.example.com", "https://mail.example.com/jmap/"]);
+            let request: AccessTokenRequest = serde_json::from_value(grant.clone()).unwrap();
+            assert_eq!(
+                request.grant_type.resource_indicators(),
+                ["imaps://mail.example.com", "https://mail.example.com/jmap/"]
+            );
+            assert_eq!(
+                serde_json::to_value(&request).unwrap()["resource"],
+                grant["resource"]
+            );
+            assert!(serde_urlencoded::to_string(&request).is_err());
+            let mut pairs = vec![("grant_type", "refresh_token"), ("refresh_token", "opaque")];
+            pairs.extend(
+                request
+                    .grant_type
+                    .resource_indicators()
+                    .iter()
+                    .map(|resource| ("resource", resource.as_str())),
+            );
+            assert_eq!(serde_urlencoded::to_string(pairs).unwrap(), "grant_type=refresh_token&refresh_token=opaque&resource=imaps%3A%2F%2Fmail.example.com&resource=https%3A%2F%2Fmail.example.com%2Fjmap%2F");
+            grant["resource"] = serde_json::json!("imaps://mail.example.com");
+            let request: AccessTokenRequest = serde_json::from_value(grant).unwrap();
+            assert_eq!(
+                request.grant_type.resource_indicators(),
+                ["imaps://mail.example.com"]
+            );
+        }
+        let request: AccessTokenRequest = serde_urlencoded::from_str("grant_type=refresh_token&refresh_token=refresh&resource=imaps%3A%2F%2Fmail.example.com").unwrap();
+        assert_eq!(
+            request.grant_type.resource_indicators(),
+            ["imaps://mail.example.com"]
+        );
     }
 
     #[test]
@@ -1018,4 +1155,14 @@ mod tests {
         assert!(req.prompt.contains(&super::Prompt::Consent));
         assert!(req.prompt.contains(&super::Prompt::SelectAccount));
     }
+}
+
+/// Raw authorization thumbprint capture. None at service boundaries means uncaptured.
+/// Only verified format-2 registrations enforce these states.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DpopJktCapture {
+    Absent,
+    Single(String),
+    Invalid,
+    Duplicate,
 }

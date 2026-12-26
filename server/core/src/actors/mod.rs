@@ -35,6 +35,7 @@ impl QueryServerReadV1 {
 }
 
 pub struct QueryServerWriteV1 {
+    pub(crate) oauth_relay: Arc<crate::repl::oauth_relay::RelayState>,
     pub(crate) idms: Arc<IdmServer>,
     outbound_writer: Option<Arc<Writer>>,
 }
@@ -43,6 +44,7 @@ impl QueryServerWriteV1 {
     pub fn new(idms: Arc<IdmServer>) -> Self {
         debug!("Starting a query server write worker ...");
         QueryServerWriteV1 {
+            oauth_relay: Arc::default(),
             idms,
             outbound_writer: None,
         }
@@ -63,6 +65,7 @@ pub mod internal;
 pub mod models;
 pub mod read_action;
 pub mod v1_authorise;
+pub mod v1_oauth2_registration;
 pub mod v1_read;
 pub mod v1_scim;
 pub mod v1_scim_outbound;

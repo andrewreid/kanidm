@@ -128,6 +128,8 @@ impl QueryServerWriteTransaction<'_> {
 
         trace!("revive: pre_candidates -> {:?}", pre_candidates);
 
+        self.guard_oauth2_policies(&re.ident, pre_candidates.iter().map(AsRef::as_ref))?;
+
         // Check access against a "fake" modify.
         let modlist = ModifyList::new_list(vec![Modify::Removed(
             Attribute::Class,

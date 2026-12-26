@@ -5,7 +5,10 @@ use crate::{
     schema::manifest::{DomainSchemaManifest, DOMAIN_SCHEMA_MANIFEST_LEVEL},
     server::{scim_outbound::is_progress, ChangeFlag, ServerPhase},
 };
-use std::{collections::BTreeSet, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 impl QueryServerWriteTransaction<'_> {
     // Apply the state changes if they are valid.
@@ -30,6 +33,15 @@ impl QueryServerWriteTransaction<'_> {
          *  it correctly. This takes an extra backend interface that prepares the
          *  entry stubs for us.
          */
+
+        let incoming_dynamic_eligibility: BTreeMap<_, _> = ctx_entries
+            .iter()
+            .filter_map(|entry| {
+                entry
+                    .dynamic_eligibility_state()
+                    .map(|state| (entry.uuid, state))
+            })
+            .collect();
 
         // I think we need to rehydrate all the repl content to a partial
         // entry. This way all the types are consistent and ready.
@@ -240,6 +252,8 @@ impl QueryServerWriteTransaction<'_> {
             error!("Operation failed (post_repl_incremental plugin), {:?}", e);
             e
         })?;
+
+        self.track_dynamic_eligibility_joins(&pre_cand, &cand, &incoming_dynamic_eligibility);
 
         self.changed_uuid.extend(
             cand.iter()

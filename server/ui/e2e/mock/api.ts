@@ -25,6 +25,11 @@ export const BOB = {
   display_name: "Bob",
 };
 
+const EMAILS = new Map([
+  [ALICE.uuid, "alice@mail.example"],
+  [BOB.uuid, "bob@mail.example"],
+]);
+
 /** The accounts that can sign in, by username. Their credentials are the same. */
 const ACCOUNTS: Record<string, typeof ALICE> = { alice: ALICE, bob: BOB };
 
@@ -250,16 +255,39 @@ class MockAuthorise {
   /** Ask for consent, with a new token each time. */
   consent(value: { client_name?: string; scopes?: string[]; email?: string | null } = {}): Handler {
     return (route) => {
-      this.#tokens += 1;
-      const consent_token = `synthetic-token-${this.#tokens}`;
-      return this.#accountStep("consent", {
+      const scopes = value.scopes ?? ["email", "openid"];
+      return this.#ask("consent", {
         client_name: "Forgejo",
-        scopes: ["email", "openid"],
+        scopes,
         pii_scopes: ["email", "email_verified"],
-        email: this.account.spn,
-        consent_token,
+        email: scopes.includes("email") ? (EMAILS.get(this.account.uuid) ?? null) : null,
         ...value,
       })(route);
+    };
+  }
+
+  dynamicConsent(
+    value: {
+      unverified_label?: string | null;
+      background_access?: boolean;
+      scopes?: string[];
+      pii_scopes?: string[];
+    } = {},
+  ): Handler {
+    return this.#ask("dynamic_consent", {
+      service_name: "Projects",
+      registration: "32323232-0000-4000-8000-000000000123",
+      scopes: ["email", "openid", "projects.read"],
+      pii_scopes: ["email", "email_verified"],
+      background_access: true,
+      ...value,
+    });
+  }
+
+  #ask(name: string, value: object): Handler {
+    return (route) => {
+      this.#tokens += 1;
+      return this.#accountStep(name, { ...value, consent_token: this.#token })(route);
     };
   }
 

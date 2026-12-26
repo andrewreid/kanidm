@@ -28,8 +28,14 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use sshkey_attest::proto::PublicKey as SshPublicKey;
 use std::{
-    cmp::Ordering, collections::BTreeSet, convert::TryFrom, fmt, fmt::Formatter, hash::Hash,
-    str::FromStr, time::Duration,
+    cmp::Ordering,
+    collections::{BTreeMap, BTreeSet},
+    convert::TryFrom,
+    fmt,
+    fmt::Formatter,
+    hash::Hash,
+    str::FromStr,
+    time::Duration,
 };
 use time::OffsetDateTime;
 use url::Url;
@@ -293,6 +299,7 @@ pub enum SyntaxType {
     UrlN = 51,
 
     AsymmetricAlg = 52,
+    Oauth2DcrState = 53,
 }
 
 impl TryFrom<&str> for SyntaxType {
@@ -356,6 +363,7 @@ impl TryFrom<&str> for SyntaxType {
             "URL_MULTI" => Ok(SyntaxType::UrlN),
 
             "ASYMMETRIC_ALG" => Ok(SyntaxType::AsymmetricAlg),
+            "OAUTH2_DCR_STATE" => Ok(SyntaxType::Oauth2DcrState),
 
             _ => Err(()),
         }
@@ -420,6 +428,7 @@ impl fmt::Display for SyntaxType {
             SyntaxType::UrlN => "URL_MULTI",
 
             SyntaxType::AsymmetricAlg => "ASYMMETRIC_ALG",
+            SyntaxType::Oauth2DcrState => "OAUTH2_DCR_STATE",
         })
     }
 }
@@ -499,6 +508,7 @@ impl SyntaxType {
             | SyntaxType::JsonFilter
             | SyntaxType::Json
             | SyntaxType::Message
+            | SyntaxType::Oauth2DcrState
             | SyntaxType::AsymmetricAlg => &[],
         }
     }
@@ -1351,6 +1361,158 @@ pub struct OAuth2Session {
     pub state: SessionState,
     pub issued_at: OffsetDateTime,
     pub rs_uuid: Uuid,
+    /// Only present if a dynamically registered client holds this session.
+    pub dynamic: Option<Box<OAuth2DynamicGrant>>,
+}
+
+/// One replica's last committed effective eligibility observation for a person and policy.
+/// The latest loss is retained independently of subsequent eligibility observations.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OAuth2DcrObservation {
+    pub(crate) at: Cid,
+    pub(crate) eligible: bool,
+    /// A known recycled person or disabled policy, never mere missing eligibility.
+    pub(crate) terminal: bool,
+    pub(crate) loss: Option<Cid>,
+}
+
+/// Bounded by the person's observed policy generations and replicas, never by grant count or
+/// membership churn. Retired generations remain until an explicit, safe retirement procedure.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OAuth2DcrState {
+    pub(crate) policies: BTreeMap<Uuid, BTreeMap<Uuid, OAuth2DcrObservation>>,
+}
+
+impl OAuth2DcrState {
+    /// Only this replica's own previous committed observation proves a local transition.
+    /// A first view may be incomplete, so establish it without inventing a loss.
+    pub(crate) fn observe(&mut self, policy: Uuid, cid: Cid, eligible: bool, terminal: bool) {
+        let replicas = self.policies.entry(policy).or_default();
+        match replicas.entry(cid.s_uuid) {
+            std::collections::btree_map::Entry::Vacant(entry) => {
+                entry.insert(OAuth2DcrObservation {
+                    at: cid,
+                    eligible,
+                    terminal,
+                    loss: terminal.then_some(cid),
+                });
+            }
+            std::collections::btree_map::Entry::Occupied(mut entry) => {
+                let local = entry.get_mut();
+                if local.eligible != eligible || local.terminal != terminal {
+                    local.at = cid;
+                    if (local.eligible && !eligible) || (!local.terminal && terminal) {
+                        local.loss = Some(cid);
+                    }
+                    local.eligible = eligible;
+                    local.terminal = terminal;
+                }
+            }
+        }
+    }
+
+    pub(crate) fn max_cid(&self) -> Option<Cid> {
+        self.policies
+            .values()
+            .flat_map(|replicas| replicas.values())
+            .flat_map(|observation| std::iter::once(observation.at).chain(observation.loss))
+            .max()
+    }
+
+    pub(crate) fn losses(&self, policy: Uuid) -> BTreeMap<Uuid, Cid> {
+        self.policies
+            .get(&policy)
+            .into_iter()
+            .flat_map(|replicas| replicas.iter())
+            .filter_map(|(replica, observation)| observation.loss.map(|loss| (*replica, loss)))
+            .collect()
+    }
+
+    pub(crate) fn merge(&mut self, other: &Self) {
+        for (policy, replicas) in &other.policies {
+            let current = self.policies.entry(*policy).or_default();
+            for (replica, observation) in replicas {
+                current
+                    .entry(*replica)
+                    .and_modify(|existing| {
+                        let loss = existing.loss.max(observation.loss);
+                        if observation.at > existing.at {
+                            *existing = observation.clone();
+                        } else if observation.at == existing.at {
+                            // Deterministic and conservative even for inconsistent equal-CID data.
+                            existing.eligible &= observation.eligible;
+                            existing.terminal |= observation.terminal;
+                        }
+                        existing.loss = loss;
+                    })
+                    .or_insert_with(|| observation.clone());
+            }
+        }
+    }
+
+    pub(crate) fn validate(&self) -> bool {
+        self.policies.values().all(|replicas| {
+            replicas.iter().all(|(replica, observation)| {
+                !(observation.eligible && observation.terminal)
+                    && observation.at.s_uuid == *replica
+                    && observation
+                        .loss
+                        .is_none_or(|loss| loss.s_uuid == *replica && loss <= observation.at)
+            })
+        })
+    }
+}
+
+/// Binding for the gated proof profile. A key may be
+/// absent while a code is pending, never on a settled bound grant.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct OAuth2ProofBinding {
+    pub(crate) jkt: Option<[u8; 32]>,
+    pub(crate) deadline: u64,
+}
+
+/// Verified signed-registration provenance. Historical grants alone may omit this.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OAuth2DynamicProfile {
+    pub(crate) registration_format: u8,
+    pub(crate) profile: kanidm_proto::oauth2_registration::DynamicProfile,
+}
+
+impl OAuth2DynamicProfile {
+    pub(crate) fn valid(self, binding: Option<OAuth2ProofBinding>, pending: bool) -> bool {
+        use kanidm_proto::oauth2_registration::DynamicProfile;
+        self.registration_format == 2
+            && match self.profile {
+                DynamicProfile::Interactive => binding.is_none(),
+                DynamicProfile::BackgroundDpop => binding.is_some_and(|binding| {
+                    binding.deadline != 0 && (pending || binding.jkt.is_some())
+                }),
+            }
+    }
+}
+
+/// What a person approved for one dynamically registered client.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OAuth2DynamicGrant {
+    pub(crate) profile: Option<OAuth2DynamicProfile>,
+    /// Losses observed before this approval. Absence is incomplete legacy state.
+    pub(crate) eligibility: Option<BTreeMap<Uuid, Cid>>,
+    pub(crate) binding: Option<OAuth2ProofBinding>,
+    /// The approving replica spends codes and rotates bearer refresh tokens.
+    /// Older draft grants without a writer remain visible and revocable.
+    pub(crate) writer: Option<Uuid>,
+    /// The SHA-256 of the exact client ID.
+    pub client_digest: Vec<u8>,
+    pub registration: Uuid,
+    /// The registration policy and the key within it that signed the client ID.
+    pub generation: Uuid,
+    pub key_id: String,
+    pub authorised_at: OffsetDateTime,
+    pub scopes: BTreeSet<String>,
+    /// The name that the application chose for itself. This is unverified.
+    pub label: Option<String>,
+    /// The authorisation code hasn't been exchanged yet.
+    pub pending: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1450,6 +1612,7 @@ pub enum Value {
     Session(Uuid, Session),
     ApiToken(Uuid, ApiToken),
     OAuth2Session(Uuid, OAuth2Session),
+    OAuth2DcrState(OAuth2DcrState),
 
     JwsKeyEs256(JwsEs256Signer),
     JwsKeyRs256(JwsRs256Signer),
@@ -1521,6 +1684,7 @@ impl PartialEq for Value {
             (Value::Int64(a), Value::Int64(b)) => a.eq(b),
             // Uint64
             (Value::Uint64(a), Value::Uint64(b)) => a.eq(b),
+            (Value::OAuth2DcrState(a), Value::OAuth2DcrState(b)) => a == b,
             // Cid
             (Value::Cid(a), Value::Cid(b)) => a.eq(b),
             // DateTime
@@ -2354,6 +2518,7 @@ impl Value {
             | Value::JwsKeyEs256(_)
             | Value::Session(_, _)
             | Value::OAuth2Session(_, _)
+            | Value::OAuth2DcrState(_)
             | Value::JwsKeyRs256(_)
             | Value::UiHint(_)
             | Value::CredentialType(_)

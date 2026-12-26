@@ -286,6 +286,24 @@ pub struct ReplIncrementalEntryV1 {
 }
 
 impl ReplIncrementalEntryV1 {
+    /// Preserve the supplied value as well as its CID when deciding whether a CRDT join
+    /// needs publication. Comparing only local pre/post content misses a higher-CID subset.
+    pub(super) fn dynamic_eligibility_state(&self) -> Option<(Cid, crate::value::OAuth2DcrState)> {
+        let ReplStateV1::Live { attrs, .. } = &self.st else {
+            return None;
+        };
+        let ReplAttrStateV1 {
+            cid,
+            attr: Some(DbValueSetV2::Oauth2DcrState(state)),
+        } = attrs.get(&Attribute::from(
+            crate::migration_data::oauth2_dcr::ELIGIBILITY_STATE,
+        ))?
+        else {
+            return None;
+        };
+        Some((cid.into(), state.clone()))
+    }
+
     pub(super) fn schema_manifest_update(
         &self,
     ) -> Result<Option<DomainSchemaManifest>, OperationError> {
