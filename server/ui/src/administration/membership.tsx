@@ -80,17 +80,20 @@ export function AddMembershipDialog({
 export function RemoveMembershipDialog({
   group,
   member,
+  text,
   onClose,
 }: {
   group: { uuid: string; title: string };
   member: { uuid: string; title: string };
+  /** What the member loses. */
+  text: string;
   onClose: () => void;
 }) {
   const { t } = useTranslation();
   return (
     <ActionDialog
       title={t("groups.removeTitle", { member: member.title, group: group.title })}
-      description={t("groups.removeText")}
+      description={text}
       action={t("actions.remove")}
       isDestructive
       change={() => removeMember(group.uuid, member.uuid)}

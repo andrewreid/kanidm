@@ -1,8 +1,9 @@
 import * as v from "valibot";
 import { ClientAttributes, clientOf, type OAuth2Client } from "./oauth2Clients";
 import { ApiError, NOT_UNIQUE, request } from "./request";
+import { ServiceAccountAttributes, type ApiToken } from "./serviceAccounts";
 
-/** Everything that depends on how SCIM represents a person, group or OAuth2 client. */
+/** Everything that depends on how SCIM represents a person, group, OAuth2 client or service account. */
 
 /** The attributes that the caller can use in a way: all of them, or these. */
 const Access = v.union([
@@ -65,7 +66,7 @@ const Reference = v.object({
 /** Another entry, of which the caller can perhaps see nothing else. */
 export type Reference = v.InferOutput<typeof Reference>;
 
-/** A person, group or OAuth2 client, and what the caller can do with it now. */
+/** A person, group, OAuth2 client or service account, and what the caller can do with it now. */
 export interface Entry {
   uuid: string;
   classes: string[];
@@ -82,6 +83,8 @@ export interface Entry {
   customFields: CustomField[];
   /** All of it is empty for something else. */
   client: OAuth2Client;
+  /** The API tokens of a service account. */
+  tokens: ApiToken[];
   canSee: (attribute: string) => boolean;
   /** Whether the caller can see, set and remove an attribute. */
   canChange: (attribute: string) => boolean;
@@ -104,6 +107,7 @@ export const Entry = v.pipe(
     dynmember: References,
     directmemberof: References,
     ...ClientAttributes.entries,
+    ...ServiceAccountAttributes.entries,
     extAccessCheck: v.object({
       delete: v.boolean(),
       search: Access,
@@ -139,6 +143,7 @@ export const Entry = v.pipe(
       groups: value.directmemberof,
       customFields: [...customFields].toSorted(),
       client: clientOf(value.id, value),
+      tokens: value.api_token_session,
       canSee: (attribute) => allows(search, attribute),
       // Without seeing the value, the caller would replace it unknowingly.
       canChange: (attribute) =>
@@ -166,11 +171,12 @@ export const shortName = (spn: string): string => spn.split("@")[0] ?? spn;
 /** Attributes to set. Null removes one. */
 export type Changes = Partial<Record<TextAttribute, string | null>> & { mail?: Mail[] | null };
 
-export type EntryType = "person" | "group" | "oauth2_client";
+export type EntryType = "person" | "group" | "oauth2_client" | "service_account";
 export const PATHS = {
   person: "/scim/v1/Person",
   group: "/scim/v1/Group",
   oauth2_client: "/scim/v1/OAuth2Service",
+  service_account: "/scim/v1/ServiceAccount",
 } as const;
 
 export function getEntry(type: EntryType, id: string, signal?: AbortSignal): Promise<Entry> {

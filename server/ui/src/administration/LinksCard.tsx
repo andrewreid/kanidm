@@ -8,7 +8,7 @@ import { Card } from "@/components/Card";
 import { SearchField } from "@/components/SearchField";
 import { Button } from "@/components/ui/button";
 import { titleOf } from "@/entry/describe";
-import { CardHeader } from "./RowsCard";
+import { CardHeader, keepFocus } from "./RowsCard";
 import { pageOf, useKind } from "./kinds";
 
 /** How many are shown at first, and added at a time. */
@@ -42,7 +42,7 @@ interface Props {
   onRemove: (link: LinkedEntry) => void;
 }
 
-/** The members of a group, or the groups of a person. */
+/** The members of a group, or the groups of an entry. */
 export function LinksCard({
   title,
   description,
@@ -103,6 +103,7 @@ export function LinksCard({
           return (
             <li
               key={reference.uuid}
+              ref={keepFocus}
               tabIndex={-1}
               className="flex min-h-16 items-center gap-3 border-t px-5 py-3 max-md:px-4"
             >

@@ -2,17 +2,14 @@ import { queryOptions, useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { getSecret, replaceSecret } from "@/api/oauth2Clients";
-import { ServerUnreachableError } from "@/api/request";
-import { ChangeDialog } from "@/administration/ChangeDialog";
+import { ActionDialog } from "@/administration/ActionDialog";
 import { CopyDetail, type EntryState } from "@/administration/EntryPage";
 import { useDialog } from "@/administration/useDialog";
 import { Card } from "@/components/Card";
 import { CopyText } from "@/components/CopyButton";
 import { Button } from "@/components/ui/button";
-import { ChangeError } from "@/entry/ChangeError";
 import { Detail } from "@/entry/DetailsCard";
 import { isPublicClient, titleOf } from "@/entry/describe";
-import { useChange } from "@/entry/useChange";
 import { ErrorNote, Note } from "@/layout/Note";
 
 /** What the settings of the application need. */
@@ -108,27 +105,16 @@ function SecretDialog({
 }) {
   const { t } = useTranslation();
   const [isShown, setIsShown] = useState(!isReplacing);
-  // This stays true if the user tries again and the server refuses that.
-  const [isUnconfirmed, setIsUnconfirmed] = useState(false);
-  const change = useChange({
-    change: () => replaceSecret(uuid),
-    onSuccess: () => setIsShown(true),
-    onError: (error) => setIsUnconfirmed((was) => was || error instanceof ServerUnreachableError),
-  });
   return (
-    <ChangeDialog
+    <ActionDialog
       title={t("clients.replaceSecretTitle")}
       description={t("clients.replaceSecretText", { name })}
       action={t("clients.replace")}
       isDestructive
-      change={change}
-      note={
-        change.error &&
-        !(change.error instanceof ServerUnreachableError) && (
-          <ChangeError error={change.error} refused={t("clients.refused")} />
-        )
-      }
-      onSubmit={() => change.submit(undefined)}
+      change={() => replaceSecret(uuid)}
+      refused={t("clients.refused")}
+      unconfirmed={t("clients.secretUnconfirmed")}
+      onDone={() => setIsShown(true)}
       onClose={onClose}
       result={
         isShown
@@ -139,10 +125,7 @@ function SecretDialog({
             }
           : null
       }
-    >
-      {/* This matters even if editing has locked meanwhile. */}
-      {isUnconfirmed && <Note>{t("clients.secretUnconfirmed")}</Note>}
-    </ChangeDialog>
+    />
   );
 }
 

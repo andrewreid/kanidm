@@ -8,7 +8,7 @@ import {
 import { getEntry, type EntryType } from "@/api/entry";
 import type { AuthenticatedSession } from "@/api/session";
 
-/** The key of everything about people, groups and OAuth2 clients, which one change can affect in several places. */
+/** The key of everything about people, groups, OAuth2 clients and service accounts, which one change can affect in several places. */
 export const ENTRIES_KEY = ["entries"];
 
 /** What an answer is for: this account, since editing was last unlocked or locked. */

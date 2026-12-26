@@ -50,6 +50,7 @@ function accountOnly({ uuid, spn, display_name }: AuthenticatedSession): Entry {
     groups: [],
     customFields: [],
     client: NO_CLIENT,
+    tokens: [],
     canSee: () => true,
     canChange: () => false,
     canSet: () => false,

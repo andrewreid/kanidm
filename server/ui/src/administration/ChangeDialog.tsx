@@ -19,8 +19,11 @@ interface Props {
   onClose: () => void;
   /** The fields. */
   children?: ReactNode;
-  /** Shown in place of all of this once the change was made, if the user needs it. */
-  result?: { title: string; description: string; content: ReactNode } | null;
+  /**
+   * Shown in place of all of this once the change was made, if the user needs it. No button has the
+   * focus then, so that holding Enter doesn't close it.
+   */
+  result?: { title: string; description: string; content: ReactNode } | null | undefined;
 }
 
 /** A dialog that makes one change, and stays open if it fails. */
@@ -53,9 +56,7 @@ export function ChangeDialog({
       >
         {result.content}
         <DialogActions>
-          <Button data-main-action onClick={onClose}>
-            {t("actions.done")}
-          </Button>
+          <Button onClick={onClose}>{t("actions.done")}</Button>
         </DialogActions>
       </PageDialog>
     );

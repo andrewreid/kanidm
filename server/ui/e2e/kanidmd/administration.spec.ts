@@ -1,5 +1,6 @@
-import type { Page } from "@playwright/test";
+import type { APIRequestContext, Page } from "@playwright/test";
 import type { Accounts } from "../../dev/accounts.ts";
+import { SERVER_ORIGIN } from "../../dev/settings.ts";
 import { expect, test, uniqueName } from "./accounts.ts";
 import { button, field, heading, signIn, unlock } from "./pages.ts";
 
@@ -360,6 +361,114 @@ test("manage an OAuth2 client", async ({ page, accounts }) => {
   await expect(heading(page)).toHaveText("OAuth2 clients");
 });
 
+/** What the server answers to software that uses this token. */
+const useToken = (request: APIRequestContext, token: string) =>
+  request.get(`${SERVER_ORIGIN}/v1/self`, { headers: { Authorization: `Bearer ${token}` } });
+
+test("manage a service account", async ({ page, accounts, browser, request }) => {
+  const manager = await accounts.createWithPassword(uniqueName(), "Synthetic Manager");
+  const user = await signInAs(page, accounts, "idm_service_account_admins");
+  const [name, team] = [uniqueName(), uniqueName()];
+  await accounts.createGroup(team, [manager.username]);
+
+  // The administrator creates it, but can't use it.
+  await link(page, "Service accounts").click();
+  await button(page, "New service account").click();
+  await unlock(page, user);
+  await field(page, "Display name").fill("Synthetic Software");
+  await field(page, "Name").fill(name);
+  await field(page, "Managed by").fill("nobody_at_all");
+  await button(page, "Create").click();
+  await expect(page.getByRole("alert")).toHaveText(/^No person, group or service account/);
+  await field(page, "Managed by").fill(team);
+  await button(page, "Create").click();
+  await expect(heading(page)).toHaveText("Synthetic Software");
+  await expect(main(page)).toContainText(`${name}@localhost`);
+  const list = page.getByRole("tabpanel", { name: "API tokens" });
+  await expect(list).toContainText("No tokens yet.");
+  await expect(list).toContainText(
+    `You can't create tokens for this account, but ${team} can. You can change who manages it in the details.`,
+  );
+  await expect(button(page, "Create token")).toHaveCount(0);
+
+  const other = await browser.newContext({ ignoreHTTPSErrors: true });
+  const managing = await other.newPage();
+  await signIn(managing, manager);
+  await link(managing, "Service accounts").click();
+  await expect(rows(managing)).toHaveText(["Synthetic Software"]);
+  await expect(button(managing, "New service account")).toHaveCount(0);
+  await rows(managing).click();
+  const mine = await tab(managing, "API tokens");
+  const create = async (label: string, length: string) => {
+    await field(managing, "Label").fill(label);
+    await field(managing, "Length").selectOption(length);
+    await button(managing, "Create").click();
+    const shown = managing
+      .getByRole("dialog", { name: "Your new token" })
+      .getByText(/^[\w-]+\.[\w-]+\.[\w-]+$/);
+    const token = (await shown.textContent()) ?? "";
+    await button(managing, "Done").click();
+    return token;
+  };
+  await button(managing, "Create token").click();
+  await unlock(managing, manager);
+  const long = await create("Standard", "Standard");
+  await button(managing, "Create token").click();
+  const short = await create("Short", "Short: up to 128 characters");
+  expect(short.length).toBeLessThanOrEqual(128);
+  await expect(mine.getByRole("listitem")).toHaveText([/^ShortRead only/, /^StandardRead only/]);
+  for (const token of [long, short]) {
+    const response = await useToken(request, token);
+    expect(response.status()).toBe(200);
+    expect(await response.text()).toContain(name);
+  }
+
+  // The server still accepts a new standard token for five minutes, so only the short one shows
+  // that revoking works.
+  await button(managing, "Revoke Short").click();
+  await button(managing, "Revoke").click();
+  await saved(managing, "Token revoked");
+  await expect(mine.getByRole("listitem")).toHaveText([/^Standard/]);
+  expect((await useToken(request, short)).status()).toBe(401);
+
+  // The end of the account applies to every token at once.
+  await tab(managing, "Details");
+  await button(managing, "Edit").click();
+  await expect(field(managing, "Name")).toHaveCount(0);
+  await expect(field(managing, "Managed by")).toHaveCount(0);
+  await field(managing, "Valid until").fill("2020-01-02T03:04");
+  await button(managing, "Save").click();
+  await saved(managing, "Saved");
+  await expect(main(managing)).toContainText("Expired");
+  expect((await useToken(request, long)).status()).toBe(401);
+  await other.close();
+
+  // The administrator can revoke a token that somebody else created.
+  await page.reload();
+  await button(page, "Revoke Standard").click();
+  await button(page, "Revoke").click();
+  await saved(page, "Token revoked");
+  await expect(list).toContainText("No tokens yet.");
+  await button(page, "Delete").click();
+  await page.getByRole("dialog").getByRole("button", { name: "Delete" }).click();
+  await saved(page, "Moved to the recycle bin");
+  await expect(heading(page)).toHaveText("Service accounts");
+});
+
+test("the account for people who haven't signed in", async ({ page, accounts }) => {
+  const user = await signInAs(page, accounts, "idm_service_account_admins");
+  await link(page, "Service accounts").click();
+  await search(page).fill("anonymous");
+  await expect(rows(page)).toHaveText(["Anonymous"]);
+  await rows(page).click();
+  await expect(main(page)).toContainText("This account is part of the server");
+  await expect(button(page, "Delete")).toHaveCount(0);
+  await button(page, "Edit").click();
+  await unlock(page, user);
+  await expect(button(page, "Add an address")).toBeVisible();
+  await expect(page.getByRole("textbox")).toHaveCount(0);
+});
+
 test("people without a role administer nothing", async ({ page, accounts }) => {
   await signInAs(page, accounts);
   await expect(page.getByText("Administration")).toHaveCount(0);
@@ -367,6 +476,7 @@ test("people without a role administer nothing", async ({ page, accounts }) => {
     ["people", "You can't view people"],
     ["groups", "You can't view groups"],
     ["oauth2-clients", "You can't view OAuth2 clients"],
+    ["service-accounts", "You can't view service accounts"],
   ]) {
     await page.goto(`/ui/${path}`);
     await expect(main(page)).toContainText(text ?? "");

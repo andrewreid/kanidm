@@ -17,7 +17,9 @@ export function CardHeader({
   return (
     <div className="flex flex-wrap items-center justify-between gap-3 p-5">
       <div className="flex-[1_1_17.5rem]">
-        <h2 className="text-lg font-semibold">{title}</h2>
+        <h2 tabIndex={-1} className="text-lg font-semibold outline-none">
+          {title}
+        </h2>
         <p className="max-w-[70ch] text-muted-foreground">{description}</p>
       </div>
       {children}
@@ -63,6 +65,16 @@ export function RowsCard({
   );
 }
 
+/**
+ * The ref of a row. If the row has the focus when it is removed, the focus moves to the title of the
+ * card, so that keyboard and screen reader users continue there.
+ */
+export const keepFocus = (row: HTMLLIElement) => () => {
+  if (row.contains(document.activeElement)) {
+    row.closest("ul")?.parentElement?.querySelector("h2")?.focus();
+  }
+};
+
 export const rowStyle = "flex min-h-16 flex-wrap items-center gap-3 border-t px-5 py-3 max-md:px-4";
 
 export function Row({
@@ -80,7 +92,7 @@ export function Row({
   children?: ReactNode;
 }) {
   return (
-    <li className={cn(rowStyle, className)}>
+    <li ref={keepFocus} className={cn(rowStyle, className)}>
       <div className="min-w-0 flex-[1_1_15rem] wrap-anywhere">
         <div className="font-medium">{title}</div>
         <div className="text-muted-foreground empty:hidden">{text}</div>

@@ -2,7 +2,7 @@ import * as v from "valibot";
 import { Entry, PATHS, type Changes, type EntryType, type Reference } from "./entry";
 import { ApiError, request } from "./request";
 
-/** Listing, creating and deleting people, groups and OAuth2 clients. See "Slice 5" of the web client design. */
+/** Listing, creating and deleting people, groups, OAuth2 clients and service accounts. See "Slice 5" of the web client design. */
 
 const TypeAccess = v.object({
   /** Whether the user can see such an entry other than their own. */
@@ -14,6 +14,7 @@ const Administration = v.object({
   person: TypeAccess,
   group: TypeAccess,
   oauth2_client: TypeAccess,
+  service_account: TypeAccess,
 });
 export type Administration = v.InferOutput<typeof Administration>;
 
@@ -37,6 +38,7 @@ export interface ListOptions {
 const LIST_ATTRIBUTES = [
   "account_expire",
   "account_valid_from",
+  "api_token_session",
   "class",
   "description",
   "displayname",

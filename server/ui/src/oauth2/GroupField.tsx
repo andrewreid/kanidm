@@ -16,7 +16,7 @@ export function GroupField({
     <NameField
       type="group"
       label={t("groups.kind")}
-      {...(data?.group.view === false && { hint: t("clients.groupHint") })}
+      {...(data?.group.view === false && { hint: t("groups.enterExact") })}
       name="group"
       exclude={used}
       hasDynamic
