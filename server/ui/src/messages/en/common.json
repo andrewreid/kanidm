@@ -101,6 +101,7 @@
     "usePasswordAndSecurityKey": "Use password and security key",
     "useProvider": "Use your login provider",
     "username": "Username",
+    "verifyCredential": "What you signed in with can't be used to confirm it's you. Select \"Not you?\" to sign in another way.",
     "waitForPasskey": "Waiting for your passkey",
     "waitForSecurityKey": "Waiting for your security key",
     "wrongAfterSecurityKey": "The password is wrong. Start again with your security key.",

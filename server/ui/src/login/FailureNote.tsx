@@ -1,8 +1,6 @@
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
-import { ServerUnreachableError } from "@/api/request";
-import { Alert } from "@/components/ui/alert";
-import { WithOperationId, useErrorText } from "@/layout/errorText";
+import { ErrorNote, Note } from "@/layout/Note";
 import type { Failure, LoginOptions, LoginState } from "./LoginFlow";
 
 type Purpose = LoginOptions["purpose"];
@@ -42,28 +40,23 @@ export function blockedText(reason: BlockedReason, hasOtherMethods: boolean, t: 
 /** Why the last attempt failed. The username has an error of its own instead. */
 export function FailureNote({ state, purpose }: { state: LoginState; purpose: Purpose }) {
   const { t } = useTranslation();
-  const errorText = useErrorText();
   const { failure, hasOtherMethods } = state;
   if (!failure || failure.kind === "unknownUsername") {
     return null;
   }
 
-  let text: string;
-  let operationId: string | null = null;
-  if (failure.kind === "error" && !(failure.error instanceof ServerUnreachableError)) {
-    ({ description: text, operationId } = errorText(failure.error));
-  } else {
-    text = describe(failure, purpose, hasOtherMethods, t);
+  if (failure.kind === "error") {
+    return <ErrorNote id={NOTE_ID} error={failure.error} />;
   }
   return (
-    <Alert id={NOTE_ID} className="rounded-md px-3.5 py-3">
-      <WithOperationId operationId={operationId}>{text}</WithOperationId>
-    </Alert>
+    <Note id={NOTE_ID}>
+      <p>{describe(failure, purpose, hasOtherMethods, t)}</p>
+    </Note>
   );
 }
 
 function describe(
-  failure: Exclude<Failure, { kind: "unknownUsername" }>,
+  failure: Exclude<Failure, { kind: "unknownUsername" | "error" }>,
   purpose: Purpose,
   hasOtherMethods: boolean,
   t: TFunction,
@@ -82,8 +75,6 @@ function describe(
       return isUnlock ? t("unlock.interrupted") : t("login.interrupted");
     case "noEffect":
       return isUnlock ? t("unlock.noEffect") : t("login.noEffect");
-    case "error":
-      return `${t("unreachable.title")}. ${t("unreachable.description")}`;
   }
 }
 
@@ -118,8 +109,20 @@ function describeDenied(
     case "noCredentials":
       return t("login.noCredentials");
     case "credential":
-      return purpose === "unlock" ? t("unlock.credential") : t("login.denied");
+      return describeCredential(purpose, t);
     default:
+      return t("login.denied");
+  }
+}
+
+/** The credential of the session can't be used again. */
+function describeCredential(purpose: Purpose, t: TFunction): string {
+  switch (purpose) {
+    case "unlock":
+      return t("unlock.credential");
+    case "verify":
+      return t("login.verifyCredential");
+    case "signIn":
       return t("login.denied");
   }
 }

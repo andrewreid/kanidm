@@ -3,6 +3,7 @@ import {
   sendCredential,
   startLogin,
   startUnlock,
+  startVerify,
   type AuthResponse,
   type AuthState,
   type Challenge,
@@ -24,7 +25,7 @@ const DENIED = new Map<string, DeniedReason>([
   ["invalid credential state", "noCredentials"],
   ["password is in badlist", "unsafePassword"],
   ["the credential no longer meets account policy requirements", "policy"],
-  // When unlocking, the credential that was used to sign in can't be used again.
+  // When confirming, the credential that was used to sign in can't be used again.
   ["invalid credential message", "credential"],
 ]);
 export type DeniedReason =
@@ -60,7 +61,7 @@ export type KeyName = "passkey" | "securitykey";
 export type Step =
   /** Only when signing in. */
   | { name: "username" }
-  /** Only when unlocking, until the server says which credential to ask for. */
+  /** Except when signing in, until the server says which credential to ask for. */
   | { name: "opening" }
   /** Only when signing in. */
   | { name: "method"; methods: Method[] }
@@ -91,13 +92,17 @@ export type LoginOptions = (
       returnTo: string;
     }
   | {
-      purpose: "unlock";
+      /** Confirm the credentials of the current session, to unlock editing or for an application. */
+      purpose: "unlock" | "verify";
       /** Get the session from the server again, and return whether it is still the same account's. */
       isSameAccount: () => Promise<boolean>;
     }
 ) & {
-  /** Get the session from the server again, and return whether the login had its effect. */
-  confirm: () => Promise<boolean>;
+  /**
+   * Get the session from the server again, and return whether the login had its effect. If the
+   * server did not say that it accepted the credentials, the effect is the only evidence.
+   */
+  confirm: (isAccepted: boolean) => Promise<boolean>;
 };
 
 class DeniedError extends Error {
@@ -137,9 +142,9 @@ type Position = { id: string } & (
 );
 
 /**
- * Signing in, or unlocking editing. Every failure ends the login on the server, except for one of a
- * passkey or security key in the browser. The next attempt then begins another login. Nothing is
- * sent again without the user asking for it.
+ * Signing in, or confirming the credentials of the session. Every failure ends the login on the
+ * server, except for one of a passkey or security key in the browser. The next attempt then begins
+ * another login. Nothing is sent again without the user asking for it.
  *
  * After a failure the user continues where the method began. When signing in with a passkey or
  * security key, that is the list of methods.
@@ -199,7 +204,7 @@ export class LoginFlow {
     });
   }
 
-  /** Begin to unlock editing. */
+  /** Begin to confirm the credentials of the session. */
   open(): Promise<void> {
     return this.#perform((signal) => this.#begin(signal));
   }
@@ -339,7 +344,7 @@ export class LoginFlow {
   /** Where the user can try again. */
   #stepAfter({ kind }: Failure): Step {
     const step = this.#firstStep ?? this.#state.step;
-    if (this.#options.purpose === "unlock") {
+    if (this.#options.purpose !== "signIn") {
       return step;
     }
     if (kind === "interrupted" || kind === "unknownUsername" || kind === "noMethod") {
@@ -351,7 +356,7 @@ export class LoginFlow {
   /** The session shows whether a login had its effect, even if its answer was lost. */
   async #hasEffect(): Promise<boolean> {
     try {
-      return await this.#options.confirm();
+      return await this.#options.confirm(false);
     } catch {
       return false;
     }
@@ -386,12 +391,13 @@ export class LoginFlow {
     this.#position = { id: sessionid, kind: "method" };
   }
 
-  /** Reach the first credential of the chosen method, or of unlocking. */
+  /** Reach the first credential of the chosen method, or of the session. */
   async #begin(signal: AbortSignal): Promise<void> {
     const method = this.#method;
     let response: AuthResponse;
-    if (this.#options.purpose === "unlock") {
-      response = await startUnlock(signal);
+    if (this.#options.purpose !== "signIn") {
+      const start = this.#options.purpose === "unlock" ? startUnlock : startVerify;
+      response = await start(signal);
       signal.throwIfAborted();
       // Another account can have signed in since, in another tab. A check before this could miss it.
       const isSameAccount = await this.#options.isSameAccount();
@@ -478,7 +484,7 @@ export class LoginFlow {
 
   /** Check that the accepted credentials had their effect. */
   async #finish(signal: AbortSignal): Promise<void> {
-    const hasEffect = await this.#options.confirm();
+    const hasEffect = await this.#options.confirm(true);
     signal.throwIfAborted();
     this.#isAccepted = false;
     if (!hasEffect) {

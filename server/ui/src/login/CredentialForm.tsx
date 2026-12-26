@@ -79,7 +79,7 @@ export function CredentialForm({
       ref={form}
       noValidate
       onSubmit={submit}
-      className={cn("flex flex-col", purpose === "signIn" ? "gap-4.5" : "gap-4")}
+      className={cn("flex flex-col", purpose === "unlock" ? "gap-4" : "gap-4.5")}
     >
       <input name="username" autoComplete="username" defaultValue={username} readOnly hidden />
       {code === "totp" && (
@@ -90,7 +90,7 @@ export function CredentialForm({
           name="code"
           inputMode="numeric"
           autoComplete="one-time-code"
-          placeholder={purpose === "signIn" ? t("login.codePlaceholder") : undefined}
+          placeholder={purpose === "unlock" ? undefined : t("login.codePlaceholder")}
           readOnly={isWaiting}
           className="font-mono text-sm"
         />
