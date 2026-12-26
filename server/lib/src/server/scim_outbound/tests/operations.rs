@@ -432,7 +432,7 @@ async fn remove_during_outage(lab: &Lab) {
 
 async fn assert_enable_denied(lab: &Lab, actor: &Identity, enable: Command, repair_visible: bool) {
     let status = lab.status(actor).await;
-    assert!(status.access.configure);
+    assert!(status.access.configure && !status.access.enable);
     assert_eq!(status.rules.is_some(), repair_visible);
     assert!(matches!(
         lab.administer(actor, enable).await,
@@ -456,7 +456,7 @@ async fn enable_after_purge_recovers_confirmed_suspensions(server: &QueryServer)
     let review = lab.status(&actor).await;
     assert!(review.configured && !review.enabled);
     assert_eq!(review.pending_suspensions, 2);
-    assert!(review.access.configure);
+    assert!(review.access.configure && review.access.enable);
     assert_eq!(review.rules, original.rules);
     assert!(review.access.rules && review.access.assign && !review.access.retry);
     assert_silent(&lab, Stopped::Disabled).await;

@@ -497,3 +497,123 @@ async fn reject_unpublished_and_inconsistent_fields(server: &QueryServer) {
         assert_eq!(Config::read(&mut tx, id).unwrap(), config);
     }
 }
+
+#[qs_test(domain_level = DOMAIN_LEVEL_1_13)]
+async fn retired_alias_cleanup_survives_unpublished_mapping(server: &QueryServer) {
+    let server = publisher(server).await;
+    let mut tx = server.write(duration_from_epoch_now()).await.unwrap();
+    let (actor, _) = setup(&mut tx);
+    grant(&mut tx, &format!("{READ} {FIELDS}"), WRITE);
+    let config = mail_destination(&mut tx);
+    let mut staff = rule(&[Source::Person(SAM)]);
+    staff.primary = Mapping::LowercaseName {
+        suffix: "@example.org".into(),
+    };
+    staff.aliases.insert(
+        CONSULTING,
+        AliasConfig {
+            value: Mapping::Template("{ext_lastname|lowercase}@example.org".into()),
+            required: false,
+            sources: Some([Source::Group(GROUP)].into()),
+        },
+    );
+    let config = apply(
+        &mut tx,
+        &actor,
+        config.id,
+        edit(&config, &[(STAFF, staff)]),
+        None,
+    )
+    .unwrap();
+    tx.internal_delete_uuid(GROUP).unwrap();
+    let retirement = edit(
+        &config,
+        &[(
+            STAFF,
+            RuleConfig {
+                retired: true,
+                ..config.rules[&STAFF].clone()
+            },
+        )],
+    );
+    let review = preview(&mut tx, &actor, config.id, &retirement);
+    let config = apply(&mut tx, &actor, config.id, retirement, Some(review)).unwrap();
+    // Publication binds the manifest field to its installed schema identity.
+    // Model identity inconsistency as in the existing negative publication
+    // tests. Public manifest edits cannot remove installed fields.
+    use crate::schema::SchemaTransaction;
+    let fields = tx
+        .schema
+        .get_attributes()
+        .values()
+        .cloned()
+        .map(|mut field| {
+            if field.name.as_str() == "ext_lastname" {
+                field.uuid = Uuid::new_v4();
+            }
+            field
+        })
+        .collect::<Vec<_>>();
+    tx.schema.update_attributes(fields.into_iter()).unwrap();
+    assert!(!tx
+        .domain_schema_manifest()
+        .unwrap()
+        .unwrap()
+        .person_strings(&tx.schema)
+        .contains(&Attribute::from("ext_lastname")));
+    let mut cleanup = config.rules[&STAFF].clone();
+    cleanup.aliases.get_mut(&CONSULTING).unwrap().sources = Some(Default::default());
+    let state = serde_cbor::to_vec(&Config::read(&mut tx, config.id).unwrap()).unwrap();
+    for right in [
+        "scimoutboundrouting",
+        "scimoutboundgroup",
+        "scimoutboundrules",
+    ] {
+        grant(
+            &mut tx,
+            &format!("{READ} {FIELDS}"),
+            &WRITE.replace(right, ""),
+        );
+        assert_eq!(
+            apply(
+                &mut tx,
+                &actor,
+                config.id,
+                edit(&config, &[(STAFF, cleanup.clone())]),
+                None
+            ),
+            Err(OperationError::AccessDenied)
+        );
+        assert_eq!(
+            serde_cbor::to_vec(&Config::read(&mut tx, config.id).unwrap()).unwrap(),
+            state
+        );
+    }
+    grant(&mut tx, &format!("{READ} ext_firstname"), WRITE);
+    assert_eq!(
+        apply(
+            &mut tx,
+            &actor,
+            config.id,
+            edit(&config, &[(STAFF, cleanup.clone())]),
+            None
+        ),
+        Err(OperationError::AccessDenied)
+    );
+    assert_eq!(
+        serde_cbor::to_vec(&Config::read(&mut tx, config.id).unwrap()).unwrap(),
+        state
+    );
+    grant(&mut tx, &format!("{READ} {FIELDS}"), WRITE);
+    let repaired = apply(
+        &mut tx,
+        &actor,
+        config.id,
+        edit(&config, &[(STAFF, cleanup.clone())]),
+        None,
+    )
+    .unwrap();
+    assert_eq!(repaired.rules[&STAFF], cleanup);
+    assert!(repaired.rules[&STAFF].retired);
+    assert!(Config::assignments(&mut tx, config.id).unwrap().is_empty());
+}

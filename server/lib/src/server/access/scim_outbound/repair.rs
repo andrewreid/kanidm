@@ -54,6 +54,7 @@ async fn deleted_sources_offer_repair_without_approving_unknown_additions(server
     for stage in 0..3 {
         let state = saved(&mut tx, config.id);
         let shown = status(&mut tx, &actor, config.id);
+        assert!(!shown.access.enable);
         assert!(
             shown.rules.is_some()
                 && shown.access.assign
@@ -130,7 +131,8 @@ async fn deleted_sources_offer_repair_without_approving_unknown_additions(server
     )
     .unwrap();
     assert!(repaired.rules[&CONSULTING].retired && repaired.rules[&CONSULTING].sources.is_empty());
-    assert!(status(&mut tx, &actor, config.id).access.retry);
+    let shown = status(&mut tx, &actor, config.id);
+    assert!(shown.access.retry && shown.access.enable);
     // Retirement and cleanup preserve the enable/recovery proof boundary. With
     // the saved stale selectors removed, normal current-rule review succeeds.
     let replica = tx.scim_outbound_replica();
@@ -221,7 +223,7 @@ async fn hidden_live_sources_remain_denied_but_configure_can_pause(server: &Quer
         )])
         .unwrap();
     let shown = status(&mut tx, &actor, config.id);
-    assert!(shown.rules.is_none() && shown.access.configure);
+    assert!(shown.rules.is_none() && shown.access.configure && !shown.access.enable);
     for next in [
         rule(&[]),
         RuleConfig {
@@ -682,4 +684,47 @@ async fn retired_cleanup_preserves_mappings_and_never_bypasses_hidden_live_sourc
         Err(OperationError::AccessDenied)
     );
     assert_eq!(saved(&mut tx, config.id), state);
+}
+
+#[qs_test]
+async fn rules_only_operator_can_retire_visible_live_sources(server: &QueryServer) {
+    let mut tx = server.write(duration_from_epoch_now()).await.unwrap();
+    let (actor, _) = setup(&mut tx);
+    let config = mail_config(&mut tx);
+    let mut staff = mail_rule();
+    staff.sources = [Source::Person(SAM), Source::Group(GROUP)].into();
+    let config = apply(
+        &mut tx,
+        &actor,
+        config.id,
+        edit(&config, &[(STAFF, staff)]),
+        None,
+    )
+    .unwrap();
+    grant(&mut tx, READ, "scimoutboundrules");
+    let state = saved(&mut tx, config.id);
+    let shown = status(&mut tx, &actor, config.id);
+    assert!(!shown.access.configure && !shown.access.enable);
+    let mut removal = config.rules[&STAFF].clone();
+    removal.sources.clear();
+    assert_eq!(
+        apply(
+            &mut tx,
+            &actor,
+            config.id,
+            edit(&config, &[(STAFF, removal)]),
+            None
+        ),
+        Err(OperationError::AccessDenied)
+    );
+    assert_eq!(saved(&mut tx, config.id), state);
+
+    let mut retired = config.rules[&STAFF].clone();
+    retired.retired = true;
+    let proposal = edit(&config, &[(STAFF, retired)]);
+    let review = preview(&mut tx, &actor, config.id, &proposal);
+    let retired = apply(&mut tx, &actor, config.id, proposal, Some(review)).unwrap();
+    assert!(retired.rules[&STAFF].retired);
+    assert_eq!(retired.rules[&STAFF].sources, config.rules[&STAFF].sources);
+    assert_eq!(retired.rules[&STAFF].aliases, config.rules[&STAFF].aliases);
 }

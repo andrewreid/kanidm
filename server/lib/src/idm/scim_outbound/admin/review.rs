@@ -94,7 +94,11 @@ impl Target {
         mapping::validate(next, policy).map_err(|_| OperationError::InvalidValueState)?;
         // Revocation must still allow retirement of a stale mapping.
         if !next.retired || routing || display {
-            mapping::check_published(next, published)?;
+            // Removing selectors from an already-retired rule preserves every
+            // mapping value. A withdrawn publication cannot block that repair.
+            if !previous.is_some_and(|old| old.retired && retired_cleanup(old, next)) {
+                mapping::check_published(next, published)?;
+            }
             require(self.permissions.allows_rule(next))?;
         }
         // An alias can independently delegate mail delivery. Recheck both
@@ -102,7 +106,6 @@ impl Target {
         for config in previous.into_iter().chain([next]) {
             for (alias_id, alias) in &config.aliases {
                 let changed = reapprove
-                    || next.retired
                     || previous.and_then(|p| p.aliases.get(alias_id)) != next.aliases.get(alias_id);
                 for &source in alias.sources.iter().flatten() {
                     let old = previous
@@ -136,9 +139,8 @@ impl Target {
         // Only existing, authoritatively deleted sources may bypass source ACPs
         // for removal or retirement. Hidden live entries and additions fail.
         for &source in old_sources.union(&next.sources) {
-            let changed = reapprove
-                || next.retired
-                || old_sources.contains(&source) != next.sources.contains(&source);
+            let changed =
+                reapprove || old_sources.contains(&source) != next.sources.contains(&source);
             let removal = !reapprove
                 && old_sources.contains(&source)
                 && (!next.sources.contains(&source) || next.retired);

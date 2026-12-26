@@ -162,7 +162,8 @@ Repair may remove a saved source or retire its rule when an authoritative any-st
 recycled, tombstoned or absent. Destination assignment authority, or rule and group authority, still applies. A live
 hidden source cannot use this exception, and an unknown source cannot be added. A retired rule permits only removal of
 saved selectors, preserving mappings and retirement. Repair visibility alone does not satisfy enable or recovery checks.
-Configuration authority continues to expose Pause independently of rule visibility.
+Configuration authority continues to expose Pause independently of rule visibility. The server reports `access.enable`
+separately for the saved-rule visibility and removal evidence needed by Enable and Recovery.
 
 **Enforcement.** Preserve the caller's identity, scope, target and attribute checks through the write actor and query
 transaction. Use `effective_permission_check` in `server/lib/src/server/access/mod.rs` to provide effective access

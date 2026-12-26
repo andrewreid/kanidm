@@ -30,6 +30,7 @@ const status = {
   outstanding: 0,
   access: {
     configure: false,
+    enable: false,
     endpoint: false,
     group: true,
     routing: true,
@@ -152,6 +153,7 @@ test("reapproval is absent with missing mapping authority", async ({ page }) => 
     json({ status: { ...status, access: { ...status.access, display: false } } }),
   );
   await page.goto(path);
+  await expect(page.getByLabel("Login mapping")).toBeVisible();
   await expect(page.getByRole("button", { name: /Reapprove saved rule/ })).toHaveCount(0);
 });
 
@@ -184,6 +186,7 @@ test("retired rules offer selector cleanup while keeping mappings and retirement
     return json({ applied: { destination, revision: next } })(route);
   });
   await page.goto(path);
+  await expect(page.getByLabel("Login mapping")).toBeVisible();
   await expect(page.getByRole("button", { name: /Reapprove saved rule/ })).toHaveCount(0);
   await expect(page.getByLabel("Login mapping")).toBeDisabled();
   await page
