@@ -24,6 +24,16 @@ export function useSession(): AuthenticatedSession {
   return session;
 }
 
+const CredentialsSavedContext = createContext<(isSaved: boolean) => void>(() => undefined);
+
+/**
+ * Tell `SessionGate` that the user saved credentials. The server ends the sessions that began with
+ * a credential that was replaced, and the user should then see why.
+ */
+export function useSetCredentialsSaved(): (isSaved: boolean) => void {
+  return use(CredentialsSavedContext);
+}
+
 /**
  * Show the pages inside only while there is a session. Without one, go to the login page. When a
  * session ends, show the reason in place of the page and keep the address, so that the page returns
@@ -44,8 +54,17 @@ function SessionPages({ session, children }: { session: Session; children: React
 
   const account = session.state === "authenticated" ? session.uuid : null;
   const [hadSession, setHadSession] = useState(false);
+  const [hasSavedCredentials, setHasSavedCredentials] = useState(false);
+  const [lastAccount, setLastAccount] = useState(account);
   if (account && !hadSession) {
     setHadSession(true);
+  }
+  if (account !== lastAccount) {
+    setLastAccount(account);
+    if (account) {
+      // This does not concern a new session.
+      setHasSavedCredentials(false);
+    }
   }
 
   // An earlier failure to sign out does not concern a new account.
@@ -68,7 +87,10 @@ function SessionPages({ session, children }: { session: Session; children: React
         {signOut.error && !(signOut.error instanceof ServerUnreachableError) && (
           <SignOutError error={signOut.error} />
         )}
-        <SignedOutPage key={session.state} reason={session.state} />
+        <SignedOutPage
+          key={session.state}
+          reason={hasSavedCredentials ? "credentialsSaved" : session.state}
+        />
       </PublicLayout>
     );
   }
@@ -76,18 +98,20 @@ function SessionPages({ session, children }: { session: Session; children: React
   return (
     // The key discards everything that components hold for the previous account.
     <SessionContext key={session.uuid} value={session}>
-      <UnlockEditing session={session}>
-        <AppLayout
-          session={session}
-          checkedAt={dataUpdatedAt}
-          isSigningOut={signOut.isPending}
-          onSignOut={() => signOut.mutate()}
-        >
-          {error && <CheckError error={error} />}
-          {signOut.error && <SignOutError error={signOut.error} />}
-          {children}
-        </AppLayout>
-      </UnlockEditing>
+      <CredentialsSavedContext value={setHasSavedCredentials}>
+        <UnlockEditing session={session}>
+          <AppLayout
+            session={session}
+            checkedAt={dataUpdatedAt}
+            isSigningOut={signOut.isPending}
+            onSignOut={() => signOut.mutate()}
+          >
+            {error && <CheckError error={error} />}
+            {signOut.error && <SignOutError error={signOut.error} />}
+            {children}
+          </AppLayout>
+        </UnlockEditing>
+      </CredentialsSavedContext>
     </SessionContext>
   );
 }

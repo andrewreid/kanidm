@@ -429,6 +429,7 @@
     "title": "Turn off this link?"
   },
   "signedOut": {
+    "credentialsSaved": "This ended your session. Sign in again to carry on.",
     "expired": "Sign in again to carry on where you left off.",
     "expiredTitle": "Your session has ended",
     "signedOut": "Applications you opened may still have their own sessions.",

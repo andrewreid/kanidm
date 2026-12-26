@@ -1,5 +1,5 @@
 import type { Page } from "@playwright/test";
-import { createPublicKey, generateKeyPairSync, randomBytes } from "node:crypto";
+import { generateKeyPairSync, randomBytes } from "node:crypto";
 import { Authenticator } from "../authenticator.ts";
 import { expect, logins, test, uniqueName } from "./accounts.ts";
 import { button, enterUsername, expectSignedIn, field, heading, signIn, unlock } from "./pages.ts";
@@ -18,7 +18,7 @@ async function choosePassword(page: Page, password: string) {
 /** A new public key, in the format of OpenSSH. */
 function sshKey(): string {
   const { publicKey } = generateKeyPairSync("ed25519");
-  const { x = "" } = createPublicKey(publicKey).export({ format: "jwk" });
+  const { x = "" } = publicKey.export({ format: "jwk" });
   const parts = [Buffer.from("ssh-ed25519"), Buffer.from(x, "base64url")].flatMap((part) => {
     const length = Buffer.alloc(4);
     length.writeUInt32BE(part.length);
@@ -56,12 +56,13 @@ test("add a passkey and change the password, then sign in with each", async ({
   await choosePassword(page, password);
   await button(page, "Save changes").click();
   // kanidmd ends the sessions that began with the old password.
-  await expect(heading(page)).toHaveText(/^(You're signed out|Your session has ended)$/);
+  await expect(heading(page)).toHaveText("Your credentials are saved");
 
-  await page.goto("/ui/");
+  await page.getByRole("link", { name: "Sign in" }).click();
   await enterUsername(page, person.username);
   await button(page, "Use a passkey").click();
-  await expectSignedIn(page, person.username);
+  // This returns to the page that they were on.
+  await expect(heading(page)).toHaveText("Credentials");
   await page.context().clearCookies();
   await page.goto("/ui/");
   await enterUsername(page, person.username);

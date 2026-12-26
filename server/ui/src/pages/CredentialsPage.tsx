@@ -14,7 +14,7 @@ import { Note } from "@/layout/Note";
 import { LoadError, LoadingCard } from "@/layout/PageStatus";
 import { PageTitle } from "@/layout/PageTitle";
 import { useUnlockEditing } from "@/login/UnlockEditing";
-import { useSession } from "@/session/SessionGate";
+import { useSession, useSetCredentialsSaved } from "@/session/SessionGate";
 import { refreshSession, sessionQuery } from "@/session/queries";
 
 /** The credentials of the user's own account. */
@@ -40,6 +40,7 @@ export function CredentialsPage() {
   const isSaved = name === "saved";
   const { isFetching } = useQuery(sessionQuery);
   const [hasRefreshed, setHasRefreshed] = useState(false);
+  const setCredentialsSaved = useSetCredentialsSaved();
   useEffect(() => {
     if (!isSaved) {
       return undefined;
@@ -47,10 +48,18 @@ export function CredentialsPage() {
     say(t("credentials.saved"));
     document.querySelector<HTMLElement>("h1")?.focus();
     // Changing how the user signs in can end their session, or lock editing.
-    const finish = () => setHasRefreshed(true);
-    refreshSession(client).then(finish, finish);
+    setCredentialsSaved(true);
+    refreshSession(client).then(
+      (session) => {
+        if (session.state === "authenticated") {
+          setCredentialsSaved(false);
+        }
+        setHasRefreshed(true);
+      },
+      () => setHasRefreshed(true),
+    );
     return () => setHasRefreshed(false);
-  }, [isSaved, client, say, t]);
+  }, [isSaved, client, say, setCredentialsSaved, t]);
   // Whether editing is still unlocked decides what comes next.
   const isFinished = isSaved && hasRefreshed && !isFetching;
   useEffect(() => {

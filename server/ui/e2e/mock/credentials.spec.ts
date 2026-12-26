@@ -132,11 +132,20 @@ test("saving that ends the session", async ({ page, api }) => {
   await button(page, "Continue").click();
   await expect(changes(page)).toBeVisible();
   // The server ends the sessions that began with the old password.
-  api.session = json({ state: "anonymous" });
+  api.session = json({ state: "expired" });
   await button(page, "Save changes").click();
-  await expect(page.getByRole("heading", { level: 1 })).toHaveText("You're signed out");
-  await expect(page.getByRole("link", { name: "Sign in again" })).toBeVisible();
+  const title = page.getByRole("heading", { level: 1 });
+  await expect(title).toHaveText("Your credentials are saved");
+  await expect(page.getByRole("link", { name: "Sign in", exact: true })).toBeVisible();
   expect(api.credentials.requests.at(-1)?.action).toBe("_commit");
+
+  // This does not concern a later session.
+  api.unlock();
+  await page.evaluate(returnToPage);
+  await expect(title).toHaveText("Credentials");
+  api.session = json({ state: "expired" });
+  await page.evaluate(returnToPage);
+  await expect(title).toHaveText("Your session has ended");
 });
 
 test("a new passkey", async ({ page, api }) => {
