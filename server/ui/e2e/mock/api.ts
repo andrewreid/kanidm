@@ -16,6 +16,15 @@ export const ALICE = {
   privilege: { state: "reauth_required" },
 };
 
+export const BOB = {
+  ...ALICE,
+  uuid: "22222222-2222-4333-8444-555555555555",
+  spn: "bob@example.com",
+  display_name: "Bob",
+};
+/** The accounts that can sign in, by username. Their credentials are the same. */
+const ACCOUNTS: Record<string, typeof ALICE> = { alice: ALICE, bob: BOB };
+
 export const SITE = {
   display_name: "Example",
   has_image: false,
@@ -81,26 +90,30 @@ export function unlockedSession() {
   return { ...ALICE, privilege: { state: "active", expires_at } };
 }
 
-/** Logins as kanidmd answers them, for an account called "alice". */
+type Purpose = "signIn" | "unlock" | "verify";
+
+/** Logins as kanidmd answers them. */
 class MockLogin {
   /** The methods of the account. */
   methods = ["passkey", "passwordmfa"];
-  /** The method that unlocking asks for. */
+  /** The method that unlocking and verifying ask for. */
   unlockMethod = "passwordmfa";
   /** The key of the account, as base64url. */
   keyId = "AAAA";
   /** The body of every request, in order. */
   readonly requests: unknown[] = [];
-  /** The query of every request, in order. */
+  /** The path and query of every request, in order. */
+  readonly paths: string[] = [];
   readonly queries: string[] = [];
   /** These answer the next requests, before the behaviour below. */
   readonly answers: Handler[] = [];
 
   #remaining: string[] = [];
-  readonly #onSuccess: (isUnlock: boolean) => void;
-  #isUnlock = false;
+  readonly #onSuccess: (purpose: Purpose, username: string) => void;
+  #purpose: Purpose = "signIn";
+  #username = "";
 
-  constructor(onSuccess: (isUnlock: boolean) => void) {
+  constructor(onSuccess: (purpose: Purpose, username: string) => void) {
     this.#onSuccess = onSuccess;
   }
 
@@ -109,19 +122,20 @@ class MockLogin {
     const url = new URL(request.url());
     const body: unknown = request.postDataJSON();
     this.requests.push(body);
+    this.paths.push(url.pathname);
     this.queries.push(url.search);
     const answer = this.answers.shift();
     if (answer) {
       return answer(route);
     }
-    if (url.pathname === "/v1/reauth") {
-      return this.#reauth()(route);
+    if (url.pathname.startsWith("/v1/reauth")) {
+      return this.#reauth(url.pathname === "/v1/reauth" ? "unlock" : "verify")(route);
     }
     return this.#auth(body, url.searchParams.get("sessionid"))(route);
   };
 
-  #reauth(): Handler {
-    this.#isUnlock = true;
+  #reauth(purpose: Purpose): Handler {
+    this.#purpose = purpose;
     this.#remaining = [...(CREDENTIALS[this.unlockMethod] ?? [])];
     return this.#next();
   }
@@ -132,8 +146,9 @@ class MockLogin {
       return json("invalidsessionstate", 500);
     }
     if ("init2" in step) {
-      this.#isUnlock = false;
-      return step.init2.username === "alice"
+      this.#purpose = "signIn";
+      this.#username = step.init2.username;
+      return this.#username in ACCOUNTS
         ? state({ choose: this.methods })
         : json("nomatchingentries", 404);
     }
@@ -167,7 +182,7 @@ class MockLogin {
   #next(): Handler {
     const [name] = this.#remaining;
     if (!name) {
-      this.#onSuccess(this.#isUnlock);
+      this.#onSuccess(this.#purpose, this.#username);
       return state({ success: "" });
     }
     if (name !== "passkey" && name !== "securitykey") {
@@ -184,12 +199,94 @@ class MockLogin {
   }
 }
 
+/** The transaction of an application called "Forgejo". */
+export const TX = "11111111-0000-4000-8000-00000000000a";
+export const APP = "https://app.example/callback";
+
+const step = (name: string, value: object) => json({ step: name, ...value });
+export const redirect = (location: string) => json({ step: "redirect", location });
+export const loginStep = (login_hint: string | null = null, client_name = "Forgejo") =>
+  step("login", { login_hint, client_name });
+export const verifyStep = (client_name = "Forgejo") => step("verify", { client_name });
+export const deniedStep = (client_name = "Forgejo") => step("denied", { client_name });
+/** The transaction has expired or ended, or is not the one of this browser. */
+export const ended = json("ui0003invalidoauth2resume", 400);
+
+/** A transaction as kanidmd answers it. */
+class MockAuthorise {
+  /** The answer to `_next` while the transaction is current. The default asks for consent. */
+  next: Handler = (route) => this.consent()(route);
+  /** This replaces `next` after a login or verification. */
+  afterLogin: Handler = this.next;
+  /** Where the application continues. */
+  location = `${APP}?code=synthetic`;
+  /** These answer the next requests, before the behaviour below. */
+  readonly answers: Handler[] = [];
+  /** The name and body of every request, in order. */
+  readonly requests: { action: string | undefined; body: unknown }[] = [];
+  hasEnded = false;
+  #tokens = 0;
+
+  /** Ask for consent, with a new token each time. */
+  consent(value: { client_name?: string; scopes?: string[] } = {}): Handler {
+    return (route) => {
+      this.#tokens += 1;
+      const consent_token = `synthetic-token-${this.#tokens}`;
+      return step("consent", {
+        client_name: "Forgejo",
+        scopes: ["email", "openid"],
+        pii_scopes: ["email"],
+        consent_token,
+        ...value,
+      })(route);
+    };
+  }
+
+  /** The consent that the user has seen can't be used any more. */
+  expireConsent(): void {
+    this.#tokens += 1;
+  }
+
+  handle: Handler = async (route) => {
+    const request = route.request();
+    const [id, action] = new URL(request.url()).pathname.split("/").slice(-2);
+    const body: unknown = request.postDataJSON();
+    this.requests.push({ action, body });
+    const answer = this.answers.shift();
+    if (answer) {
+      return answer(route);
+    }
+    if (id !== TX || this.hasEnded) {
+      return ended(route);
+    }
+    if (action === "_next") {
+      return this.next(route);
+    }
+    if (!v.is(v.strictObject({ consent_token: v.literal(this.#token) }), body)) {
+      return json("invalidsessionstate", 400)(route);
+    }
+    this.hasEnded = true;
+    const location = action === "_permit" ? this.location : `${APP}?error=access_denied`;
+    return redirect(location)(route);
+  };
+
+  get #token() {
+    return `synthetic-token-${this.#tokens}`;
+  }
+}
+
 /** The parts of the HTTP API that the client uses. Assign to a member to change its behaviour. */
 export class MockApi {
   session = json(ALICE);
   site = json(SITE);
-  readonly login = new MockLogin((isUnlock) => {
-    this.session = json(isUnlock ? unlockedSession() : ALICE);
+  readonly authorise = new MockAuthorise();
+  readonly login = new MockLogin((purpose, username) => {
+    if (purpose === "signIn") {
+      this.session = json(ACCOUNTS[username]);
+    } else {
+      this.session = json(purpose === "unlock" ? unlockedSession() : ALICE);
+    }
+    this.authorise.next = this.authorise.afterLogin;
   });
   logout: Handler = async (route) => {
     this.session = json({ state: "anonymous" });
@@ -207,11 +304,16 @@ export class MockApi {
           return route.fulfill({ contentType: "image/svg+xml", body: IMAGE });
         case "POST /v1/auth":
         case "POST /v1/reauth":
+        case "POST /v1/reauth/_verify":
           // The client must leave this to the cookie.
           expect(await request.headerValue("X-KANIDM-AUTH-SESSION-ID")).toBeNull();
           return this.login.handle(route);
         case "POST /v1/logout":
           return this.logout(route);
+        case `POST /v1/authorise/${TX}/_next`:
+        case `POST /v1/authorise/${TX}/_permit`:
+        case `POST /v1/authorise/${TX}/_reject`:
+          return this.authorise.handle(route);
         default:
           throw new Error(`Unexpected request to ${request.url()}`);
       }

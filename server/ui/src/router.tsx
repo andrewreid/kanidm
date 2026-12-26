@@ -6,7 +6,9 @@ import {
   type ErrorComponentProps,
 } from "@tanstack/react-router";
 import type { TFunction } from "i18next";
+import { parseUuid } from "@/api/uuid";
 import { PublicLayout } from "@/layout/PublicLayout";
+import { AuthoriseFailedPage, AuthorisePage } from "@/pages/AuthorisePage";
 import { CredentialsPage } from "@/pages/CredentialsPage";
 import { ErrorPage } from "@/pages/ErrorPage";
 import { ExternalFailedPage } from "@/pages/ExternalFailedPage";
@@ -63,17 +65,33 @@ const loginRoute = createRoute({
     typeof return_to === "string" ? { return_to } : {},
 });
 
-const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+/**
+ * Another site can choose this, so do not show any other text. The router keeps the original value of
+ * a parameter that is missing here.
+ */
+const validateOperationId = ({ opid }: Record<string, unknown>): { opid: string | undefined } => ({
+  opid: parseUuid(opid) ?? undefined,
+});
 
 const externalFailedRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/login/external-failed",
   component: ExternalFailedPage,
-  // Another site can choose this, so do not show any other text. The router keeps the original value
-  // of a parameter that is missing here.
-  validateSearch: ({ opid }): { opid: string | undefined } => ({
-    opid: typeof opid === "string" && UUID.test(opid) ? opid : undefined,
-  }),
+  validateSearch: validateOperationId,
+});
+
+const authoriseRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/authorise",
+  component: AuthorisePage,
+  validateSearch: ({ tx }): { tx: string | undefined } => ({ tx: parseUuid(tx) ?? undefined }),
+});
+
+const authoriseFailedRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/authorise/failed",
+  component: AuthoriseFailedPage,
+  validateSearch: validateOperationId,
 });
 
 export function createAppRouter() {
@@ -82,6 +100,8 @@ export function createAppRouter() {
       sessionRoute.addChildren([homeRoute, credentialsRoute, notFoundRoute]),
       loginRoute,
       externalFailedRoute,
+      authoriseRoute,
+      authoriseFailedRoute,
     ]),
     basepath: "/ui",
     defaultErrorComponent: ({ error, reset }: ErrorComponentProps) => (

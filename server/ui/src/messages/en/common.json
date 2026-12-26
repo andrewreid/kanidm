@@ -15,6 +15,38 @@
     "openMenu": "Open menu",
     "skipToContent": "Skip to content"
   },
+  "authorise": {
+    "again": "The server accepted your details, but {{app}} still needs you to sign in. Try again.",
+    "denied": "Your account {{user}} doesn't have access.",
+    "deniedReport": "If you need it, give your administrator this operation ID:",
+    "deniedTitle": "You can't sign in to {{app}}",
+    "ended": "It took too long, or you started another one in this browser. Go back to the application and sign in again.",
+    "endedTitle": "This sign-in can't continue",
+    "invalid": "It sent a request that the server doesn't accept.",
+    "invalidReport": "Give its administrator this operation ID:",
+    "invalidTitle": "This application can't sign you in",
+    "leaving": "Taking you to {{app}}…",
+    "login": "to continue to {{app}}",
+    "open": "Your browser may ask to open it. If nothing happens, use the button below. You can then close this page.",
+    "openAction": "Open {{app}}",
+    "openTitle": "Continue in {{app}}",
+    "unnamedApp": "the application",
+    "verify": "{{app}} needs you to sign in again",
+    "verifyTitle": "Confirm it's you"
+  },
+  "consent": {
+    "account": "You're signed in as {{user}}",
+    "changed": "Something changed while this page was open. Check the details, then continue.",
+    "continuing": "Continuing…",
+    "email": "Your email address",
+    "groups": "The groups you're in",
+    "later": "If it asks for anything else later, you'll be asked again.",
+    "name": "Your name and username",
+    "other": "It also asked for:",
+    "seen": "{{app}} will be able to see:",
+    "sshKeys": "Your SSH public keys",
+    "title": "Continue to {{app}}?"
+  },
   "credentials": {
     "placeholder": "Managing passkeys and other credentials is not available in this client yet.",
     "title": "Credentials"

@@ -29,8 +29,14 @@ function kanidmdProxy(): CommonServerOptions {
   return {
     port: CLIENT_PORT,
     https: { cert: readFileSync(CERT_FILE), key: readFileSync(KEY_FILE) },
-    // External providers return the browser to the last of these.
-    proxy: { "/v1/": api, "/scim/v1/": api, "/oauth2/callback": api },
+    proxy: {
+      "/v1/": api,
+      "/scim/v1/": api,
+      // Applications send the browser here.
+      "/oauth2/authorise": api,
+      // External providers return the browser here.
+      "/oauth2/callback": api,
+    },
   };
 }
 
