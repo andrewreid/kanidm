@@ -8,15 +8,22 @@ use axum::{
 use axum_extra::extract::cookie::{Cookie, CookieJar, SameSite};
 use compact_jwt::{Jws, JwsSigner};
 use kanidm_proto::internal::{
-    COOKIE_AUTH_SESSION_ID, COOKIE_BEARER_TOKEN, COOKIE_CU_SESSION_TOKEN, COOKIE_LOGIN,
-    COOKIE_OAUTH2_REQ,
+    COOKIE_AUTHORISE, COOKIE_AUTH_SESSION_ID, COOKIE_BEARER_TOKEN, COOKIE_CU_SESSION_TOKEN,
+    COOKIE_LOGIN, COOKIE_OAUTH2_REQ,
 };
-use kanidmd_lib::{constants::AUTH_SESSION_TIMEOUT, prelude::OperationError};
+use kanidmd_lib::{
+    constants::AUTH_SESSION_TIMEOUT, idm::oauth2::AUTHORISE_TRANSACTION_TIMEOUT,
+    prelude::OperationError,
+};
 use serde::{de::DeserializeOwned, Serialize};
 use time::Duration;
 
 /// The in-progress login cookie of API clients that receive a token is only needed by `/v1/auth`.
 const API_AUTH_SESSION_PATH: &str = "/v1";
+
+/// Browsers silently ignore a cookie that is larger than this. They differ in whether the
+/// attributes count, so we include them.
+const COOKIE_MAX_LENGTH: usize = 4096;
 
 /// A cookie that is only sent to the host that set it.
 fn new_host_cookie<'a>(state: &'_ ServerState, ck_id: &'a str, value: String) -> Cookie<'a> {
@@ -63,6 +70,15 @@ fn new_login(state: &ServerState, token: String) -> Cookie<'static> {
     cookie
 }
 
+/// Only the web client needs this, for requests to `/v1`. It is never needed when another site
+/// opens one of our addresses.
+fn new_authorise(state: &ServerState, token: String) -> Cookie<'static> {
+    let mut cookie = new_host_cookie(state, COOKIE_AUTHORISE, token);
+    cookie.set_same_site(SameSite::Strict);
+    cookie.set_max_age(Duration::seconds(AUTHORISE_TRANSACTION_TIMEOUT as i64));
+    cookie
+}
+
 /// Set the bearer cookie. This is the only function that sets it, for both the JSON API and
 /// the web UI.
 pub(crate) fn add_bearer(jar: CookieJar, state: &ServerState, token: String) -> CookieJar {
@@ -98,6 +114,30 @@ pub(crate) fn destroy_login(jar: CookieJar, state: &ServerState) -> CookieJar {
     jar.add(into_removal(new_login(state, String::new())))
 }
 
+/// Store an authorisation request. This replaces an earlier one. An application chooses part of the
+/// content, so this fails if a browser would ignore the cookie.
+pub(crate) fn add_authorise<T: Serialize>(
+    jar: CookieJar,
+    state: &ServerState,
+    value: &T,
+) -> Result<CookieJar, OperationError> {
+    let cookie = sign(state, value)
+        .map(|token| new_authorise(state, token))
+        .ok_or(OperationError::InvalidSessionState)?;
+
+    let length = cookie.to_string().len();
+    if length > COOKIE_MAX_LENGTH {
+        warn!(%length, limit = %COOKIE_MAX_LENGTH, "Refusing to set a cookie that is too large");
+        return Err(OperationError::ResourceLimit);
+    }
+    Ok(jar.add(cookie))
+}
+
+/// Remove an authorisation request that has ended.
+pub(crate) fn destroy_authorise(jar: CookieJar, state: &ServerState) -> CookieJar {
+    jar.add(into_removal(new_authorise(state, String::new())))
+}
+
 /// Remove every cookie that belongs to a session. The cookies are removed even if the request
 /// did not include them, because some of them are not sent to every path.
 ///
@@ -112,6 +152,7 @@ pub(crate) fn destroy_session_cookies(
             // Earlier versions set this cookie for the whole domain, and it is persistent.
             new_cookie(state, COOKIE_BEARER_TOKEN, String::new()),
             new_login(state, String::new()),
+            new_authorise(state, String::new()),
             new_api_auth_session(state, String::new()),
             new_cookie(state, COOKIE_AUTH_SESSION_ID, String::new()),
             new_cookie(state, COOKIE_OAUTH2_REQ, String::new()),

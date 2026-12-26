@@ -51,6 +51,7 @@ const HTTPS_CLIENT_CONN_TIMEOUT: Duration = Duration::from_secs(30);
 const HTTPS_CLIENT_IO_TIMEOUT: Duration = Duration::from_secs(60);
 const HTTPS_CLIENT_REQUEST_TIMEOUT: Duration = Duration::from_secs(300);
 
+mod api_authorise;
 mod api_login;
 mod apidocs;
 pub(crate) mod cache_buster;
@@ -88,6 +89,8 @@ pub struct ServerState {
     pub(crate) domain: String,
     // This is set to true by default, and is only false on integration tests.
     pub(crate) secure_cookies: bool,
+    /// These can't be used again, even if a browser still has them.
+    pub(crate) ended_transactions: api_authorise::EndedTransactions,
     /// So that we can work out which ID to use for spans
     pub(crate) logging_pipeline: LoggerType,
 }
@@ -305,6 +308,7 @@ pub async fn create_https_server(
         domain: config.domain.clone(),
         // Integration tests use plaintext, unless they configure TLS.
         secure_cookies: config.integration_test_config.is_none() || config.tls_config.is_some(),
+        ended_transactions: Default::default(),
         logging_pipeline,
     };
 
@@ -323,6 +327,7 @@ pub async fn create_https_server(
                     get(api_login::oauth2_callback_get)
                         .layer(from_fn(middleware::caching::dont_cache_me)),
                 )
+                .merge(api_authorise::route_setup())
                 .route("/", get(|| async { Redirect::to("/ui") }))
                 .nest("/ui", views::view_router(state.clone()))
             // Can't compress on anything that changes
@@ -330,7 +335,7 @@ pub async fn create_https_server(
         ServerRole::WriteReplicaNoUI => Router::new(),
     };
     let app = Router::new()
-        .merge(oauth2::route_setup(state.clone()))
+        .merge(oauth2::route_setup(state.clone(), config.role))
         .merge(v1_scim::route_setup())
         .merge(v1::route_setup(state.clone()))
         .merge(v1_session::route_setup())

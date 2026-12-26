@@ -20,16 +20,17 @@ use axum::{
 };
 use axum_extra::extract::cookie::CookieJar;
 use kanidm_proto::internal::{
-    OperationError, COOKIE_AUTH_SESSION_ID, COOKIE_BEARER_TOKEN, COOKIE_CSRF_NONCE,
-    COOKIE_CU_SESSION_TOKEN, COOKIE_LOGIN, COOKIE_OAUTH2_REQ, COOKIE_USERNAME,
+    OperationError, COOKIE_AUTHORISE, COOKIE_AUTH_SESSION_ID, COOKIE_BEARER_TOKEN,
+    COOKIE_CSRF_NONCE, COOKIE_CU_SESSION_TOKEN, COOKIE_LOGIN, COOKIE_OAUTH2_REQ, COOKIE_USERNAME,
 };
 use url::Url;
 
 const SEC_FETCH_SITE: HeaderName = HeaderName::from_static("sec-fetch-site");
 
 /// Every cookie we set, except [COOKIE_AUTH_SESSION_ID].
-const KANIDM_COOKIES: [&str; 6] = [
+const KANIDM_COOKIES: [&str; 7] = [
     COOKIE_BEARER_TOKEN,
+    COOKIE_AUTHORISE,
     COOKIE_LOGIN,
     COOKIE_CU_SESSION_TOKEN,
     COOKIE_OAUTH2_REQ,
@@ -351,6 +352,28 @@ mod tests {
                 &[cookie, CROSS_SITE]
             ));
         }
+    }
+
+    #[test]
+    fn authorise_cookie() {
+        const AUTHORISE: (&str, &str) = ("cookie", "__Host-authorise=token");
+
+        for step in ["_next", "_permit", "_reject"] {
+            let path = format!("/v1/authorise/4b7e6f0a-3c1d-4f5e-9a2b-8c7d6e5f4a3b/{step}");
+            for cookie in [AUTHORISE, BEARER] {
+                assert!(check(&Method::POST, &path, &[cookie, SAME_ORIGIN]));
+                assert!(check(&Method::POST, &path, &[cookie, OUR_ORIGIN]));
+                assert!(!check(&Method::POST, &path, &[cookie, SAME_SITE]));
+                assert!(!check(&Method::POST, &path, &[cookie, CROSS_SITE]));
+                assert!(!check(&Method::POST, &path, &[cookie]));
+            }
+        }
+        // An application sends the browser here.
+        assert!(check(
+            &Method::GET,
+            "/oauth2/authorise",
+            &[AUTHORISE, CROSS_SITE]
+        ));
     }
 
     #[test]
