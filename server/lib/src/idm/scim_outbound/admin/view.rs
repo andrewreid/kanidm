@@ -203,8 +203,13 @@ impl Target {
         {
             return Ok(Reply::Explanation(None));
         }
-        let person = tx.internal_search_uuid(person)?;
         let records = Config::assignments(tx, self.config.id)?;
+        // The check above covers this person's own assignments.
+        if self.has_hidden_claims(tx, ident, &records, |_, row| row.person == person)? {
+            return Ok(Reply::Explanation(None));
+        }
+        let person = tx.internal_search_uuid(person)?;
+        let claims: Vec<_> = records.values().flat_map(Assignment::claims).collect();
         let dest = Destination {
             id: self.config.id,
             policy: self.config.policy.clone(),
@@ -214,7 +219,7 @@ impl Target {
                 .collect(),
             // Local history is not a complete provider inventory, which would hold every
             // account. Report that below, so that the rest still says what each one needs.
-            claims: Some(&[]),
+            claims: Some(&claims),
         };
         let mut policy = Revalidation::new(&self.config, now);
         let inputs: Vec<_> = self

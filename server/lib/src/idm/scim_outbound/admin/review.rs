@@ -70,6 +70,28 @@ impl Target {
         })
     }
 
+    /// Whether claims of a live person that the caller can't see take part in a decision. The caller
+    /// must not learn that they do, so this doesn't depend on whether the claims collide.
+    /// Removed subjects retain opaque reservations.
+    pub(super) fn has_hidden_claims<'a>(
+        &self,
+        tx: &mut impl QueryServerTransaction<'a>,
+        ident: &Identity,
+        records: &BTreeMap<Uuid, storage::Assignment>,
+        is_visible: impl Fn(&Uuid, &storage::Assignment) -> bool,
+    ) -> Result<bool> {
+        for (assignment, row) in records {
+            if !is_visible(assignment, row)
+                && row.claims().next().is_some()
+                && !self.preview_subject_visible(tx, ident, row.person, row.rule)
+                && !source_removed(tx, Source::Person(row.person))?
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     pub(super) fn preview_enable<'a>(
         &self,
         tx: &mut impl QueryServerTransaction<'a>,
@@ -131,19 +153,12 @@ impl Target {
             return Ok(Reply::EnablePreview(None));
         };
 
-        // Hidden live claimants can affect collision checks. Gate the whole
-        // preview consistently, regardless of whether their claims collide.
-        // Removed subjects retain opaque reservations.
-        if !accounts.is_empty() {
-            for (assignment, row) in &snapshot.assignments {
-                if !visible.contains(assignment)
-                    && row.claims().next().is_some()
-                    && !self.preview_subject_visible(tx, ident, row.person, row.rule)
-                    && !source_removed(tx, Source::Person(row.person))?
-                {
-                    return Ok(Reply::EnablePreview(None));
-                }
-            }
+        if !accounts.is_empty()
+            && self.has_hidden_claims(tx, ident, &snapshot.assignments, |assignment, _| {
+                visible.contains(assignment)
+            })?
+        {
+            return Ok(Reply::EnablePreview(None));
         }
         Ok(Reply::EnablePreview(Some(EnablePreview {
             revision: self.config.revision,

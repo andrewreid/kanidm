@@ -984,4 +984,29 @@ async fn explanation_says_what_a_linked_account_needs(server: &QueryServer) {
         Status::Held(Hold::PendingReinstatement)
     );
     check(Action::PendingReinstatement, 0).await;
+
+    // Somebody activates the account in the application, and suspends it there.
+    let id = lab
+        .row(STAFF_ID)
+        .await
+        .unwrap()
+        .link()
+        .unwrap()
+        .provider_id
+        .to_owned();
+    lab.fixture.reactivate(&id);
+    assert_eq!(lab.pass().await[&STAFF_ID], Status::Settled);
+    check(Action::NoChange, 1).await;
+    lab.fixture.hold(&id);
+    let held = Status::Held(Hold::PendingReinstatement);
+    assert_eq!(lab.pass().await[&STAFF_ID], held);
+    check(Action::PendingReinstatement, 0).await;
+    let seen = lab.row(STAFF_ID).await;
+    assert_eq!(lab.pass().await[&STAFF_ID], held);
+    assert_eq!(lab.row(STAFF_ID).await, seen);
+    lab.fixture.reactivate(&id);
+    assert_eq!(lab.pass().await[&STAFF_ID], Status::Settled);
+    check(Action::NoChange, 1).await;
+    // Only the first suspension was sent.
+    assert_eq!(lab.forwarded("PATCH"), 1);
 }

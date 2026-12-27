@@ -227,6 +227,11 @@ impl Assignment {
         self.link().is_some() && self.confirmed.as_ref().and_then(|user| user.active) == Some(true)
     }
 
+    /// The last read showed that the User is suspended, no matter by whom.
+    pub fn is_suspended(&self) -> bool {
+        self.confirmed.as_ref().and_then(|user| user.active) == Some(false)
+    }
+
     pub fn pending_suspension(&self) -> bool {
         self.desired == Desired::Suspended && self.completed_revision != Some(self.revision)
     }
@@ -816,8 +821,17 @@ impl Config {
         tx: &mut impl QueryServerTransaction<'a>,
         destination: Uuid,
     ) -> Result<BTreeMap<Uuid, Assignment>> {
+        Ok(Self::all_assignments(tx)?
+            .remove(&destination)
+            .unwrap_or_default())
+    }
+
+    /// The assignments of every destination that has any, from a single scan.
+    pub fn all_assignments<'a>(
+        tx: &mut impl QueryServerTransaction<'a>,
+    ) -> Result<BTreeMap<Uuid, BTreeMap<Uuid, Assignment>>> {
         check_schema(tx)?;
-        let mut records = BTreeMap::new();
+        let mut records = BTreeMap::<_, BTreeMap<_, _>>::new();
         for entry in tx.internal_search(filter_all!(f_eq(
             Attribute::Class,
             PartialValue::new_iutf8(ASSIGNMENT)
@@ -837,9 +851,10 @@ impl Config {
             if row.external_id() != entry.get_uuid() || row.attempts.is_empty() {
                 return Err(OperationError::InvalidEntryState);
             }
-            if row.destination == destination {
-                records.insert(row.external_id(), row);
-            }
+            records
+                .entry(row.destination)
+                .or_default()
+                .insert(row.external_id(), row);
         }
         Ok(records)
     }
@@ -951,6 +966,34 @@ impl Config {
         next.inactive_observed_at = None;
         next.completed_revision = Some(row.revision);
         next.first_failure_at = None;
+        next.save(tx)
+    }
+
+    /// Somebody else suspended the User of a person who still qualifies. Only record what the
+    /// read shows, because nothing here may activate the User again. The intent stays as it is.
+    pub fn observe_external_suspension(
+        &self,
+        tx: &mut QueryServerWriteTransaction,
+        row: &Assignment,
+        evaluation: &Evaluation,
+        read: LinkedRead,
+        now: u64,
+    ) -> Result<()> {
+        self.check_current(tx)?;
+        row.check_current(tx)?;
+        row.check_linked_read(read.observed_at, &read.user, false, now)?;
+        if row.destination != self.id
+            || evaluation.destination != self.id
+            || evaluation.person != row.person
+            || evaluation.rule != row.rule
+            || evaluation.provider_id != Some(read.user.id.as_str())
+            || evaluation.eligibility != Eligibility::Assigned
+            || evaluation.action != Action::PendingReinstatement
+        {
+            return Err(OperationError::InvalidState);
+        }
+        let mut next = row.clone();
+        next.confirmed = Some(read.user);
         next.save(tx)
     }
 

@@ -249,7 +249,7 @@ The status also reports these values.
 | Field | Meaning |
 | ----- | ------- |
 | `last_credential_test` | `null`, or `at` in Unix seconds and `verified`. `verified` is `false` if the provider refused the credential or did not answer. Each server remembers its own last test of the current revision until it restarts. Requires credential authority. |
-| `active_people` | The number of people with an active account, as last confirmed by the provider. A person with two accounts counts once. |
+| `active_people` | The number of people with an active account, as last confirmed by the provider. A person with two accounts counts once. An account that somebody suspended in the application stops counting once the writer has read it, and counts again after somebody activates it there. |
 | `active_accounts` | The number of active accounts for each rule UUID. `null` unless the caller can see every source and mapping, as for `rules`. |
 
 Both policy objects have the same four required fields. For an authorised create with the schema available, malformed
@@ -939,7 +939,9 @@ shows how it reached a decision and can change the target. Separate those action
   confirmed removal. Hide protected inputs and any derived values or reasons that would reveal them. Never contact the
   destination, allocate a link or enqueue work. The action is what the last confirmed state asks for, such as
   `PendingReinstatement` for a suspended account whose person qualifies again. Every assigned account also has the
-  issue `UnknownClaims`, because only the writer can check what else exists at the provider.
+  issue `UnknownClaims`, because only the writer can check what else exists at the provider. Logins and aliases that
+  earlier requests reserved take part in the decision. If they include those of a live person who is hidden from the
+  caller then there is no explanation at all, whether or not they collide.
 - **Reconcile now** requires separate retry authority over the target. Ask the designated writer to re-evaluate the
   assignment using current data and permissions. Honour quarantine, writer authority and uncertain outcomes. Report
   queued, blocked or completed status. Never replay a preview or previously failed request.

@@ -728,12 +728,16 @@ impl Writer {
                 row.link().is_none()
                     || (row.completed_revision == Some(row.revision)
                         && (row.desired == Desired::Suspended)
-                            == (eligibility == Eligibility::ConfirmedRemoval))
+                            == (eligibility == Eligibility::ConfirmedRemoval)
+                        // Somebody activated the User again.
+                        && !(eligibility == Eligibility::Assigned && row.is_suspended()))
             });
             let status = match action {
                 Action::NoChange if intent_matches => Status::Settled,
                 Action::Hold => Status::Held(Hold::Issues(issues)),
-                Action::PendingReinstatement => Status::Held(Hold::PendingReinstatement),
+                Action::PendingReinstatement if row.is_some_and(Assignment::is_suspended) => {
+                    Status::Held(Hold::PendingReinstatement)
+                }
                 _ => local(self.settle(session, id, inventory.as_deref()).await)?,
             };
             report.assignments.insert(id, status);
@@ -1454,7 +1458,7 @@ fn prepare_change(
     if let Some(user) = user.filter(|_| {
         found.eligibility == Eligibility::Assigned
             && found.action == Action::NoChange
-            && row.completed_revision != Some(row.revision)
+            && (row.completed_revision != Some(row.revision) || row.is_suspended())
     }) {
         if let Some(hold) = blocked(&row, read_at) {
             return Ok(held(hold));
@@ -1477,6 +1481,21 @@ fn prepare_change(
             && row.pending_suspension()
     }) {
         config.observe_inactive(
+            tx,
+            &row,
+            &found,
+            LinkedRead {
+                observed_at: read_at,
+                user: user.clone(),
+            },
+            now_seconds(),
+        )?;
+    }
+
+    if let Some(user) =
+        user.filter(|_| found.action == Action::PendingReinstatement && !row.is_suspended())
+    {
+        config.observe_external_suspension(
             tx,
             &row,
             &found,
