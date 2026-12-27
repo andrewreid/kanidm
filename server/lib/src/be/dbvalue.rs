@@ -681,6 +681,13 @@ pub enum DbValueApiToken {
         #[serde(rename = "s", default)]
         scope: DbValueApiTokenScopeV1,
     },
+    /// A token that was revoked. Servers from before this was added can't read it.
+    RevokedV1 {
+        #[serde(rename = "u")]
+        refer: Uuid,
+        #[serde(rename = "ra")]
+        revoked_at: DbCidV1,
+    },
 }
 
 #[skip_serializing_none]

@@ -649,7 +649,7 @@ impl<STATE> Entry<EntryRefresh, STATE> {
             })?;
 
         // Build the new valid entry ...
-        let ne = Entry {
+        let mut ne = Entry {
             valid: EntryValid {
                 uuid,
                 ecstate: self.valid.ecstate,
@@ -1153,7 +1153,7 @@ impl<STATE> Entry<EntryInvalid, STATE> {
             })?;
 
         // Build the new valid entry ...
-        let ne = Entry {
+        let mut ne = Entry {
             valid: EntryValid {
                 uuid,
                 ecstate: self.valid.ecstate,
@@ -2050,7 +2050,7 @@ impl Entry<EntrySealed, EntryCommitted> {
 }
 
 impl<STATE> Entry<EntryValid, STATE> {
-    fn validate(&self, schema: &dyn SchemaTransaction) -> Result<(), SchemaError> {
+    fn validate(&mut self, schema: &dyn SchemaTransaction) -> Result<(), SchemaError> {
         let schema_classes = schema.get_classes();
         let schema_attributes = schema.get_attributes();
 
@@ -2276,6 +2276,8 @@ impl<STATE> Entry<EntryValid, STATE> {
                             a_schema.validate_ava(attr_name, avas)
                             // .map_err(|e| lrequest_error!("Failed to validate: {}", attr_name);
                         }
+                        // Only records of revoked values remain. These are dropped below.
+                        None if avas.is_empty() => Ok(()),
                         None => {
                             admin_error!(
                                 "{} {} - not found in the list of valid attributes for this set of classes {:?} - valid attributes are {:?}",
@@ -2291,6 +2293,13 @@ impl<STATE> Entry<EntryValid, STATE> {
                         }
                     }
                 })?;
+
+            // When a class is removed, such as when a service account becomes a person, the entry
+            // can't have the values any more, so there is nothing to keep a record for. Without the
+            // attribute, its removal also applies to values from another server that aren't known
+            // here yet.
+            self.attrs
+                .retain(|attr_name, avas| !avas.is_empty() || may.contains_key(attr_name));
         }
 
         // Well, we got here, so okay!
@@ -2441,6 +2450,8 @@ impl Entry<EntryReduced, EntryCommitted> {
         let attrs: Result<_, _> = self
             .attrs
             .iter()
+            // Only records of revoked values may remain.
+            .filter(|(_, vs)| !vs.is_empty())
             .map(|(k, vs)| qs.resolve_valueset(vs).map(|pvs| (k.to_string(), pvs)))
             .collect();
         Ok(ProtoEntry { attrs: attrs? })
@@ -2534,6 +2545,8 @@ impl Entry<EntryReduced, EntryCommitted> {
         let attr_map: Result<Map<&str, Vec<Vec<u8>>>, _> = self
             .attrs
             .iter()
+            // Only records of revoked values may remain.
+            .filter(|(_, vs)| !vs.is_empty())
             .map(|(k, vs)| {
                 qs.resolve_valueset_ldap(vs, basedn)
                     .map(|pvs| (k.as_str(), pvs))
@@ -2800,6 +2813,13 @@ impl<VALID, STATE> Entry<VALID, STATE> {
         self.get_ava_set(attr).and_then(|vs| vs.as_apitoken_map())
     }
 
+    /// Whether a value with this id was removed from an attribute that keeps records of these.
+    pub(crate) fn is_revoked_id<A: AsRef<Attribute>>(&self, attr: A, id: &Uuid) -> bool {
+        self.get_ava_set(attr)
+            .and_then(|vs| vs.as_revoked_ids())
+            .is_some_and(|revoked| revoked.contains(id))
+    }
+
     pub fn get_ava_as_oauth2session_map<A: AsRef<Attribute>>(
         &self,
         attr: A,
@@ -3015,9 +3035,12 @@ impl<VALID, STATE> Entry<VALID, STATE> {
         }
     }
 
-    /// Assert if an attribute of this name is present on this entry.
+    /// Assert if an attribute of this name is present on this entry. If only records of revoked
+    /// values remain, then it is not.
     pub fn attribute_pres<A: AsRef<Attribute>>(&self, attr: A) -> bool {
-        self.attrs.contains_key(attr.as_ref())
+        self.attrs
+            .get(attr.as_ref())
+            .is_some_and(|vs| !vs.is_empty())
     }
 
     /// Assert if an attribute of this name is present, and one of its values contains

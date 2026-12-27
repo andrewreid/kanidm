@@ -3174,16 +3174,13 @@ mod tests {
         let ct = duration_from_epoch_now();
         let lbt = bind_and_revoke_api_token(idms, &ldaps, ct, false).await;
 
-        // Standard tokens are accepted without a session record during the grace window, as the
-        // record may not have been replicated to this server yet.
-        assert_eq!(
-            validate_session_at(idms, &lbt, ct).await,
-            Ok(UUID_TOKEN_TEST_ACCOUNT)
-        );
-        assert_eq!(
-            validate_session_at(idms, &lbt, ct + AUTH_TOKEN_GRACE_WINDOW).await,
-            Err(OperationError::SessionExpired)
-        );
+        // The grace window is only for tokens that this server has no record of.
+        for at in [ct, ct + AUTH_TOKEN_GRACE_WINDOW] {
+            assert_eq!(
+                validate_session_at(idms, &lbt, at).await,
+                Err(OperationError::SessionExpired)
+            );
+        }
     }
 
     /// Issue a user auth token to an account, and optionally record its session.
@@ -3344,19 +3341,15 @@ mod tests {
 
         revoke_ldap_api_token(idms, lbt.session_id, now).await;
 
-        // The grace window applies to a bind as it does to any other operation.
-        let grace_end = issued + AUTH_TOKEN_GRACE_WINDOW;
-        assert!(
-            try_token_bind_at(idms, &token, grace_end - Duration::from_secs(1))
-                .await
-                .is_ok()
-        );
-        assert_eq!(
-            try_token_bind_at(idms, &token, grace_end)
-                .await
-                .expect_err("Bind must be refused"),
-            OperationError::SessionExpired
-        );
+        // The grace window doesn't apply to a revoked token.
+        for at in [issued, issued + AUTH_TOKEN_GRACE_WINDOW] {
+            assert_eq!(
+                try_token_bind_at(idms, &token, at)
+                    .await
+                    .expect_err("Bind must be refused"),
+                OperationError::SessionExpired
+            );
+        }
 
         // As when the token is expired, the client is disconnected.
         assert!(matches!(bind().await, Ok(LdapResponseState::Disconnect(_))));

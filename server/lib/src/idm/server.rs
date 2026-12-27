@@ -798,6 +798,9 @@ pub trait IdmServerTransaction<'a> {
                         .and_then(|sessions| sessions.get(&parent_session_id));
                     if api_session.is_some() {
                         security_info!("A valid api token session value exists for this token");
+                    } else if entry.is_revoked_id(Attribute::ApiTokenSession, &parent_session_id) {
+                        security_info!("The parent api token of this token is revoked.");
+                        return Ok(None);
                     } else if grace_valid {
                         security_info!(
                             "The token grace window is in effect. Assuming parent session valid."
@@ -2581,12 +2584,13 @@ mod tests {
                 RegenerateRadiusSecretEvent, UnixGroupTokenEvent, UnixPasswordChangeEvent,
                 UnixUserAuthEvent, UnixUserTokenEvent,
             },
-            server::{IdmServer, IdmServerTransaction, Token},
+            server::{IdmServer, IdmServerProxyWriteTransaction, IdmServerTransaction, Token},
+            serviceaccount::{DestroyApiTokenEvent, GenerateApiTokenEvent},
         },
         modify::{Modify, ModifyList},
         prelude::*,
         server::keys::KeyProvidersTransaction,
-        value::{AuthType, SessionState},
+        value::{AuthType, OAuth2Session, SessionState},
     };
     use compact_jwt::{traits::JwsVerifiable, JwsCompact, JwsEs256Verifier, JwsVerifier};
     use kanidm_lib_crypto::CryptoPolicy;
@@ -4693,12 +4697,123 @@ mod tests {
         let cr = idms_prox_write.qs_write.create(&ce);
         assert!(cr.is_ok());
 
-        // Do the migrate.
-        assert!(idms_prox_write
-            .service_account_into_person(&ident, target_uuid)
-            .is_ok());
+        // It has one token that is in use, and one that was revoked.
+        for label in ["in use", "revoked"] {
+            idms_prox_write
+                .service_account_generate_api_token(
+                    &GenerateApiTokenEvent::new_internal(target_uuid, label, None),
+                    ct,
+                )
+                .unwrap();
+        }
+        let tokens = |txn: &mut IdmServerProxyWriteTransaction<'_>| {
+            let entry = txn.qs_write.internal_search_uuid(target_uuid).unwrap();
+            entry
+                .get_ava_as_apitoken_map(Attribute::ApiTokenSession)
+                .cloned()
+                .unwrap_or_default()
+        };
+        let ids: Vec<Uuid> = tokens(&mut idms_prox_write).into_keys().collect();
+        idms_prox_write
+            .service_account_destroy_api_token(&DestroyApiTokenEvent::new_internal(
+                target_uuid,
+                ids[0],
+            ))
+            .unwrap();
+        assert_eq!(tokens(&mut idms_prox_write).len(), 1);
 
-        // Any checks?
+        // Do the migrate.
+        idms_prox_write
+            .service_account_into_person(&ident, target_uuid)
+            .unwrap();
+
+        // A person can't have tokens, so nothing of these remains.
+        let person = idms_prox_write
+            .qs_write
+            .internal_search_uuid(target_uuid)
+            .unwrap();
+        assert!(person.get_ava_set(Attribute::ApiTokenSession).is_none());
+        idms_prox_write
+            .qs_write
+            .internal_modify_uuid(
+                target_uuid,
+                &ModifyList::new_purge_and_set(
+                    Attribute::DisplayName,
+                    Value::new_utf8s("Test Person"),
+                ),
+            )
+            .unwrap();
+        idms_prox_write.commit().unwrap();
+    }
+
+    #[idm_test]
+    async fn test_idm_oauth2_session_parent_api_token_revoked(
+        idms: &IdmServer,
+        _idms_delayed: &mut IdmServerDelayed,
+    ) {
+        let ct = Duration::from_secs(TEST_CURRENT_TIME);
+        let account = Uuid::new_v4();
+        let session_id = Uuid::new_v4();
+        let mut idms_prox_write = idms.proxy_write(ct).await.unwrap();
+        idms_prox_write
+            .qs_write
+            .internal_create(vec![entry_init!(
+                (Attribute::Class, EntryClass::Object.to_value()),
+                (Attribute::Class, EntryClass::Account.to_value()),
+                (Attribute::Class, EntryClass::ServiceAccount.to_value()),
+                (Attribute::Name, Value::new_iname("testaccount")),
+                (Attribute::Uuid, Value::Uuid(account)),
+                (Attribute::DisplayName, Value::new_utf8s("testaccount"))
+            )])
+            .unwrap();
+        idms_prox_write
+            .service_account_generate_api_token(
+                &GenerateApiTokenEvent::new_internal(account, "token", None),
+                ct,
+            )
+            .unwrap();
+        let parent = *idms_prox_write
+            .qs_write
+            .internal_search_uuid(account)
+            .unwrap()
+            .get_ava_as_apitoken_map(Attribute::ApiTokenSession)
+            .unwrap()
+            .keys()
+            .next()
+            .unwrap();
+        idms_prox_write
+            .qs_write
+            .internal_modify_uuid(
+                account,
+                &ModifyList::new_append(
+                    Attribute::OAuth2Session,
+                    Value::OAuth2Session(
+                        session_id,
+                        OAuth2Session {
+                            parent: Some(parent),
+                            state: SessionState::NeverExpires,
+                            issued_at: OffsetDateTime::UNIX_EPOCH + ct,
+                            rs_uuid: UUID_IDM_ADMINS,
+                            dynamic: None,
+                        },
+                    ),
+                ),
+            )
+            .unwrap();
+
+        let iat = TEST_CURRENT_TIME as i64;
+        let valid = |txn: &mut IdmServerProxyWriteTransaction<'_>| {
+            txn.check_oauth2_account_uuid_valid(account, session_id, Some(parent), iat, ct)
+                .unwrap()
+                .is_some()
+        };
+        assert!(valid(&mut idms_prox_write));
+
+        // This applies at once, without the grace window for a token that has no record.
+        idms_prox_write
+            .service_account_destroy_api_token(&DestroyApiTokenEvent::new_internal(account, parent))
+            .unwrap();
+        assert!(!valid(&mut idms_prox_write));
     }
 
     async fn idm_fallback_auth_fixture(
