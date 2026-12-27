@@ -663,6 +663,10 @@ impl<STATE> Entry<EntryRefresh, STATE> {
 }
 
 impl<STATE> Entry<EntryIncremental, STATE> {
+    pub(crate) fn get_incremental_changestate(&self) -> &EntryChangeState {
+        &self.valid.ecstate
+    }
+
     pub fn get_uuid(&self) -> Uuid {
         self.valid.uuid
     }
@@ -858,6 +862,7 @@ impl Entry<EntryIncremental, EntryNew> {
         &self,
         db_ent: &EntrySealedCommitted,
         schema: &dyn SchemaTransaction,
+        txn_cid: &Cid,
         trim_cid: &Cid,
     ) -> EntryIncrementalCommitted {
         use crate::repl::entry::State;
@@ -909,29 +914,37 @@ impl Entry<EntryIncremental, EntryNew> {
                             let take_left = cid_left > cid_right;
 
                             match (self.attrs.get(attr_name), db_ent.attrs.get(attr_name)) {
-                                (Some(vs_left), Some(vs_right)) if take_left => {
-                                    changes.insert(attr_name.clone(), *cid_left);
-                                    if let Some(merged_attr_state) =
-                                        vs_left.repl_merge_valueset(vs_right, trim_cid)
-                                    {
-                                        // NOTE: This is for special attr types that need to merge
-                                        // rather than choose content.
-                                        eattrs.insert(attr_name.clone(), merged_attr_state);
-                                    } else {
-                                        eattrs.insert(attr_name.clone(), vs_left.clone());
-                                    }
-                                }
                                 (Some(vs_left), Some(vs_right)) => {
-                                    changes.insert(attr_name.clone(), *cid_right);
-                                    if let Some(merged_attr_state) =
-                                        vs_right.repl_merge_valueset(vs_left, trim_cid)
-                                    {
-                                        // NOTE: This is for special attr types that need to merge
-                                        // rather than choose content.
-                                        eattrs.insert(attr_name.clone(), merged_attr_state);
+                                    let (cid, newer, older) = if take_left {
+                                        (cid_left, vs_left, vs_right)
                                     } else {
-                                        eattrs.insert(attr_name.clone(), vs_right.clone());
-                                    }
+                                        (cid_right, vs_right, vs_left)
+                                    };
+
+                                    // NOTE: This is for special attr types that need to merge
+                                    // rather than choose content.
+                                    let merged = newer.repl_merge_valueset(older, trim_cid);
+
+                                    // If the older side added something, then no server has
+                                    // this content yet, not even the server that made the
+                                    // newer change. The merge must be a change of its own, or
+                                    // that server is never supplied with the result.
+                                    //
+                                    // Dynamic client eligibility publishes its own merges.
+                                    let is_new = attr_name.as_str()
+                                        != crate::migration_data::oauth2_dcr::ELIGIBILITY_STATE
+                                        && merged.as_ref().is_some_and(|merged| {
+                                            let mut newer = newer.clone();
+                                            newer.trim(trim_cid);
+                                            *merged != newer
+                                        });
+
+                                    let cid = if is_new { txn_cid } else { cid };
+                                    changes.insert(attr_name.clone(), *cid);
+                                    eattrs.insert(
+                                        attr_name.clone(),
+                                        merged.unwrap_or_else(|| newer.clone()),
+                                    );
                                 }
                                 (Some(vs_left), None) if take_left => {
                                     changes.insert(attr_name.clone(), *cid_left);

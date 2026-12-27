@@ -5346,6 +5346,157 @@ async fn test_repl_increment_session_new(server_a: &QueryServer, server_b: &Quer
     drop(server_b_txn);
 }
 
+async fn replicate(from: &QueryServer, to: &QueryServer, ct: Duration) {
+    let mut from_txn = from.read().await.unwrap();
+    let mut to_txn = to.write(ct).await.unwrap();
+    repl_incremental(&mut from_txn, &mut to_txn);
+    to_txn.commit().unwrap();
+}
+
+/// Whichever server pulls first merges the changes. The other must then get the result.
+async fn replicate_both_ways(
+    server_a: &QueryServer,
+    server_b: &QueryServer,
+    a_supplies_first: bool,
+    ct: Duration,
+) {
+    let (first, second) = if a_supplies_first {
+        (server_a, server_b)
+    } else {
+        (server_b, server_a)
+    };
+    replicate(first, second, ct).await;
+    replicate(second, first, ct).await;
+}
+
+async fn refresh(from: &QueryServer, to: &QueryServer, ct: Duration) {
+    let mut from_txn = from.read().await.unwrap();
+    let mut to_txn = to.write(ct).await.unwrap();
+    repl_initialise(&mut from_txn, &mut to_txn).unwrap();
+    to_txn.commit().unwrap();
+}
+
+/// One server revokes a login session, and later another server adds a new one. The other server
+/// must then get the revocation, although its own change is the latest.
+async fn check_session_revoke_then_issue(
+    server_a: &QueryServer,
+    server_b: &QueryServer,
+    ahead: Duration,
+) {
+    let ct = duration_from_epoch_now();
+    let person = Uuid::new_v4();
+    let cred = Credential::new_password_only(
+        &CryptoPolicy::minimum(),
+        "test_password",
+        OffsetDateTime::UNIX_EPOCH + ct,
+    )
+    .unwrap();
+    let session = || {
+        Value::Session(
+            Uuid::new_v4(),
+            Session {
+                label: "label".to_string(),
+                state: SessionState::NeverExpires,
+                issued_at: OffsetDateTime::UNIX_EPOCH + ct,
+                issued_by: IdentityId::User(person),
+                cred_id: cred.uuid,
+                scope: SessionScope::ReadOnly,
+                type_: AuthType::Password,
+                ext_metadata: Default::default(),
+            },
+        )
+    };
+    let revoked = session();
+    let Value::Session(revoked_id, _) = &revoked else {
+        unreachable!()
+    };
+    let revoked_id = *revoked_id;
+    let mut server_a_txn = server_a.write(ct).await.unwrap();
+    server_a_txn
+        .internal_create(vec![entry_init!(
+            (Attribute::Class, EntryClass::Object.to_value()),
+            (Attribute::Class, EntryClass::Account.to_value()),
+            (Attribute::Class, EntryClass::Person.to_value()),
+            (Attribute::Name, Value::new_iname("test_person")),
+            (Attribute::Uuid, Value::Uuid(person)),
+            (Attribute::DisplayName, Value::new_utf8s("test_person")),
+            (
+                Attribute::PrimaryCredential,
+                Value::Cred("primary".to_string(), cred.clone())
+            ),
+            (Attribute::UserAuthTokenSession, revoked.clone())
+        )])
+        .unwrap();
+    server_a_txn.commit().unwrap();
+    refresh(server_a, server_b, ct).await;
+
+    let ct = ct + Duration::from_secs(1);
+    let mut server_a_txn = server_a.write(ct).await.unwrap();
+    server_a_txn
+        .internal_modify_uuid(
+            person,
+            &ModifyList::new_remove(
+                Attribute::UserAuthTokenSession,
+                PartialValue::Refer(revoked_id),
+            ),
+        )
+        .unwrap();
+    server_a_txn.commit().unwrap();
+    let ct = ct + Duration::from_secs(1);
+    let mut server_b_txn = server_b.write(ct + ahead).await.unwrap();
+    server_b_txn
+        .internal_modify_uuid(
+            person,
+            &ModifyList::new_append(Attribute::UserAuthTokenSession, session()),
+        )
+        .unwrap();
+    server_b_txn.commit().unwrap();
+
+    let session_cid = |entry: &EntrySealedCommitted| {
+        *entry
+            .get_changestate()
+            .get_attr_cid(&Attribute::UserAuthTokenSession)
+            .unwrap()
+    };
+    let issued_cid = {
+        let mut txn = server_b.read().await.unwrap();
+        session_cid(&txn.internal_search_uuid(person).unwrap())
+    };
+
+    replicate_both_ways(server_a, server_b, false, ct + Duration::from_secs(1)).await;
+    for server in [server_a, server_b] {
+        let mut txn = server.read().await.unwrap();
+        let entry = txn.internal_search_uuid(person).unwrap();
+        // The merge is later than the changes that it contains.
+        assert!(session_cid(&entry) > issued_cid);
+        let sessions = entry
+            .get_ava_as_session_map(Attribute::UserAuthTokenSession)
+            .unwrap();
+        assert_eq!(sessions.len(), 2);
+        assert!(matches!(
+            sessions[&revoked_id].state,
+            SessionState::RevokedAt(_)
+        ));
+    }
+}
+
+#[qs_pair_test]
+async fn test_repl_session_revoke_then_issue_reverse(
+    server_a: &QueryServer,
+    server_b: &QueryServer,
+) {
+    check_session_revoke_then_issue(server_a, server_b, Duration::ZERO).await;
+}
+
+/// The clock of the merging server is behind that of the other server.
+#[qs_pair_test]
+async fn test_repl_session_revoke_then_issue_reverse_clock_behind(
+    server_a: &QueryServer,
+    server_b: &QueryServer,
+) {
+    check_session_revoke_then_issue(server_a, server_b, Duration::from_secs(60)).await;
+}
+
 /// Test the process of refreshing a consumer once it has entered a lag state.
 ///
 /// It was noticed in a production instance that it was possible for a consumer
