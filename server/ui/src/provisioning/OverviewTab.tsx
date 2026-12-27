@@ -322,6 +322,7 @@ function StatusCard({ state, actions: { isOffered, open } }: Props) {
                 t("provisioning.notKnown")
               : t("provisioning.nothing")}
         </Detail>
+        <Detail name={t("provisioning.people")}>{status.active_people}</Detail>
         {health !== null && health.unresolved > 0 && (
           <Detail name={t("provisioning.unlinkedAccounts", { app })}>{health.unresolved}</Detail>
         )}

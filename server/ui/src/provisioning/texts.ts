@@ -91,7 +91,7 @@ export function useIssueText(app: string): (issue: Issue) => string {
 
 type State = "attention" | "waiting" | "done";
 
-/** The server says these whenever it answers without reading the application, so they mean nothing. */
+/** The server only knows what it last confirmed, so it says these about accounts without a problem. */
 const UNREAD: Issue[] = ["IncompleteProvider", "UnknownClaims"];
 
 /**
@@ -119,7 +119,6 @@ export function useAccountText(
         ? { state: "waiting", text: t("provisioning.waitingSuspend") }
         : null;
     }
-    // The server holds back what it would do for the same reasons, so the action often says nothing.
     if (action === "Create" || issues.includes("IncompleteProvider")) {
       return { state: "waiting", text: t("provisioning.waitingCreate") };
     }

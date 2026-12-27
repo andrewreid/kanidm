@@ -115,6 +115,8 @@ test.describe("list", () => {
     await expect(rows.nth(2)).toContainText("Off");
     await expect(rows.nth(3)).toContainText("Needs attention");
     await checkAccessibility(page);
+    // The list has all of this, without a request for each destination.
+    expect(provisioning.queries).toEqual([]);
     await page.getByRole("searchbox").fill("mail.example");
     await expect(rows).toHaveCount(2);
     await link(page, "Mail").click();
@@ -462,6 +464,11 @@ test.describe("overview", () => {
     await expect(dialog(page).getByRole("listitem")).toContainText(
       /needs a check\.Needs attention$/,
     );
+    mail.held = [{ person: DAVE.id, rule: STAFF_RULE, issues: [], action: "PendingReinstatement" }];
+    await check("dave");
+    await expect(dialog(page).getByRole("listitem")).toContainText(
+      /turn .* back on.*Needs attention$/i,
+    );
     mail.held = [];
     mail.health = { ...HEALTHY(), completed_at: null };
     await check("dave");
@@ -491,7 +498,7 @@ test.describe("rules", () => {
     await openTab(page, MAIL, "Rules");
     const rules = main(page).getByRole("listitem");
     await expect(rules).toHaveText([
-      "Staffstaff, Carol Jones{name}@example.com",
+      "Staffstaff, Carol Jones{name}@example.com2 accounts",
       "InternsIts accounts are suspended.Retired",
     ]);
     await checkAccessibility(page);
@@ -517,6 +524,10 @@ test.describe("rules", () => {
     await button(page, "New rule").click();
     await field(page, "Name").fill("Board");
     await field(page, "Username in Mail").selectOption("Own pattern");
+    await inDialog(page, "Insert a value").click();
+    await expect(page.getByRole("menuitem", { name: "Username" })).toBeVisible();
+    await expect(page.getByRole("menuitem", { name: "Display name" })).toHaveCount(0);
+    await page.keyboard.press("Escape");
     const attempts = [
       ["{firstname}@example.com", "There's no value called {firstname}."],
       ["{displayname}@example.com", "{displayname} can't be used in a username."],
@@ -704,8 +715,22 @@ test.describe("one rule", () => {
       "Use one of the allowed domains: example.com, example.org.",
     );
     await checkAccessibility(page);
-    await field(page, "Address").fill("{name}@example.org");
-    await field(page, "Who gets it").selectOption("Only members of staff");
+    await field(page, "Address").fill("@example.org");
+    await field(page, "Address").press("Home");
+    await inDialog(page, "Insert a value").click();
+    await page.getByRole("menuitem", { name: "Username" }).click();
+    await expect(field(page, "Address")).toHaveValue("{name}@example.org");
+    await expect(field(page, "Address")).toBeFocused();
+    await field(page, "Who gets it").selectOption("Only members of one group");
+    await inDialog(page, "Add").click();
+    await expect(alert(page)).toHaveText("Enter a name.");
+    await field(page, "Group").fill("nobody");
+    await inDialog(page, "Add").click();
+    await expect(alert(page)).toHaveText("No group has this name. Check it, then try again.");
+    await field(page, "Group").fill("");
+    await field(page, "Group").click();
+    await page.getByRole("option", { name: "staff", exact: true }).click();
+    await expect(field(page, "Group")).toHaveValue("staff");
     await inDialog(page, "Add").click();
     await expect(main(page)).toContainText(
       "{name}@example.orgOnly members of staff. Left out if somebody has no value for it.",
@@ -716,7 +741,8 @@ test.describe("one rule", () => {
       sources: [{ Group: STAFF.id }],
     });
     await button(page, "Change help.{name}@example.org").click();
-    await expect(field(page, "Who gets it")).toHaveValue(HELPDESK.id);
+    await expect(field(page, "Who gets it")).toHaveValue("members");
+    await expect(field(page, "Group")).toHaveValue("helpdesk");
     await field(page, "Who gets it").selectOption("Everybody that this rule covers");
     await inDialog(page, "Save").click();
     await expect(dialog(page)).toHaveCount(0);
@@ -774,12 +800,41 @@ test.describe("connection", () => {
     expect(kept).not.toContain("synthetic-token");
   });
 
+  test("generates a token to copy", async ({ page, context, api }) => {
+    await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+    await openTab(page, MAIL, "Connection");
+    const generate = async () => {
+      await button(page, "Replace the access token").click();
+      await field(page, "Where the token comes from").selectOption("Generate one here");
+      await expect(field(page, "Access token")).toHaveCount(0);
+      await inDialog(page, "Copy the token").click();
+      await expect(dialog(page).getByRole("status")).toHaveText("Copied");
+      return page.evaluate(() => navigator.clipboard.readText());
+    };
+    const unused = await generate();
+    await checkAccessibility(page);
+    await inDialog(page, "Cancel").click();
+    const token = await generate();
+    // This has 256 random bits.
+    expect(token).toMatch(/^[\w-]{43}$/);
+    expect(token).not.toBe(unused);
+    await expect(dialog(page)).toContainText(token);
+    await inDialog(page, "Save").click();
+    await expect(dialog(page)).toHaveCount(0);
+    expect(commandsOf(api)).toEqual([{ set_credential: { revision: MAIL.revision, token } }]);
+    expect(await page.content()).not.toContain(token);
+  });
+
   test("tests the token", async ({ page, api }) => {
     api.directory.provisioning.get("Mail").tested = null;
     await openTab(page, MAIL, "Connection");
     await button(page, "Test the token").click();
     await expect(toast(page, "The token works")).toBeVisible();
-    await expect(main(page)).toContainText("Last tested on");
+    await expect(main(page)).toContainText("Works. Tested on");
+    api.directory.provisioning.get("Mail").tested = { at: secondsAgo(60), verified: false };
+    await page.reload();
+    await tab(page, "Connection").click();
+    await expect(main(page)).toContainText("Didn't work on");
     api.directory.provisioning.answers.push(json({ writer_blocked: "credential_rejected" }));
     await button(page, "Test the token").click();
     await expect(toast(page, "Mail refuses the access token")).toBeVisible();

@@ -1,6 +1,7 @@
 import { useNavigate } from "@tanstack/react-router";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
+import { encodeBase64Url } from "@/api/base64url";
 import {
   WriterError,
   change,
@@ -12,7 +13,8 @@ import {
   type AddressPolicy,
   type Status,
 } from "@/api/scimOutbound";
-import { CheckField, Field } from "@/components/Field";
+import { CopyText } from "@/components/CopyButton";
+import { CheckField, Field, SelectField } from "@/components/Field";
 import { titleOf as entryTitle } from "@/entry/describe";
 import { useSession } from "@/session/SessionGate";
 import { CheckResult, CommandDialog, readyAfter } from "./CommandDialog";
@@ -122,10 +124,16 @@ function AddressDialog({ state: { status, app }, onClose }: Props) {
   );
 }
 
+/** A token that can't be guessed, from the random numbers that browsers have for secrets. */
+const newToken = () => encodeBase64Url(crypto.getRandomValues(new Uint8Array(32)).buffer);
+
 function TokenDialog({ state: { status, app }, onClose }: Props) {
   const { t } = useTranslation();
-  // This must not be kept anywhere else.
-  const [token, setToken] = useState("");
+  // These must not be kept anywhere else.
+  const [entered, setEntered] = useState("");
+  const [generated] = useState(newToken);
+  const [isGenerated, setIsGenerated] = useState(false);
+  const token = isGenerated ? generated : entered.trim();
   const { revision, configured, endpoint } = status;
   const hint = [
     endpoint && t("provisioning.tokenFor", { address: endpoint }),
@@ -136,31 +144,54 @@ function TokenDialog({ state: { status, app }, onClose }: Props) {
     <CommandDialog
       app={app}
       title={configured ? t("provisioning.replaceToken") : t("provisioning.addToken")}
-      description={t("provisioning.tokenText", { app })}
+      description={t("provisioning.tokenText")}
       action={t("actions.save")}
       check={() => ({
-        token: !token.trim()
+        token: !token
           ? t("provisioning.enterToken")
-          : /^[\x21-\x7e]+$/.test(token.trim())
+          : /^[\x21-\x7e]+$/.test(token)
             ? null
             : t("provisioning.badToken"),
       })}
-      change={() => change(status, { set_credential: { revision, token: token.trim() } })}
+      change={() => change(status, { set_credential: { revision, token } })}
       done={t("profile.saved")}
       onClose={onClose}
     >
       {({ problems, isPending }) => (
-        <Field
-          label={t("provisioning.token")}
-          hint={hint.filter(Boolean).join(" ")}
-          error={problems["token"]}
-          name="token"
-          type="password"
-          autoComplete="off"
-          readOnly={isPending}
-          value={token}
-          onChange={({ target }) => setToken(target.value)}
-        />
+        <>
+          <SelectField
+            label={t("provisioning.tokenFrom")}
+            name="from"
+            disabled={isPending}
+            options={[
+              { value: "app", label: t("provisioning.tokenFromApp", { app }) },
+              { value: "here", label: t("provisioning.tokenFromHere") },
+            ]}
+            value={isGenerated ? "here" : "app"}
+            onChange={({ target }) => setIsGenerated(target.value === "here")}
+          />
+          {isGenerated ? (
+            <div className="flex flex-col gap-1.5">
+              <p className="font-medium">{t("provisioning.newToken")}</p>
+              <CopyText label={t("provisioning.copyToken")}>{generated}</CopyText>
+              <p className="text-sm text-muted-foreground">
+                {[t("provisioning.newTokenText", { app }), ...hint].filter(Boolean).join(" ")}
+              </p>
+            </div>
+          ) : (
+            <Field
+              label={t("provisioning.token")}
+              hint={hint.filter(Boolean).join(" ")}
+              error={problems["token"]}
+              name="token"
+              type="password"
+              autoComplete="off"
+              readOnly={isPending}
+              value={entered}
+              onChange={({ target }) => setEntered(target.value)}
+            />
+          )}
+        </>
       )}
     </CommandDialog>
   );

@@ -57,6 +57,8 @@ const STATUS: Status = {
   designation: { replica: ID, generation: ID },
   loss_threshold: 0,
   outstanding: 0,
+  active_people: 0,
+  active_accounts: {},
   pending_suspensions: 0,
   access: {
     configure: true,

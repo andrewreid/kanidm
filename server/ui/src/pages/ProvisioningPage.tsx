@@ -1,4 +1,4 @@
-import { useQueries, useQuery } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -19,7 +19,7 @@ import { useWhenUnlocked } from "@/entry/useWhenUnlocked";
 import { NewDestinationDialog } from "@/provisioning/NewDestinationDialog";
 import { StateBadge } from "@/provisioning/StateBadge";
 import { titleOf, troubleOf, type Trouble } from "@/provisioning/describe";
-import { destinationsQuery, statusQuery } from "@/provisioning/queries";
+import { destinationsQuery } from "@/provisioning/queries";
 import { useSession } from "@/session/SessionGate";
 
 /** The applications that the server sends accounts to. */
@@ -39,7 +39,11 @@ export function ProvisioningPage() {
       </PageHeader>
       <Card className="overflow-hidden p-0">
         {canView && list.data ? (
-          <Destinations destinations={list.data} isOld={list.isPlaceholderData} />
+          <Destinations
+            destinations={list.data}
+            readAt={list.dataUpdatedAt}
+            isOld={list.isPlaceholderData}
+          />
         ) : (
           <Problem
             texts={{ failed: t("provisioning.failed"), denied: t("provisioning.listDenied") }}
@@ -57,7 +61,6 @@ export function ProvisioningPage() {
 interface Listed {
   destination: Summary;
   title: string;
-  address: string | null;
   trouble: Trouble | null;
 }
 
@@ -65,29 +68,26 @@ const stateOf = ({ destination, trouble }: Listed) => (
   <StateBadge destination={destination} trouble={trouble} />
 );
 
-function Destinations({ destinations, isOld }: { destinations: Summary[]; isOld: boolean }) {
+function Destinations({
+  destinations,
+  readAt,
+  isOld,
+}: {
+  destinations: Summary[];
+  readAt: number;
+  isOld: boolean;
+}) {
   const { t } = useTranslation();
-  const session = useSession();
   const search = useSearch();
   const { searched } = search;
-  // The list has neither the addresses nor what is wrong.
-  const details = useQueries({
-    queries: destinations.map(({ destination }) => statusQuery(destination, session)),
-    combine: (results) =>
-      results.map(({ data, dataUpdatedAt }) => ({
-        address: data?.endpoint ?? null,
-        trouble: data ? troubleOf(data, dataUpdatedAt) : null,
-      })),
-  });
   const matches = destinations
-    .map((destination, index): Listed => ({
+    .map((destination): Listed => ({
       destination,
       title: titleOf({ name: destination.name, uuid: destination.destination }),
-      address: details[index]?.address ?? null,
-      trouble: details[index]?.trouble ?? null,
+      trouble: troubleOf(destination, readAt),
     }))
-    .filter(({ title, address }) =>
-      [title, address].some((text) => text?.toLowerCase().includes(searched.toLowerCase())),
+    .filter(({ title, destination: { endpoint } }) =>
+      [title, endpoint].some((text) => text?.toLowerCase().includes(searched.toLowerCase())),
     )
     .toSorted((a, b) => a.title.localeCompare(b.title));
   const total = matches.length;
@@ -111,7 +111,7 @@ function Destinations({ destinations, isOld }: { destinations: Summary[]; isOld:
             {
               key: "address",
               title: t("provisioning.address"),
-              cell: ({ address }) => address,
+              cell: ({ destination }) => destination.endpoint,
             },
             {
               key: "status",

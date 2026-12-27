@@ -1,6 +1,7 @@
 import { Link } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
 import { AddButton, Row, RowsCard, code } from "@/administration/RowsCard";
+import type { Rule } from "@/api/scimOutbound";
 import { titleOf as entryTitle } from "@/entry/describe";
 import { patternOf, sortedRules, titleOf, uuidOf } from "./describe";
 import { useEntries } from "./queries";
@@ -19,7 +20,7 @@ export function RulesTab({
   actions: DestinationActions;
 }) {
   const { t } = useTranslation();
-  const { destination, policy, rules } = status;
+  const { destination, policy, rules, active_accounts: active } = status;
   const all = sortedRules(rules ?? {});
   const entries = useEntries(
     all.flatMap(([, { sources }]) => sources.slice(0, LISTED).map((source) => uuidOf(source))),
@@ -34,6 +35,14 @@ export function RulesTab({
       .join(", ");
     const more = sources.length - LISTED;
     return more > 0 ? t("provisioning.andMore", { names, count: more }) : names;
+  };
+  const badgeOf = (uuid: string, { retired }: Rule) => {
+    const count = active?.[uuid];
+    return retired
+      ? { children: t("provisioning.retired") }
+      : count === undefined
+        ? undefined
+        : { children: t("provisioning.accounts", { count }) };
   };
   return (
     <RowsCard
@@ -75,7 +84,7 @@ export function RulesTab({
               </>
             )
           }
-          badge={rule.retired ? { children: t("provisioning.retired") } : undefined}
+          badge={badgeOf(uuid, rule)}
         />
       ))}
     </RowsCard>

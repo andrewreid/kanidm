@@ -41,7 +41,7 @@ async function signOut(page: Page) {
 test("somebody with permission can manage a destination, and an unlocked person cannot", async ({
   page,
 }) => {
-  const { administrator, domainAdministrator, person } = logins();
+  const { administrator, person } = logins();
   const dialog = page.getByRole("dialog");
   const inDialog = (name: string) => dialog.getByRole("button", { name, exact: true });
   const link = page.getByRole("link", { name: "Provisioning", exact: true }).first();
@@ -49,16 +49,6 @@ test("somebody with permission can manage a destination, and an unlocked person 
   const main = page.getByRole("main");
   // The harness holds this loopback port and closes every incoming connection.
   const endpoint = `https://127.0.0.1:${LOCK_PORT}/scim/v2`;
-
-  // The domain's administrators manage destinations, but can't see people. This needs both.
-  await signIn(page, domainAdministrator);
-  await expect(link).toBeVisible();
-  const added = await page.request.post("/v1/group/system_admins/_attr/member", {
-    headers,
-    data: JSON.stringify([administrator.username]),
-  });
-  expect(added.status()).toBe(200);
-  await signOut(page);
 
   await signIn(page, administrator);
   await link.click();
@@ -81,7 +71,8 @@ test("somebody with permission can manage a destination, and an unlocked person 
   });
 
   await button(page, "Add token").click();
-  await field(page, "Access token").fill("synthetic-only");
+  await dialog.getByLabel("Where the token comes from").selectOption("Generate one here");
+  await expect(dialog.getByText(/^[\w-]{43}$/)).toBeVisible();
   await inDialog("Save").click();
   await expect(dialog).toHaveCount(0);
   await button(page, "Add rule").click();
@@ -89,11 +80,15 @@ test("somebody with permission can manage a destination, and an unlocked person 
   await inDialog("Create").click();
   await expect(heading(page)).toHaveText("Staff");
   const rulePath = new URL(page.url()).pathname;
+  const rule = rulePath.split("/").at(-1) ?? "";
   await button(page, "Add").click();
   await field(page, "Name").fill("nobody");
   await inDialog("Add").click();
   await expect(dialog).toContainText("No person or group has this name.");
-  await field(page, "Name").fill(person.username);
+  await field(page, "Name").fill("");
+  await field(page, "Name").click();
+  await page.getByRole("option", { name: "Alice" }).click();
+  await expect(field(page, "Name")).toHaveValue(person.username);
   await inDialog("Add").click();
   await expect(dialog).toHaveCount(0);
   await expect(main.getByRole("link", { name: "Alice" })).toBeVisible();
@@ -103,9 +98,12 @@ test("somebody with permission can manage a destination, and an unlocked person 
   await inDialog("Add").click();
   await expect(dialog).toContainText("uses a value that people can change themselves");
   await field(page, "Address").fill("office@example.com");
+  await dialog.getByLabel("Who gets it").selectOption("Only members of one group");
+  await field(page, "Group").fill("idm_all_acc");
+  await page.getByRole("option", { name: "idm_all_accounts" }).click();
   await inDialog("Add").click();
   await expect(dialog).toHaveCount(0);
-  await expect(main).toContainText("office@example.com");
+  await expect(main).toContainText("office@example.comOnly members of idm_all_accounts.");
   await page.goto(path);
   await expect(turnOn).toHaveCount(0);
   await button(page, "Use this server").click();
@@ -127,7 +125,12 @@ test("somebody with permission can manage a destination, and an unlocked person 
     revision: before.revision,
     enabled: false,
     paused: false,
+    endpoint,
+    designation: before.designation,
+    local_activation: "active",
+    health: before.health,
   });
+  expect(before).toMatchObject({ active_people: 0, active_accounts: { [rule]: 0 } });
   const command = {
     enable: { revision: before.revision, generation: before.designation!.generation },
   };

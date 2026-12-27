@@ -43,6 +43,8 @@ const status: Status = {
   loss_threshold: 1,
   pending_suspensions: 0,
   outstanding: 0,
+  active_people: 0,
+  active_accounts: {},
   access: {
     configure: true,
     enable: true,
@@ -418,7 +420,17 @@ it("reads a status without a name or a health report", async () => {
 });
 
 it("lists destinations and creates one without a destination in the request", async () => {
-  const summary = { destination, name: null, revision, enabled: false, paused: false };
+  const summary = {
+    health: null,
+    destination,
+    name: null,
+    revision,
+    enabled: false,
+    paused: false,
+    local_activation: "not_designated",
+    designation: null,
+    endpoint: "https://chat.example.com/scim/v2",
+  };
   respond({ destinations: [summary] });
   await expect(listDestinations(new AbortController().signal)).resolves.toEqual([summary]);
   const fetch = respond({ applied: { destination, revision } });

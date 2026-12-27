@@ -7,6 +7,7 @@ import {
   type Rule,
   type Source,
   type Status,
+  type Summary,
 } from "@/api/scimOutbound";
 import { FIELD_NAME } from "@/customFields/names";
 
@@ -21,6 +22,17 @@ export const titleOf = ({
   name?: string | null | undefined;
   uuid: string;
 }): string => name ?? uuid;
+
+/** The name that the user entered can't be used. */
+export class NameProblem extends Error {
+  override name = "NameProblem";
+  readonly text: string;
+
+  constructor(text: string) {
+    super(text);
+    this.text = text;
+  }
+}
 
 export type Health = NonNullable<Status["health"]>;
 
@@ -41,7 +53,7 @@ export type Trouble =
   | "held";
 
 /** `now` is in milliseconds. */
-export function troubleOf(status: Status, now: number): Trouble | null {
+export function troubleOf(status: Summary, now: number): Trouble | null {
   const { enabled, paused, designation, local_activation: activation, health } = status;
   if (!enabled || paused) {
     return null;

@@ -162,7 +162,11 @@ function Connection({
   const isElsewhere = enabled && status.local_activation === "not_designated";
   const untested = isElsewhere ? t("provisioning.tokenElsewhere") : t("provisioning.tokenUntested");
   let token =
-    tested === null ? untested : t("provisioning.tokenTested", { date: formatSeconds(tested) });
+    tested === null
+      ? untested
+      : tested.verified
+        ? t("provisioning.tokenTested", { date: formatSeconds(tested.at) })
+        : t("provisioning.tokenFailed", { date: formatSeconds(tested.at) });
   if (!configured) {
     token = t("provisioning.tokenNone");
   } else if (isRefused) {

@@ -16,7 +16,7 @@ import { AddressDialog } from "./AddressDialog";
 import { CommandDialog } from "./CommandDialog";
 import { LossDialog } from "./LossDialog";
 import { RuleForm } from "./RuleForm";
-import { fill, isSame, patternOf, titleOf, uuidOf } from "./describe";
+import { NameProblem, fill, isSame, patternOf, titleOf, uuidOf } from "./describe";
 import { useEntries } from "./queries";
 import { useOwnershipTexts } from "./texts";
 import { useActions, type DestinationState } from "./useActions";
@@ -151,17 +151,6 @@ export function WhoCard({ state, uuid, rule }: RuleProps) {
       )}
     </>
   );
-}
-
-/** The name that the user entered can't be added. */
-class NameProblem extends Error {
-  override name = "NameProblem";
-  readonly text: string;
-
-  constructor(text: string) {
-    super(text);
-    this.text = text;
-  }
 }
 
 function AddWhoDialog({

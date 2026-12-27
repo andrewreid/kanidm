@@ -18,6 +18,7 @@ export const destinationsQuery = (session: AuthenticatedSession) =>
     queryKey: [...PROVISIONING_KEY, "list", viewer(session)],
     queryFn: ({ signal }) => listDestinations(signal),
     placeholderData: keepPreviousData,
+    refetchInterval: INTERVAL_MS,
   });
 
 export const statusQuery = (destination: string, session: AuthenticatedSession) =>

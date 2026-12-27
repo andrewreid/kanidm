@@ -39,14 +39,14 @@ export interface MockDestination {
   enabled: boolean;
   paused: boolean;
   configured: boolean;
-  tested: number | null;
+  tested: { at: number; verified: boolean } | null;
   designation: { replica: string; generation: string } | null;
   isActive: boolean;
   health: MockHealth | null;
   outstanding: number;
   rules: Record<string, MockRule>;
   /** The people whose accounts wait for somebody. */
-  held: { person: string | null; rule: string | null; issues: string[] }[];
+  held: { person: string | null; rule: string | null; issues: string[]; action?: string }[];
   /** The people who should have lost their account. */
   overdue: { person: string; rule: string }[];
   /** The accounts that nobody is linked to. */
@@ -108,7 +108,7 @@ export const destination = (
   enabled: true,
   paused: false,
   configured: true,
-  tested: secondsAgo(3600),
+  tested: { at: secondsAgo(3600), verified: true },
   designation: { replica: THIS_SERVER, generation: id(number + 200) },
   isActive: true,
   health: HEALTHY(),
@@ -168,6 +168,9 @@ const Proposal = v.strictObject({
 });
 const Command = v.record(v.string(), v.looseObject({ revision: v.optional(v.string()) }));
 const Mutation = v.strictObject({ destination: v.optional(v.string()), command: Command });
+
+const activationOf = ({ designation, isActive }: MockDestination) =>
+  designation?.replica !== THIS_SERVER ? "not_designated" : isActive ? "active" : "inactive";
 
 /** Outbound SCIM as kanidmd answers it. */
 export class MockProvisioning {
@@ -237,15 +240,17 @@ export class MockProvisioning {
     return (
       this.queryAnswers["list"] ??
       this.#json({
-        destinations: this.destinations.map(
-          ({ destination: uuid, name, revision, enabled, paused }) => ({
-            destination: uuid,
-            name,
-            revision,
-            enabled,
-            paused,
-          }),
-        ),
+        destinations: this.destinations.map((found) => ({
+          destination: found.destination,
+          name: found.name,
+          revision: found.revision,
+          enabled: found.enabled,
+          paused: found.paused,
+          endpoint: found.endpoint,
+          designation: found.designation,
+          local_activation: activationOf(found),
+          health: found.health,
+        })),
       })
     );
   }
@@ -290,13 +295,30 @@ export class MockProvisioning {
   }
 
   #status(found: MockDestination, isUnlocked: boolean) {
-    const { designation, isActive, tested, held: _held, overdue, unlinked: _, ...shown } = found;
+    const {
+      designation,
+      isActive: _isActive,
+      tested,
+      held: _held,
+      overdue,
+      unlinked: _,
+      ...shown
+    } = found;
     const access = isUnlocked ? this.access : NOBODY;
-    const isHere = designation?.replica === THIS_SERVER;
+    const accounts = Object.entries(found.rules).map(
+      ([uuid, other]) => [uuid, [...this.#covered(other).keys()]] as const,
+    );
+    const hasAccounts = found.health?.completed_at != null;
     return {
       ...shown,
       designation,
-      local_activation: isHere ? (isActive ? "active" : "inactive") : "not_designated",
+      local_activation: activationOf(found),
+      active_people: hasAccounts ? new Set(accounts.flatMap(([, people]) => people)).size : 0,
+      active_accounts: this.hasHidden
+        ? null
+        : Object.fromEntries(
+            accounts.map(([uuid, people]) => [uuid, hasAccounts ? people.length : 0]),
+          ),
       ...(access.designate && { local_replica: THIS_SERVER }),
       last_credential_test: tested,
       loss_threshold: 0,
@@ -356,7 +378,7 @@ export class MockProvisioning {
       const paths = this.#covered(other).get(person) ?? [];
       const held = found.held.find((one) => one.person === person && one.rule === uuid);
       const isKnown = paths.length > 0 && found.health?.completed_at != null;
-      // It answers without reading the application, so it can't say more about most accounts.
+      // It answers without reading the application, so it can't rule out other claims.
       const issues = [
         ...(held?.issues ?? []),
         ...(paths.length > 0 ? ["UnknownClaims"] : []),
@@ -367,7 +389,7 @@ export class MockProvisioning {
         assignment: assignment(person, uuid).assignment,
         eligibility: paths.length > 0 ? "Assigned" : "ConfirmedRemoval",
         paths,
-        action: "Hold",
+        action: held?.action ?? (isKnown && !held ? "NoChange" : "Hold"),
         issues,
         primary_difference: null,
         observed_at: found.health?.completed_at ?? null,
@@ -472,7 +494,7 @@ export class MockProvisioning {
         found.health = { ...HEALTHY(), drained: true };
         return this.#json("drained");
       case "test_credential":
-        found.tested = secondsAgo(0);
+        found.tested = { at: secondsAgo(0), verified: true };
         return this.#json("credential_verified");
       case "retry":
         found.held = found.held.filter(({ person }) => person !== body["person"]);

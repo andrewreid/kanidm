@@ -1,17 +1,20 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
+import { findEntry } from "@/api/administration";
 import { saveRule, type AddressPolicy, type Alias, type Rule } from "@/api/scimOutbound";
+import { NameField } from "@/administration/NameField";
 import { SelectField } from "@/components/Field";
-import { GroupSelect } from "@/customFields/GroupSelect";
+import { titleOf as entryTitle } from "@/entry/describe";
 import { useSession } from "@/session/SessionGate";
 import { CommandDialog } from "./CommandDialog";
 import { PatternField } from "./UsernameFields";
-import { mappingOf, patternOf } from "./describe";
+import { NameProblem, mappingOf, patternOf } from "./describe";
+import { useEntries } from "./queries";
 import { useMissingTexts, usePatternCheck } from "./texts";
 import type { DestinationState } from "./useActions";
 
-/** A choice that was made somewhere else, and has more than one group or a person in it. */
-const KEPT = "kept";
+/** A choice that was made somewhere else, and has more than one group or a person in it, is kept. */
+const WHO = ["everybody", "members", "kept"] as const;
 
 /** Adds an extra address to the accounts of a rule, or changes one. */
 export function AddressDialog({
@@ -39,13 +42,32 @@ export function AddressDialog({
   const [source] = sources ?? [];
   const onlyGroup = sources?.length === 1 && source && "Group" in source ? source.Group : null;
   const [address, setAddress] = useState(before ? patternOf(before.alias.value) : "");
-  const [who, setWho] = useState(sources ? (onlyGroup ?? KEPT) : "");
+  const [who, setWho] = useState<(typeof WHO)[number]>(
+    onlyGroup ? "members" : sources ? "kept" : "everybody",
+  );
+  const known = useEntries(onlyGroup ? [onlyGroup] : []).get(onlyGroup ?? "");
+  // Null until the user changes it.
+  const [enteredGroup, setGroup] = useState<string | null>(null);
+  const group = enteredGroup ?? (known ? entryTitle(known) : (onlyGroup ?? ""));
   const [isRequired, setIsRequired] = useState(before?.alias.required ?? false);
-  const save = () => {
+  const whoGets = async () => {
+    if (who === "everybody") {
+      return null;
+    }
+    if (who === "kept" || (enteredGroup === null && onlyGroup)) {
+      return sources;
+    }
+    const found = await findEntry(["group"], group.trim());
+    if (!found) {
+      throw new NameProblem(t("groups.unknown"));
+    }
+    return [{ Group: found.uuid }];
+  };
+  const save = async () => {
     const alias: Alias = {
       value: mappingOf(address, before?.alias.value),
       required: isRequired,
-      sources: who === "" ? null : who === KEPT ? sources : [{ Group: who }],
+      sources: await whoGets(),
     };
     const next = { ...rule, aliases: { ...rule.aliases, [id]: alias } };
     return saveRule(status, session.uuid, uuid, next);
@@ -56,7 +78,11 @@ export function AddressDialog({
       title={before ? t("provisioning.changeExtra") : t("provisioning.addExtra")}
       description={before ? t("provisioning.changeExtraText") : ""}
       action={before ? t("actions.save") : t("actions.add")}
-      check={() => ({ address: checkPattern(address, "address") })}
+      check={() => ({
+        address: checkPattern(address, "address"),
+        group: who === "members" && !group.trim() ? t("credentials.enterName") : null,
+      })}
+      problemsOf={(error) => ({ group: error instanceof NameProblem ? error.text : null })}
       change={save}
       refused={t("provisioning.refusedValue")}
       done={before ? t("profile.saved") : t("entries.added")}
@@ -73,21 +99,34 @@ export function AddressDialog({
             value={address}
             onChange={setAddress}
           />
-          <GroupSelect
+          <SelectField
             label={t("provisioning.extraWho")}
-            first={[
-              { value: "", label: t("provisioning.extraEverybody") },
+            name="who"
+            disabled={isPending}
+            options={[
+              { value: "everybody", label: t("provisioning.extraEverybody") },
+              { value: "members", label: t("provisioning.extraMembers") },
               ...(sources && !onlyGroup
-                ? [{ value: KEPT, label: t("provisioning.extraSome", { count: sources.length }) }]
+                ? [{ value: "kept", label: t("provisioning.extraSome", { count: sources.length }) }]
                 : []),
             ]}
-            textOf={(group) => t("provisioning.extraMembers", { group })}
             value={who}
-            current={onlyGroup ? { uuid: onlyGroup, value: onlyGroup } : null}
-            error={null}
-            isPending={isPending}
-            onChange={setWho}
+            onChange={({ target }) =>
+              setWho(WHO.find((value) => value === target.value) ?? "everybody")
+            }
           />
+          {who === "members" && (
+            <NameField
+              type="group"
+              hasDynamic
+              label={t("groups.kind")}
+              error={problems["group"]}
+              name="group"
+              readOnly={isPending}
+              value={group}
+              onValueChange={setGroup}
+            />
+          )}
           <SelectField
             label={t("provisioning.extraMissing")}
             name="missing"

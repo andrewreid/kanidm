@@ -138,7 +138,7 @@ const Health = v.object({
   drained: v.boolean(),
 });
 
-const Status = v.object({
+const Summary = v.object({
   // There may be no report yet.
   health: v.nullish(Health, null),
   destination: Id,
@@ -146,20 +146,29 @@ const Status = v.object({
   revision: Id,
   enabled: v.boolean(),
   paused: v.boolean(),
-  /** The server that answered, for somebody who can choose it. */
-  local_replica: v.optional(Id),
-  /** Whether that server sends the changes. */
+  /** Whether the server that answered sends the changes. */
   local_activation: v.picklist(["active", "inactive", "not_designated", "unavailable"]),
-  /** When this server last tested the token, whatever the outcome was. */
-  last_credential_test: UnixSeconds,
-  /** Whether there is a token. */
-  configured: v.boolean(),
-  endpoint: v.nullable(v.pipe(v.string(), v.url(), v.startsWith("https://"))),
-  policy: v.nullable(AddressPolicyReply),
   /** The server that was chosen to send the changes. */
   designation: v.nullable(v.object({ replica: Id, generation: Id })),
+  endpoint: v.nullable(v.pipe(v.string(), v.url(), v.startsWith("https://"))),
+});
+export type Summary = v.InferOutput<typeof Summary>;
+
+const Status = v.object({
+  ...Summary.entries,
+  /** The server that answered, for somebody who can choose it. */
+  local_replica: v.optional(Id),
+  /** When this server last tested the token, and whether it worked. */
+  last_credential_test: v.nullable(v.object({ at: v.number(), verified: v.boolean() })),
+  /** Whether there is a token. */
+  configured: v.boolean(),
+  policy: v.nullable(AddressPolicyReply),
   loss_threshold: Threshold,
   outstanding: Count,
+  /** How many people have an account that isn't suspended. */
+  active_people: Count,
+  /** How many of those accounts each rule gave, or null if the user can't see everybody. */
+  active_accounts: v.nullable(v.record(v.string(), Count)),
   pending_suspensions: Count,
   access: Access,
   /** Null if the user can't see everybody and everything that they use. */
@@ -240,15 +249,6 @@ export type Status = v.InferOutput<typeof Status>;
 export type Explanation = v.InferOutput<typeof Explanation>;
 export type Proposal = v.InferOutput<typeof Proposal>;
 export type Review = v.InferOutput<typeof Review>;
-
-const Summary = v.object({
-  destination: Id,
-  name: v.nullable(v.string()),
-  revision: Id,
-  enabled: v.boolean(),
-  paused: v.boolean(),
-});
-export type Summary = v.InferOutput<typeof Summary>;
 
 /** Every destination that the user can see. */
 export async function listDestinations(signal: AbortSignal): Promise<Summary[]> {
