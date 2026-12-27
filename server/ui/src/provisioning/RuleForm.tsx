@@ -13,7 +13,7 @@ import { Note } from "@/layout/Note";
 import { useSession } from "@/session/SessionGate";
 import { PatternField, UsernameFields } from "./UsernameFields";
 import { MAX_NAME, changeRule, draftOfRule } from "./describe";
-import { refreshProvisioning } from "./queries";
+import { refreshProvisioning, statusQuery } from "./queries";
 import { useExplain, useOwnershipTexts, usePatternCheck, useUsernameCheck } from "./texts";
 import type { DestinationState } from "./useActions";
 
@@ -48,8 +48,17 @@ export function RuleForm({
   const form = useRef<HTMLFormElement>(null);
   const [draft, setDraft] = useState(() => draftOfRule(edited, policy));
   const [problems, setProblems] = useState<Problems>({});
-  // What somebody else changed is not overwritten before the user knows about it.
-  const [isWarned, setIsWarned] = useState(false);
+  // What somebody else changed is not overwritten before the user knows about it. This is the rule
+  // that they know, so another change after that counts again.
+  const [known, setKnown] = useState(() => canonicalRule(edited));
+  const now = canonicalRule(rule);
+  const isWarned = known === now && known !== canonicalRule(edited);
+  const learn = async () => {
+    await refreshProvisioning(client);
+    const { queryKey } = statusQuery(status.destination, session);
+    const fresh = client.getQueryData(queryKey)?.rules?.[uuid];
+    setKnown((before) => (fresh ? canonicalRule(fresh) : before));
+  };
   const change = useChange({
     change: (next: Rule) => saveRule(status, session.uuid, uuid, next),
     onSuccess: async () => {
@@ -57,7 +66,11 @@ export function RuleForm({
       onClose();
       say(t("profile.saved"));
     },
-    onError: (error) => setIsWarned(error instanceof ApiError && error.status === 409),
+    onError: (error) => {
+      if (error instanceof ApiError && error.status === 409) {
+        void learn();
+      }
+    },
   });
   const { error, isLocked, isPending } = change;
   const { access } = status;
@@ -75,12 +88,12 @@ export function RuleForm({
       if (Object.values(found).some(Boolean)) {
         return;
       }
-      if (canonicalRule(next) === canonicalRule(rule)) {
+      if (canonicalRule(next) === now) {
         onClose();
         return;
       }
-      if (!isWarned && canonicalRule(rule) !== canonicalRule(edited)) {
-        setIsWarned(true);
+      if (known !== now) {
+        setKnown(now);
         return;
       }
     }

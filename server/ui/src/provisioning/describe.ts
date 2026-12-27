@@ -318,13 +318,12 @@ export function changeRule(
 
 /**
  * Whether people can have accounts from before. The numbers don't have the accounts that somebody
- * turned back on in the application while nothing was sent, so a retired rule is enough.
+ * turned back on in the application while nothing was sent, so an earlier check is enough.
  */
 export const canHaveAccounts = ({
   active_people: active,
   pending_suspensions: suspensions,
   outstanding,
-  rules,
+  health,
 }: Status): boolean =>
-  active + suspensions + outstanding > 0 ||
-  Object.values(rules ?? {}).some(({ retired }) => retired);
+  active + suspensions + outstanding > 0 || (health !== null && health.seen_at !== null);

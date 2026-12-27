@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link, useParams } from "@tanstack/react-router";
+import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { change, saveRule, type Rule, type Source } from "@/api/scimOutbound";
 import { parseUuid } from "@/api/uuid";
@@ -60,6 +61,8 @@ function RuleDetails({ state, uuid, rule }: RuleProps) {
     }[action];
   const { action, hasChanged, isOffered, open, close } = useActions(state, isAllowed);
   const retired: Rule = { ...rule, retired: true };
+  // The form doesn't show what the rule sends now.
+  const [isEditing, setIsEditing] = useState(false);
   return (
     <>
       <PageHeader
@@ -72,7 +75,7 @@ function RuleDetails({ state, uuid, rule }: RuleProps) {
             {t("provisioning.clearRule")}
           </Button>
         )}
-        {!rule.retired && isOffered("approve") && (
+        {!rule.retired && !isEditing && isOffered("approve") && (
           <Button variant="outline" onClick={() => open("approve")}>
             {t("provisioning.approve")}
           </Button>
@@ -84,7 +87,7 @@ function RuleDetails({ state, uuid, rule }: RuleProps) {
         )}
       </PageHeader>
       {rule.retired && <InfoNote>{t("provisioning.retiredNote")}</InfoNote>}
-      <AccountCard state={state} uuid={uuid} rule={rule} />
+      <AccountCard state={state} uuid={uuid} rule={rule} onEditing={setIsEditing} />
       {!rule.retired && (
         <>
           <WhoCard state={state} uuid={uuid} rule={rule} />

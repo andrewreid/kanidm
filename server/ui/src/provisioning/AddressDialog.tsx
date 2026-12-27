@@ -23,6 +23,7 @@ export function AddressDialog({
   rule,
   uuid,
   before,
+  whoGets: whoGot,
   onClose,
 }: {
   state: DestinationState;
@@ -31,6 +32,8 @@ export function AddressDialog({
   uuid: string;
   /** The address to change, if it is not a new one. */
   before: { id: string; alias: Alias } | null;
+  /** Who gets the address to change, in words. */
+  whoGets: string;
   onClose: () => void;
 }) {
   const { t } = useTranslation();
@@ -106,6 +109,7 @@ export function AddressDialog({
           />
           <SelectField
             label={t("provisioning.extraWho")}
+            hint={who === "kept" ? whoGot : ""}
             name="who"
             disabled={isPending}
             options={[

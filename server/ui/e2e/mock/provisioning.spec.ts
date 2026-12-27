@@ -333,10 +333,13 @@ test.describe("turning on", () => {
 
   test("is possible without a rule, to suspend the accounts from before", async ({ page, api }) => {
     const files = api.directory.provisioning.get("Files");
-    files.rules = { [OLD_RULE]: rule({ name: "Interns", retired: true }) };
-    // Somebody can have turned an account back on in the application, which no number shows.
+    files.rules = { [OLD_RULE]: rule({ name: "Interns", sources: [] }) };
     await page.goto(pathOf(READY));
     await expect(main(page).getByRole("listitem")).toHaveCount(4);
+    await expect(button(page, "Turn on")).toHaveCount(0);
+    // Somebody can have turned an account back on in the application, which no number shows.
+    files.health = structuredClone(MAIL.health);
+    await reload(page);
     await button(page, "Turn on").click();
     await expect(dialog(page)).toContainText(
       "Accounts of people who no longer qualify are suspended.",
@@ -686,10 +689,19 @@ test.describe("one rule", () => {
     mail.rules[STAFF_RULE]!.sources.push({ Group: EVERYBODY.id });
     await button(page, "Save").click();
     await expect(alert(page)).toHaveText(
-      "Somebody else changed this rule meanwhile. Your changes are still here. Check them, then save again.",
+      "Somebody else changed this rule meanwhile. Save again to use your changes, or cancel to see theirs.",
     );
     await expect(field(page, "Name")).toHaveValue("Everybody");
     await expect(link(page, "idm_all_persons")).toBeVisible();
+    // Another change after that is not covered by the first warning.
+    mail.revision = STAFF_RULE;
+    mail.rules[STAFF_RULE]!.name = "Colleagues";
+    await reload(page);
+    await expect(heading(page)).toHaveText("Colleagues");
+    await expect(main(page)).not.toContainText("Somebody else changed this rule meanwhile.");
+    await button(page, "Save").click();
+    await expect(main(page)).toContainText("Somebody else changed this rule meanwhile.");
+    expect(mail.rules[STAFF_RULE]!.name).toBe("Colleagues");
     await button(page, "Save").click();
     await expect(heading(page)).toHaveText("Everybody");
     expect(mail.rules[STAFF_RULE]!.sources).toHaveLength(3);
@@ -841,6 +853,31 @@ test.describe("one rule", () => {
     await inDialog(page, "Approve again").click();
     await expect(toast(page, "Approved")).toBeVisible();
     expect(commandsOf(api)).toEqual([{ reapprove: { revision: OLD_RULE, rule: STAFF_RULE } }]);
+  });
+
+  test("isn't approved while a form hides what it sends", async ({ page }) => {
+    await page.goto(RULE_PATH);
+    await button(page, "Edit").click();
+    await expect(field(page, "Name")).toBeFocused();
+    await expect(button(page, "Approve again")).toHaveCount(0);
+    await button(page, "Cancel").click();
+    await expect(button(page, "Approve again")).toBeVisible();
+  });
+
+  test("names everybody who gets an extra address", async ({ page, api }) => {
+    const [alias] = Object.values(
+      api.directory.provisioning.get("Mail").rules[STAFF_RULE]!.aliases,
+    );
+    alias!.sources = [{ Person: DAVE.id }, { Group: STAFF.id }];
+    await page.goto(RULE_PATH);
+    await expect(main(page)).toContainText("Only 2 people and groups: Dave Smith, staff.");
+    await button(page, "Change help.{name}@example.org").click();
+    await expect(field(page, "Who gets it")).toHaveValue("kept");
+    await expect(dialog(page)).toContainText("Only 2 people and groups: Dave Smith, staff.");
+    await inDialog(page, "Cancel").click();
+    alias!.sources = [{ Person: DAVE.id }];
+    await reload(page);
+    await expect(main(page)).toContainText("Only Dave Smith.");
   });
 
   test("isn't approved with what changed while editing was unlocked", async ({ page, api }) => {

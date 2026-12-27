@@ -38,7 +38,12 @@ const withoutAddress = (rule: Rule, id: string): Rule => ({
 });
 
 /** What the application gets about the people of a rule. */
-export function AccountCard({ state, uuid, rule }: RuleProps) {
+export function AccountCard({
+  state,
+  uuid,
+  rule,
+  onEditing,
+}: RuleProps & { onEditing: (isEditing: boolean) => void }) {
   const { t } = useTranslation();
   const name = shortName(useSession().spn);
   const ownership = useOwnershipTexts();
@@ -54,6 +59,7 @@ export function AccountCard({ state, uuid, rule }: RuleProps) {
       isKnown={rule.retired || isKnown}
       canEdit={!rule.retired && policy !== null && access.rules}
       fixed={t("entries.fixed")}
+      onEditing={onEditing}
     >
       {(edited, close) =>
         edited && policy ? (
@@ -245,19 +251,19 @@ export function AddressesCard({
   const addresses = Object.entries(rule.aliases).toSorted(([, a], [, b]) =>
     patternOf(a.value).localeCompare(patternOf(b.value)),
   );
-  const entries = useEntries(
-    addresses.flatMap(([, { sources }]) => (sources ?? []).slice(0, 1).map(uuidOf)),
-  );
+  const entries = useEntries(addresses.flatMap(([, { sources }]) => (sources ?? []).map(uuidOf)));
   const whoGets = (sources: Source[] | null) => {
     if (!sources) {
       return t("provisioning.extraForEverybody");
     }
     const [source] = sources;
-    if (sources.length !== 1 || !source || !("Group" in source)) {
-      return t("provisioning.extraForSome", { count: sources.length });
-    }
-    const group = entries.get(source.Group);
-    return t("provisioning.extraForMembers", { group: group ? entryTitle(group) : source.Group });
+    const names = sources.map((other) => {
+      const entry = entries.get(uuidOf(other));
+      return entry ? entryTitle(entry) : uuidOf(other);
+    });
+    return source && "Group" in source && sources.length === 1
+      ? t("provisioning.extraForMembers", { group: names[0] })
+      : t("provisioning.extraForSome", { count: sources.length, names: names.join(", ") });
   };
   const chosen = action && action !== "add" ? rule.aliases[action.id] : undefined;
   return (
@@ -310,6 +316,7 @@ export function AddressesCard({
           rule={rule}
           uuid={uuid}
           before={action !== "add" && chosen ? { id: action.id, alias: chosen } : null}
+          whoGets={chosen ? whoGets(chosen.sources) : ""}
           onClose={close}
         />
       )}
