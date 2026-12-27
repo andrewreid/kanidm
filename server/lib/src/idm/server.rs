@@ -4,7 +4,8 @@ use crate::{
     idm::{
         account::Account,
         application::{
-            LdapApplications, LdapApplicationsReadTransaction, LdapApplicationsWriteTransaction,
+            Application, LdapApplications, LdapApplicationsReadTransaction,
+            LdapApplicationsWriteTransaction,
         },
         audit::AuditEvent,
         authentication::{AuthState, PreValidationStatus},
@@ -30,11 +31,14 @@ use crate::{
         serviceaccount::ServiceAccount,
     },
     prelude::*,
-    server::{keys::KeyProvidersTransaction, DomainInfo},
+    server::{
+        keys::{KeyId, KeyProvidersTransaction},
+        DomainInfo,
+    },
     utils::{password_from_random, readable_password_from_random, uuid_from_duration, Sid},
-    value::{Session, SessionState},
+    value::{KeyStatus, Session, SessionState},
 };
-use compact_jwt::{Jwk, JwsCompact};
+use compact_jwt::{traits::JwsVerifiable, Jwk, JwsCompact};
 use concread::{
     bptree::{BptreeMap, BptreeMapReadTxn, BptreeMapWriteTxn},
     cowcell::CowCellReadTxn,
@@ -1146,6 +1150,64 @@ pub trait IdmServerTransaction<'a> {
     }
 
     #[instrument(level = "debug", skip_all)]
+    /// Check that the key that signed a token is still trusted, for a token with a signature that
+    /// was verified before.
+    fn check_token_key(&mut self, kid: &KeyId) -> Result<(), OperationError> {
+        match self
+            .get_qs_txn()
+            .get_domain_key_object_handle()?
+            .kid_status(kid)?
+        {
+            Some(KeyStatus::Valid | KeyStatus::Retained) => Ok(()),
+            Some(KeyStatus::Revoked) | None => {
+                security_info!(?kid, "The key that signed this token is not trusted");
+                Err(OperationError::NotAuthenticated)
+            }
+        }
+    }
+
+    /// Check that an account may still use an application, and still has the application password
+    /// that it bound with.
+    fn check_application_password_bind(
+        &mut self,
+        account: Uuid,
+        application: Uuid,
+        password: Uuid,
+    ) -> Result<(), OperationError> {
+        let account_entry = self.get_qs_txn().internal_search_uuid(account)?;
+        let application_entry = match self.get_qs_txn().internal_search_uuid(application) {
+            Err(OperationError::NoMatchingEntries) => {
+                security_info!(?application, "The application no longer exists");
+                return Err(OperationError::SessionExpired);
+            }
+            result => result?,
+        };
+
+        if !Application::try_from_entry(&application_entry)?.has_member(&account_entry) {
+            security_info!(
+                ?account,
+                ?application,
+                "No longer allowed to use application"
+            );
+            return Err(OperationError::SessionExpired);
+        }
+
+        let has_password = account_entry
+            .get_ava_application_password(Attribute::ApplicationPassword)
+            .and_then(|passwords| passwords.get(&application))
+            .is_some_and(|passwords| passwords.iter().any(|ap| ap.uuid == password));
+        if !has_password {
+            security_info!(
+                ?account,
+                ?application,
+                "Application password no longer exists"
+            );
+            return Err(OperationError::SessionExpired);
+        }
+
+        Ok(())
+    }
+
     fn validate_ldap_session(
         &mut self,
         session: &LdapSession,
@@ -1153,11 +1215,21 @@ pub trait IdmServerTransaction<'a> {
         ct: Duration,
     ) -> Result<Identity, OperationError> {
         match session {
-            LdapSession::UnixBind(uuid) | LdapSession::ApplicationPasswordBind(_, uuid) => {
-                self.process_ldap_uuid_to_identity(uuid, ct, source)
+            LdapSession::UnixBind(uuid) => self.process_ldap_uuid_to_identity(uuid, ct, source),
+            LdapSession::ApplicationPasswordBind {
+                account,
+                application,
+                password,
+            } => {
+                self.check_application_password_bind(*account, *application, *password)?;
+                self.process_ldap_uuid_to_identity(account, ct, source)
             }
-            LdapSession::UserAuthToken(uat) => self.process_uat_to_identity(uat, ct, source),
-            LdapSession::ApiToken(apit) => {
+            LdapSession::UserAuthToken(uat, kid) => {
+                self.check_token_key(kid)?;
+                self.process_uat_to_identity(uat, ct, source)
+            }
+            LdapSession::ApiToken(apit, kid) => {
+                self.check_token_key(kid)?;
                 let entry = self
                     .get_qs_txn()
                     .internal_search_uuid(apit.account_id)
@@ -1168,7 +1240,8 @@ pub trait IdmServerTransaction<'a> {
 
                 self.process_apit_to_identity(apit, source, entry, ct)
             }
-            LdapSession::CompactApiToken(session_id) => {
+            LdapSession::CompactApiToken(session_id, kid) => {
+                self.check_token_key(kid)?;
                 let (apit, entry) = self.compact_api_token_to_api_token(*session_id, ct)?;
                 self.process_apit_to_identity(&apit, source, entry, ct)
             }
@@ -1724,13 +1797,20 @@ impl IdmServerAuthTransaction<'_> {
         lae: &LdapTokenAuthEvent,
         ct: Duration,
     ) -> Result<Option<LdapBoundToken>, OperationError> {
-        let bound_token = match self.validate_and_parse_token_to_identity_token(&lae.token, ct)? {
+        let token = self.validate_and_parse_token_to_identity_token(&lae.token, ct)?;
+        let kid = lae
+            .token
+            .kid()
+            .map(KeyId::from)
+            .ok_or(OperationError::NotAuthenticated)?;
+
+        let bound_token = match token {
             Token::UserAuthToken(uat) => {
                 let spn = uat.spn.clone();
                 LdapBoundToken {
                     session_id: uat.session_id,
                     spn,
-                    effective_session: LdapSession::UserAuthToken(uat),
+                    effective_session: LdapSession::UserAuthToken(uat, kid),
                 }
             }
             Token::ApiToken(apit, entry) => {
@@ -1741,7 +1821,7 @@ impl IdmServerAuthTransaction<'_> {
                 LdapBoundToken {
                     session_id: apit.token_id,
                     spn,
-                    effective_session: LdapSession::ApiToken(apit),
+                    effective_session: LdapSession::ApiToken(apit, kid),
                 }
             }
             Token::CompactApiToken(apit, entry) => {
@@ -1752,7 +1832,7 @@ impl IdmServerAuthTransaction<'_> {
                 LdapBoundToken {
                     session_id: apit.token_id,
                     spn,
-                    effective_session: LdapSession::CompactApiToken(apit.token_id),
+                    effective_session: LdapSession::CompactApiToken(apit.token_id, kid),
                 }
             }
         };

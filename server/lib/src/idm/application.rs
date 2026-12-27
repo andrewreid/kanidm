@@ -23,11 +23,7 @@ pub(crate) struct Application {
 }
 
 impl Application {
-    #[cfg(test)]
-    pub(crate) fn try_from_entry_ro(
-        value: &Entry<EntrySealed, EntryCommitted>,
-        _qs: &mut QueryServerReadTransaction,
-    ) -> Result<Self, OperationError> {
+    pub(crate) fn try_from_entry(value: &EntrySealedCommitted) -> Result<Self, OperationError> {
         if !value.attribute_equality(Attribute::Class, &EntryClass::Application.to_partialvalue()) {
             return Err(OperationError::MissingClass(ENTRYCLASS_APPLICATION.into()));
         }
@@ -48,6 +44,13 @@ impl Application {
             uuid,
             linked_group,
         })
+    }
+
+    /// Whether this account is in the group that may use the application.
+    pub(crate) fn has_member(&self, account: &EntrySealedCommitted) -> bool {
+        account
+            .get_ava_refer(Attribute::MemberOf)
+            .is_some_and(|member_of_set| member_of_set.contains(&self.linked_group))
     }
 }
 
@@ -174,12 +177,7 @@ impl IdmServerAuthTransaction<'_> {
             })?;
 
         // Check linked group membership
-        let is_memberof = usr_entry
-            .get_ava_refer(Attribute::MemberOf)
-            .map(|member_of_set| member_of_set.contains(&application.linked_group))
-            .unwrap_or_default();
-
-        if !is_memberof {
+        if !application.has_member(&usr_entry) {
             debug!(
                 "User {:?} not member of application {}:{:?} linked group {:?}",
                 account.uuid, application.name, application.uuid, application.linked_group,
@@ -188,7 +186,7 @@ impl IdmServerAuthTransaction<'_> {
         }
 
         match account.verify_application_password(application, lae.cleartext.as_str())? {
-            Some(_) => {
+            Some(password) => {
                 let session_id = Uuid::new_v4();
                 security_info!(
                     "Starting session {} for {} {} with application {}:{:?}",
@@ -202,7 +200,11 @@ impl IdmServerAuthTransaction<'_> {
                 Ok(Some(LdapBoundToken {
                     spn: account.spn().into(),
                     session_id,
-                    effective_session: LdapSession::UnixBind(account.uuid),
+                    effective_session: LdapSession::ApplicationPasswordBind {
+                        account: account.uuid,
+                        application: application.uuid,
+                        password,
+                    },
                 }))
             }
             None => {
@@ -411,9 +413,7 @@ mod tests {
             let app = idms_prox_read
                 .qs_read
                 .internal_search_uuid(test_entry_uuid)
-                .and_then(|entry| {
-                    Application::try_from_entry_ro(&entry, &mut idms_prox_read.qs_read)
-                })
+                .and_then(|entry| Application::try_from_entry(&entry))
                 .map_err(|e| {
                     trace!("Error: {:?}", e);
                     e

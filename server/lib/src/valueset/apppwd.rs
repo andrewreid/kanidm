@@ -83,8 +83,9 @@ impl ValueSetT for ValueSetApplicationPassword {
                     .iter_mut()
                     .find(|entry_app_password| *entry_app_password == &ap)
                 {
-                    // Overwrite on duplicated labels for the same application.
-                    application_entry.password = ap.password;
+                    // Overwrite on duplicated labels for the same application. This is a new
+                    // password, so it has a new uuid, which ends sessions of the previous one.
+                    *application_entry = ap;
                 } else {
                     // Or just add it.
                     application_entries.push(ap);
