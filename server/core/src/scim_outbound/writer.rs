@@ -1458,7 +1458,7 @@ fn prepare_change(
     if let Some(user) = user.filter(|_| {
         found.eligibility == Eligibility::Assigned
             && found.action == Action::NoChange
-            && (row.completed_revision != Some(row.revision) || row.is_suspended())
+            && row.completed_revision != Some(row.revision)
     }) {
         if let Some(hold) = blocked(&row, read_at) {
             return Ok(held(hold));
@@ -1492,10 +1492,14 @@ fn prepare_change(
         )?;
     }
 
-    if let Some(user) =
-        user.filter(|_| found.action == Action::PendingReinstatement && !row.is_suspended())
-    {
-        config.observe_external_suspension(
+    let is_active_again = found.eligibility == Eligibility::Assigned
+        && found.action == Action::NoChange
+        && row.completed_revision == Some(row.revision)
+        && row.is_suspended();
+    if let Some(user) = user.filter(|_| {
+        is_active_again || (found.action == Action::PendingReinstatement && !row.is_suspended())
+    }) {
+        config.observe_external_activation(
             tx,
             &row,
             &found,

@@ -969,9 +969,10 @@ impl Config {
         next.save(tx)
     }
 
-    /// Somebody else suspended the User of a person who still qualifies. Only record what the
-    /// read shows, because nothing here may activate the User again. The intent stays as it is.
-    pub fn observe_external_suspension(
+    /// Somebody else suspended the User of a person who still qualifies, or activated it again.
+    /// Only record what the read shows, because nothing here may activate the User. The intent and
+    /// its attempts stay as they are, so this also holds after the provider got another address.
+    pub fn observe_external_activation(
         &self,
         tx: &mut QueryServerWriteTransaction,
         row: &Assignment,
@@ -981,14 +982,19 @@ impl Config {
     ) -> Result<()> {
         self.check_current(tx)?;
         row.check_current(tx)?;
-        row.check_linked_read(read.observed_at, &read.user, false, now)?;
+        let active = match evaluation.action {
+            Action::PendingReinstatement => false,
+            // Anything else has to complete the intent, and not only record this.
+            Action::NoChange if row.completed_revision == Some(row.revision) => true,
+            _ => return Err(OperationError::InvalidState),
+        };
+        row.check_linked_read(read.observed_at, &read.user, active, now)?;
         if row.destination != self.id
             || evaluation.destination != self.id
             || evaluation.person != row.person
             || evaluation.rule != row.rule
             || evaluation.provider_id != Some(read.user.id.as_str())
             || evaluation.eligibility != Eligibility::Assigned
-            || evaluation.action != Action::PendingReinstatement
         {
             return Err(OperationError::InvalidState);
         }

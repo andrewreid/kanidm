@@ -29,17 +29,17 @@ fn display_changed(old: &RuleConfig, next: &RuleConfig) -> bool {
         || old.display_ownership != next.display_ownership
 }
 
-// Retirement remains irreversible. A later repair can only remove saved
-// selectors, preserving every mapping and its stable ID.
-fn retired_cleanup(old: &RuleConfig, next: &RuleConfig) -> bool {
-    next.retired
+/// Whether a rule only loses people, groups or extra addresses. Everything that it keeps still
+/// means the same.
+fn only_removes(old: &RuleConfig, next: &RuleConfig) -> bool {
+    old != next
+        && old.retired == next.retired
         && old.name == next.name
         && old.primary == next.primary
         && !display_changed(old, next)
         && next.sources.is_subset(&old.sources)
-        && old.aliases.len() == next.aliases.len()
-        && old.aliases.iter().all(|(id, old)| {
-            next.aliases.get(id).is_some_and(|next| {
+        && next.aliases.iter().all(|(id, next)| {
+            old.aliases.get(id).is_some_and(|old| {
                 old.value == next.value
                     && old.required == next.required
                     && match (&old.sources, &next.sources) {
@@ -49,6 +49,12 @@ fn retired_cleanup(old: &RuleConfig, next: &RuleConfig) -> bool {
                     }
             })
         })
+}
+
+// Retirement remains irreversible. A later repair can only remove saved
+// selectors, preserving every mapping and its stable ID.
+fn retired_cleanup(old: &RuleConfig, next: &RuleConfig) -> bool {
+    next.retired && old.aliases.len() == next.aliases.len() && only_removes(old, next)
 }
 
 struct Validation<'a> {
@@ -214,6 +220,9 @@ impl Target {
             }
             require(self.permissions.allows_rule(next))?;
         }
+        // Several sources can have been deleted. Removing one of them must not depend on the
+        // others, which stay as they are.
+        let removes = !reapprove && previous.is_some_and(|old| only_removes(old, next));
         // An alias can independently delegate mail delivery. Recheck both
         // sides of each changed mapping, even for a retained source UUID.
         for config in previous.into_iter().chain([next]) {
@@ -230,7 +239,7 @@ impl Target {
                         .get(alias_id)
                         .and_then(|alias| alias.sources.as_ref())
                         .is_some_and(|sources| sources.contains(&source));
-                    let removal = !reapprove && old && (!retained || next.retired);
+                    let removal = !reapprove && old && (!retained || next.retired || removes);
                     match source_access(tx, ident, source) {
                         Ok(access) => {
                             if changed {
@@ -250,13 +259,14 @@ impl Target {
             }
         }
         // Only existing, authoritatively deleted sources may bypass source ACPs
-        // for removal or retirement. Hidden live entries and additions fail.
+        // for removal or retirement. Hidden live entries, additions and any other
+        // change to a rule that keeps a deleted source fail.
         for &source in old_sources.union(&next.sources) {
             let changed =
                 reapprove || old_sources.contains(&source) != next.sources.contains(&source);
             let removal = !reapprove
                 && old_sources.contains(&source)
-                && (!next.sources.contains(&source) || next.retired);
+                && (!next.sources.contains(&source) || next.retired || removes);
             match source_access(tx, ident, source) {
                 Ok(access) => {
                     if changed {

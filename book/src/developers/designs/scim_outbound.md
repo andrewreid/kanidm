@@ -399,10 +399,12 @@ qualification paths. An ordinary unchanged edit, enable or recovery does not ren
 
 Repair may remove a saved source or retire its rule when an authoritative any-state directory lookup proves the source
 recycled, tombstoned or absent. Destination assignment authority, or rule and group authority, still applies. A live
-hidden source cannot use this exception, and an unknown source cannot be added. A retired rule permits only removal of
-saved selectors, preserving mappings and retirement. Repair visibility alone does not satisfy enable or recovery checks.
-Configuration authority continues to expose Pause independently of rule visibility. The server reports `access.enable`
-separately for the saved-rule visibility and removal evidence needed by Enable and Recovery.
+hidden source cannot use this exception, and an unknown source cannot be added. If several sources are gone, a change
+that only removes sources, alias selectors or aliases may keep the others, so that each can be removed by itself. Any
+other change to a rule that keeps such a source is refused. A retired rule permits only removal of saved selectors,
+preserving mappings and retirement. Repair visibility alone does not satisfy enable or recovery checks. Configuration
+authority continues to expose Pause independently of rule visibility. The server reports `access.enable` separately for
+the saved-rule visibility and removal evidence needed by Enable and Recovery.
 
 **Enforcement.** Preserve the caller's identity, scope, target and attribute checks through the write actor and query
 transaction. Use `effective_permission_check` in `server/lib/src/server/access/mod.rs` to provide effective access

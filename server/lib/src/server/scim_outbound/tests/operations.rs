@@ -1009,4 +1009,26 @@ async fn explanation_says_what_a_linked_account_needs(server: &QueryServer) {
     check(Action::NoChange, 1).await;
     // Only the first suspension was sent.
     assert_eq!(lab.forwarded("PATCH"), 1);
+
+    // The same application gets another address while the account is suspended there.
+    lab.fixture.hold(&id);
+    assert_eq!(lab.pass().await[&STAFF_ID], held);
+    lab.writer.drain(DEST).await.unwrap();
+    let certificate = lab.ca.certificate_path();
+    let moved = FaultProxy::start(&lab.ca, lab.fixture.credential(), Some(&certificate)).await;
+    let credential = moved.credential();
+    let mut tx = write(server).await;
+    change(&mut tx, Change::Endpoint(credential.endpoint().clone()));
+    let token = credential.expose().to_string();
+    change(&mut tx, Change::Credential(Some(token)));
+    tx.commit().unwrap();
+    lab.designate_and_activate().await;
+    assert_eq!(lab.pass().await[&STAFF_ID], held);
+    check(Action::PendingReinstatement, 0).await;
+    lab.fixture.reactivate(&id);
+    assert_eq!(lab.pass().await[&STAFF_ID], Status::Settled);
+    check(Action::NoChange, 1).await;
+    assert_eq!(lab.pass().await[&STAFF_ID], Status::Settled);
+    let reads = |event: &proxy::Event| event.method.as_deref() == Some("GET");
+    assert!(moved.events().iter().all(reads));
 }
