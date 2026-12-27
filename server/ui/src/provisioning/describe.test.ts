@@ -14,6 +14,7 @@ import {
   serviceAddress,
   sortedRules,
   troubleOf,
+  uuidAddressExample,
   type Health,
 } from "./describe";
 
@@ -148,6 +149,14 @@ describe("patterns", () => {
     expect(fill("sam", {})).toBe("sam");
   });
 
+  it("shows an example of a managed UUID alias using only synthetic values", () => {
+    expect(uuidAddressExample("{name}.{uuid}@example.org", EMAIL)).toBe(
+      "sample.00000000-0000-0000-0000-000000000000@example.org",
+    );
+    expect(uuidAddressExample("{uuid}@example.net", EMAIL)).toBeNull();
+    expect(uuidAddressExample("{name}@example.org", EMAIL)).toBeNull();
+  });
+
   it.each<[string, "username" | "displayName" | "address", AddressPolicy, string | null]>([
     ["{name}", "username", ANY, null],
     ["{ext_employee_number|lowercase}", "username", ANY, null],
@@ -166,6 +175,14 @@ describe("patterns", () => {
     ["{name}@EXAMPLE.org", "username", EMAIL, null],
     ["{name}@example.net", "username", EMAIL, "domain"],
     ["{name}@mail.example.com", "address", EMAIL, "domain"],
+    ["{uuid}@example.org", "address", EMAIL, null],
+    ["{uuid}@example.net", "address", EMAIL, "domain"],
+    [`${"x".repeat(28)}{uuid}@example.org`, "address", EMAIL, null],
+    [`${"x".repeat(29)}{uuid}@example.org`, "address", EMAIL, "email"],
+    ["{uuid|lowercase}@example.org", "address", EMAIL, "uuidTransform"],
+    ["{uuid}@example.org", "address", { ...EMAIL, email_mode: "contacts" }, "uuidHere"],
+    ["{uuid}@example.org", "username", EMAIL, "uuidHere"],
+    ["{uuid}", "displayName", EMAIL, "uuidHere"],
     ["{name}@example.net", "username", { ...EMAIL, allowed_domains: [] }, "noDomain"],
     [
       "{name}@example.net",

@@ -134,6 +134,8 @@ export function patternOf(mapping: Mapping): string {
 }
 
 const VALUE = /\{([^{}]*)\}/g;
+const UUID_TOKEN = "{uuid}";
+const SAMPLE_UUID = "00000000-0000-0000-0000-000000000000";
 const TRANSFORMS: Record<string, (value: string) => string> = {
   lowercase: (value) => value.toLowerCase(),
   uppercase: (value) => value.toUpperCase(),
@@ -156,11 +158,30 @@ export function fill(
 }
 
 export type PatternProblem =
-  | { problem: "empty" | "braces" | "email" | "domain" | "noDomain" | "control" }
+  | {
+      problem:
+        | "empty"
+        | "braces"
+        | "email"
+        | "domain"
+        | "noDomain"
+        | "control"
+        | "uuidHere"
+        | "uuidTransform";
+    }
   | { problem: "unknown" | "notHere"; value: string };
 
 const isAllowed = (address: string, domains: string[]) =>
   domains.some((domain) => address.toLowerCase().endsWith(`@${domain.toLowerCase()}`));
+
+const patternSample = (pattern: string): string =>
+  pattern.replaceAll(VALUE, (value) => (value === UUID_TOKEN ? SAMPLE_UUID : "sample"));
+
+/** A valid UUID alias with synthetic values for every field. */
+export const uuidAddressExample = (pattern: string, policy: AddressPolicy): string | null =>
+  pattern.includes(UUID_TOKEN) && !patternProblem(pattern, "address", policy)
+    ? patternSample(pattern)
+    : null;
 
 /** Why the server would not accept a pattern, or null if it would. */
 export function patternProblem(
@@ -173,6 +194,15 @@ export function patternProblem(
   }
   for (const [value, expression = ""] of pattern.matchAll(VALUE)) {
     const [name = "", ...transforms] = expression.split("|");
+    if (name === "uuid") {
+      if (kind !== "address" || policy.email_mode !== "managed_aliases") {
+        return { problem: "uuidHere" };
+      }
+      if (value !== UUID_TOKEN) {
+        return { problem: "uuidTransform" };
+      }
+      continue;
+    }
     const isKnown = name === "name" || name === "displayname" || FIELD_NAME.test(name);
     if (!isKnown || !transforms.every((transform) => Object.hasOwn(TRANSFORMS, transform))) {
       return { problem: "unknown", value };
@@ -181,8 +211,7 @@ export function patternProblem(
       return { problem: "notHere", value };
     }
   }
-  // The server checks the pattern with a value like this.
-  const sample = pattern.replaceAll(VALUE, "sample");
+  const sample = patternSample(pattern);
   if (/[{}]/.test(sample)) {
     return { problem: "braces" };
   }

@@ -716,10 +716,12 @@ test.describe("rules", () => {
     await inDialog(page, "Insert a value").click();
     await expect(page.getByRole("menuitem", { name: "Username" })).toBeVisible();
     await expect(page.getByRole("menuitem", { name: "Display name" })).toHaveCount(0);
+    await expect(page.getByRole("menuitem", { name: "Person UUID" })).toHaveCount(0);
     await page.keyboard.press("Escape");
     const attempts = [
       ["{firstname}@example.com", "There's no value called {firstname}."],
       ["{displayname}@example.com", "{displayname} can't be used in a username."],
+      ["{uuid}@example.com", "{uuid} can only be used in managed extra addresses."],
       ["{name@example.com", "Every { needs a } after it."],
       ["{name}", "Enter an email address."],
       ["{name}@example.net", "Use one of the allowed domains: example.com, example.org."],
@@ -1106,6 +1108,41 @@ test.describe("one rule", () => {
     await inDialog(page, "Remove").click();
     await expect(dialog(page)).toHaveCount(0);
     expect(aliases()).toHaveLength(1);
+  });
+
+  test("adds a managed address with a person's UUID", async ({ page, api }) => {
+    await page.goto(RULE_PATH);
+    await button(page, "Add address").click();
+    const address = field(page, "Address");
+    await expect(address).toHaveAccessibleDescription(
+      /This shares the identifier with Mail and anyone who sees the address\./,
+    );
+    await address.fill("{uuid|lowercase}@example.org");
+    await inDialog(page, "Add").click();
+    await expect(alert(page)).toHaveText("Use {uuid} as written.");
+    expect(commandsOf(api)).toEqual([]);
+
+    await address.fill("@example.org");
+    await address.press("Home");
+    await inDialog(page, "Insert a value").click();
+    await page.getByRole("menuitem", { name: "Person UUID" }).click();
+    await expect(address).toBeFocused();
+    await expect(address).toHaveValue("{uuid}@example.org");
+    await expect(dialog(page)).toContainText(
+      "An example using sample values is 00000000-0000-0000-0000-000000000000@example.org.",
+    );
+    await checkAccessibility(page);
+    await inDialog(page, "Add").click();
+    await expect(toast(page, "Added")).toBeVisible();
+    await expect(button(page, "Change {uuid}@example.org")).toBeVisible();
+    const aliases = Object.values(
+      api.directory.provisioning.get("Mail").rules[STAFF_RULE]!.aliases,
+    );
+    expect(aliases.at(-1)).toEqual({
+      value: { Template: "{uuid}@example.org" },
+      required: false,
+      sources: null,
+    });
   });
 
   test("never undoes a change to an address whose answer was lost", async ({ page, api }) => {

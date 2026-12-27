@@ -8,7 +8,7 @@ import { titleOf as entryTitle } from "@/entry/describe";
 import { useSession } from "@/session/SessionGate";
 import { CommandDialog } from "./CommandDialog";
 import { PatternField } from "./UsernameFields";
-import { NameProblem, mappingOf, patternOf } from "./describe";
+import { NameProblem, mappingOf, patternOf, uuidAddressExample } from "./describe";
 import { useEntries } from "./queries";
 import { useMissingTexts, usePatternCheck } from "./texts";
 import { useHasChanged, type DestinationState } from "./useActions";
@@ -45,6 +45,9 @@ export function AddressDialog({
   const [source] = sources ?? [];
   const onlyGroup = sources?.length === 1 && source && "Group" in source ? source.Group : null;
   const [address, setAddress] = useState(before ? patternOf(before.alias.value) : "");
+  const hasUuid = policy.email_mode === "managed_aliases";
+  const example = uuidAddressExample(address, policy);
+  const hint = t("provisioning.patternHintAddress");
   const [who, setWho] = useState<(typeof WHO)[number]>(
     onlyGroup ? "members" : sources ? "kept" : "everybody",
   );
@@ -100,13 +103,19 @@ export function AddressDialog({
         <>
           <PatternField
             label={t("provisioning.address")}
-            hint={t("provisioning.patternHintAddress")}
+            hint={hasUuid ? `${hint} ${t("provisioning.patternHintAddressUuid", { app })}` : hint}
             error={problems["address"]}
             name="address"
+            hasUuid={hasUuid}
             isPending={isPending}
             value={address}
             onChange={setAddress}
           />
+          {example !== null && (
+            <p className="text-sm wrap-anywhere text-muted-foreground">
+              {t("provisioning.patternUuidExample", { address: example })}
+            </p>
+          )}
           <SelectField
             label={t("provisioning.extraWho")}
             hint={who === "kept" ? whoGot : ""}

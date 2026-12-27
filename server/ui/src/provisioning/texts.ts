@@ -158,6 +158,10 @@ export function usePatternCheck(
         return t("provisioning.patternUnknown", { value: found.value });
       case "notHere":
         return t("provisioning.patternNotHere", { value: found.value });
+      case "uuidHere":
+        return t("provisioning.patternUuidOnlyAlias");
+      case "uuidTransform":
+        return t("provisioning.patternUuidTransform");
       case "braces":
         return t("provisioning.patternBraces");
       case "control":

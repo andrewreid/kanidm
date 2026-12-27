@@ -105,6 +105,7 @@ export function PatternField({
   error,
   name,
   isUsername = false,
+  hasUuid = false,
   isPending,
   value,
   onChange,
@@ -115,6 +116,8 @@ export function PatternField({
   name: string;
   /** Display names aren't unique, so a username can't have one. */
   isUsername?: boolean;
+  /** Only managed aliases can contain a person's UUID. */
+  hasUuid?: boolean;
   isPending: boolean;
   value: string;
   onChange: (value: string) => void;
@@ -143,6 +146,7 @@ export function PatternField({
       />
       <InsertMenu
         isUsername={isUsername}
+        hasUuid={hasUuid}
         disabled={isPending}
         finalFocus={input}
         onInsert={insert}
@@ -154,11 +158,13 @@ export function PatternField({
 /** The values of a person that a pattern can have. */
 function InsertMenu({
   isUsername,
+  hasUuid,
   disabled,
   finalFocus,
   onInsert,
 }: {
   isUsername: boolean;
+  hasUuid: boolean;
   disabled: boolean;
   finalFocus: RefObject<HTMLInputElement | null>;
   onInsert: (text: string) => void;
@@ -168,6 +174,7 @@ function InsertMenu({
   const values = [
     { name: "name", label: t("profile.username") },
     ...(isUsername ? [] : [{ name: "displayname", label: t("profile.displayName") }]),
+    ...(hasUuid ? [{ name: "uuid", label: t("provisioning.patternPersonUuid") }] : []),
     ...[...labels]
       .map(([name, label]) => ({ name, label: label ?? name }))
       .toSorted((a, b) => a.label.localeCompare(b.label)),
