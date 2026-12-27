@@ -131,6 +131,11 @@ routing or disclosure of directory data to that destination.
 | Manage membership or edit a person                                  | Preserve existing group delegation, approval requirements and attribute permissions. These grant no permission to configure provisioning.    |
 | View status, explain or reconcile                                   | Check status and source visibility for explanations. Require separate retry authority for reconciliation.                                    |
 
+At domain level 1.14, `system_admins` and `idm_admins` hold every destination permission, as they do for OAuth2
+clients. The permissions make no person or group visible. A rule still accepts only sources that the caller can see, so
+the default `admin` account can configure a destination but cannot add a person. `idm_admin` can do both. To separate
+these duties, change the receivers of the outbound SCIM access control profiles.
+
 ### Destination policy API handoff
 
 #### Navigation and destination catalog
