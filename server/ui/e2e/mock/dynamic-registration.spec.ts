@@ -593,7 +593,7 @@ for (const status of [400, 403] as const) {
 }
 
 for (const [what, replacement] of [
-  ["were turned on again", makePolicy({ generation: OTHER_GENERATION, scopes: ["profile"] })],
+  ["were turned on again", makePolicy({ generation: OTHER_GENERATION })],
   ["have other scopes", makePolicy({ scopes: ["profile"] })],
 ] as const) {
   test(`sends no change of scopes if the settings ${what}`, async ({ page, api }) => {
@@ -607,10 +607,25 @@ for (const [what, replacement] of [
     await expect(form).toContainText(LOOK_AGAIN);
     await expectOver(form);
     await button(form, "Close").click();
-    await expect(panel.getByText("profile", { exact: true })).toBeVisible();
+    await expect(panel.getByText(replacement.scopes.join(", "), { exact: true })).toBeVisible();
     expect(mock.commands).toEqual([]);
   });
 }
+
+test("allows nobody if the apps can ask for more by then", async ({ page, api }) => {
+  const mock = await mockRegistration(page, api.directory);
+  const panel = await visit(page);
+  await button(panel, "Allow").first().click();
+  const form = dialog(page, "Allow a person or group");
+  await form.getByRole("combobox", { name: "Name" }).fill(CAROL.name);
+  mock.policy = makePolicy({ scopes: ["openid", "email"] });
+  await button(form, "Allow").click();
+  await expect(form).toContainText(LOOK_AGAIN);
+  await expectOver(form);
+  await button(form, "Close").click();
+  await expect(panel.getByText("openid, email", { exact: true })).toBeVisible();
+  expect(mock.commands).toEqual([]);
+});
 
 test("sends no change if access was lost after the form opened", async ({ page, api }) => {
   const mock = await mockRegistration(page, api.directory);
@@ -925,7 +940,7 @@ test("shows an app that is only blocked, and returns the focus on a phone", asyn
 }) => {
   await page.setViewportSize(NARROW);
   const mock = await mockRegistration(page, api.directory);
-  mock.grants = [makeGrant(100, "blocked")];
+  mock.grants = [{ ...makeGrant(100, "blocked"), issued_at: OBSERVED_AT + 3600 }];
   const panel = await visit(page);
   await expect(panel).toContainText(NO_APPS);
   await panel.getByRole("checkbox", { name: "Show blocked and ended" }).check();
@@ -935,6 +950,7 @@ test("shows an app that is only blocked, and returns the focus on a phone", asyn
   const main = page.getByRole("main");
   await expect(main).toContainText("The app chose this name itself");
   await expect(main).toContainText("Blocked");
+  await expect(main).toContainText("Last got access on");
   await checkAccessibility(page);
 
   await disconnect(page).focus();
@@ -1253,11 +1269,23 @@ test("the page doesn't show more people than the look at who loses access", asyn
   await visitApp(page);
   const main = page.getByRole("main");
   await expect(main).toContainText(DAVE.name);
+
+  // The page loads again, but gets its answer late.
+  const pending = Promise.withResolvers<void>();
+  const count = mock.queries.length;
+  mock.answerGrants = (_query, grants) => async (route) => {
+    await pending.promise;
+    return json({ grants })(route);
+  };
+  await page.evaluate(returnToPage);
+  await expect.poll(() => mock.queries.slice(count)).toContainEqual(expect.any(Object));
+  mock.answerGrants = undefined;
   mock.grants = [makeGrant(100)];
   await disconnect(page).click();
   const form = disconnectDialog(page);
   await expect(form).toContainText("1 person");
   await expect(confirm(page)).toBeEnabled();
+  pending.resolve();
   await button(form, "Cancel").click();
   await expect(main).toContainText(CAROL.name);
   await expect(main).not.toContainText(DAVE.name);

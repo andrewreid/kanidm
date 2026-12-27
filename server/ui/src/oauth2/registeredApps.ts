@@ -35,9 +35,21 @@ export const isOpen = ({ state }: Pick<Grant, "state">): boolean =>
 const latest = (grants: Grant[]): number =>
   Math.max(...grants.map(({ authorised_at: time }) => time));
 
-/** Whether these pages are parts of one answer. Each has a summary of the whole. */
-export const isConsistent = (pages: GrantPage[]): boolean =>
-  new Set(pages.map(({ registrations }) => JSON.stringify(registrations))).size <= 1;
+const countDistinct = (values: unknown[]): number =>
+  new Set(values.map((value) => JSON.stringify(value))).size;
+
+/**
+ * Whether these pages are parts of one answer. Each has a summary of the whole, and calls a person
+ * the same, unless the user can't see the name any more.
+ */
+export function isConsistent(pages: GrantPage[]): boolean {
+  const grants = pages.flatMap((page) => page.grants);
+  return (
+    countDistinct(pages.map(({ registrations }) => registrations)) <= 1 &&
+    countDistinct(grants.map((grant) => [grant.person, personName(grant)])) ===
+      countDistinct(grants.map(({ person }) => person))
+  );
+}
 
 /** The apps in some pages of approvals. The newest are first if this is everything. */
 export function appsIn(pages: GrantPage[]): ConnectedApp[] {

@@ -143,8 +143,11 @@ export const reviewQuery = (
     queryKey: ["dynamicRegistrationReview", resource, ...viewer(session), app, attempt],
     queryFn: async (context) => {
       const review = await readApp(context, resource, app);
-      // The page must not know less, or show somebody that this doesn't.
-      context.client.setQueryData(appQuery(session, resource, app).queryKey, review);
+      // The page must not know less, or show somebody that this doesn't. A request from before
+      // this one could still do that.
+      const { queryKey } = appQuery(session, resource, app);
+      await context.client.cancelQueries({ queryKey });
+      context.client.setQueryData(queryKey, review);
       return review;
     },
     staleTime: "static",

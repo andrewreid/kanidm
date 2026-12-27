@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import type { Grant, GrantPage } from "@/api/dynamicRegistration";
-import { appsIn } from "./registeredApps";
+import { appsIn, isConsistent } from "./registeredApps";
 
 const uuid = (number: number) => `11000000-0000-4000-8000-${String(number).padStart(12, "0")}`;
 const now = 1_800_000_000;
@@ -100,4 +100,15 @@ it("counts an approval once if it moved to the next page meanwhile", () => {
     [uuid(1), "blocked"],
     [uuid(2), "active"],
   ]);
+});
+
+it("notices that pages are not parts of one answer", () => {
+  const counts: Parameters<typeof page>[1] = [[1, 2, 1]];
+  const first = page([grant(1, 1, "carol")], counts);
+  expect(isConsistent([])).toBe(true);
+  expect(isConsistent([first, page([grant(2, 1, "carol")], counts)])).toBe(true);
+  expect(isConsistent([first, page([grant(2, 1, "carol")], [[1, 3, 1]])])).toBe(false);
+  // The user can't see the name any more.
+  const unnamed = grant(2, 1, "carol", { person_name: null });
+  expect(isConsistent([first, page([unnamed], counts)])).toBe(false);
 });

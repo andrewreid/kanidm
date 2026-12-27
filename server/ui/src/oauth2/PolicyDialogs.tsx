@@ -313,7 +313,7 @@ function AllowDialog({
   const { t } = useTranslation();
   const apply = useApply(client);
   const [text, setText] = useState("");
-  const { generation, eligible } = policy;
+  const { generation, scopes, eligible } = policy;
   const problems = {
     missing: t("connectedApps.whoMissing"),
     ambiguous: t("connectedApps.whoAmbiguous"),
@@ -335,7 +335,8 @@ function AllowDialog({
         }
         await apply(
           { update_eligible: { generation, add: [uuid], remove: [] } },
-          { generations: [generation] },
+          // They decide what this person can approve.
+          { generations: [generation], scopes },
         );
       }}
       check={() => ({ who: text.trim() ? null : t("credentials.enterName") })}

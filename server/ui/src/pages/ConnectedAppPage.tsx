@@ -276,15 +276,16 @@ function useDescribe(): (grant: Grant) => ReactNode {
   return ({ state, authorised_at, issued_at, expires_at: ends, revoked_at: revoked }) => {
     const approved = format(authorised_at);
     const issued = format(issued_at);
+    const lastAccess = issued !== approved && t("connectedApps.lastAccess", { date: issued });
     const texts = {
       pending: [t("connectedApps.isPending")],
-      active: [
-        issued !== approved && t("connectedApps.lastAccess", { date: issued }),
-        ends != null && t("connectedApps.endsOn", { date: format(ends) }),
+      active: [lastAccess, ends != null && t("connectedApps.endsOn", { date: format(ends) })],
+      blocked: [lastAccess, t("connectedApps.isBlocked")],
+      expired: [lastAccess, ends != null && t("connectedApps.endedOn", { date: format(ends) })],
+      revoked: [
+        lastAccess,
+        revoked != null && t("connectedApps.disconnectedOn", { date: format(revoked) }),
       ],
-      blocked: [t("connectedApps.isBlocked")],
-      expired: [ends != null && t("connectedApps.endedOn", { date: format(ends) })],
-      revoked: [revoked != null && t("connectedApps.disconnectedOn", { date: format(revoked) })],
     };
     return [`${t("connectedApps.approvedOn", { date: approved })}.`, ...texts[state]]
       .filter(Boolean)
