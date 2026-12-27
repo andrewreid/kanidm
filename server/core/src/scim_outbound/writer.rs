@@ -1438,6 +1438,14 @@ fn prepare_change(
         }
     }
 
+    if let (Eligibility::Assigned, Some(user)) = (&found.eligibility, user) {
+        let read = LinkedRead {
+            observed_at: read_at,
+            user: user.clone(),
+        };
+        row = config.observe_activation(tx, &row, &found, &read, now_seconds())?;
+    }
+
     // Persist what is wanted, even if it can't be sent.
     let desired = match (&found.eligibility, &found.action) {
         (Eligibility::ConfirmedRemoval, _) => Some(Desired::Suspended),
@@ -1481,25 +1489,6 @@ fn prepare_change(
             && row.pending_suspension()
     }) {
         config.observe_inactive(
-            tx,
-            &row,
-            &found,
-            LinkedRead {
-                observed_at: read_at,
-                user: user.clone(),
-            },
-            now_seconds(),
-        )?;
-    }
-
-    let is_active_again = found.eligibility == Eligibility::Assigned
-        && found.action == Action::NoChange
-        && row.completed_revision == Some(row.revision)
-        && row.is_suspended();
-    if let Some(user) = user.filter(|_| {
-        is_active_again || (found.action == Action::PendingReinstatement && !row.is_suspended())
-    }) {
-        config.observe_external_activation(
             tx,
             &row,
             &found,

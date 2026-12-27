@@ -243,15 +243,6 @@ impl Target {
                     result.issues.push(Issue::UnknownClaims);
                 }
                 let record = records.get(&id);
-                let observed_at = record.and_then(|row| {
-                    row.inactive_observed_at.or_else(|| {
-                        row.attempts
-                            .iter()
-                            .rev()
-                            .find(|attempt| matches!(attempt.outcome, Outcome::Confirmed(_)))
-                            .and_then(|attempt| attempt.observed_at)
-                    })
-                });
                 Explanation {
                     rule: result.rule,
                     assignment: id,
@@ -262,7 +253,7 @@ impl Target {
                     warnings: result.warnings,
                     desired_aliases: result.aliases.rendered(),
                     primary_difference: result.primary_difference,
-                    observed_at,
+                    observed_at: record.and_then(Assignment::last_observed_at),
                     outstanding: record.is_some_and(|r| r.completed_revision != Some(r.revision)),
                 }
             })

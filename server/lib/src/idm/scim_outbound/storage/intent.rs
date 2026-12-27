@@ -171,6 +171,9 @@ pub struct Assignment {
     /// satisfies removal but does not attribute the suspension to this writer.
     #[serde(default)]
     pub inactive_observed_at: Option<u64>,
+    /// When a linked read showed that somebody else suspended or activated the User.
+    #[serde(default)]
+    pub activation_observed_at: Option<u64>,
     /// Only values actually provisioned. A matching observed alias is not proof.
     #[serde(deserialize_with = "managed_aliases")]
     pub managed_aliases: BTreeMap<Uuid, String>,
@@ -225,6 +228,19 @@ impl Assignment {
     /// The provider last confirmed that the linked User is active.
     pub(crate) fn is_active(&self) -> bool {
         self.link().is_some() && self.confirmed.as_ref().and_then(|user| user.active) == Some(true)
+    }
+
+    /// When the provider last confirmed something about the User.
+    pub(crate) fn last_observed_at(&self) -> Option<u64> {
+        let confirmed = self
+            .attempts
+            .iter()
+            .rev()
+            .find(|attempt| matches!(attempt.outcome, Outcome::Confirmed(_)))
+            .and_then(|attempt| attempt.observed_at);
+        self.inactive_observed_at
+            .max(self.activation_observed_at)
+            .max(confirmed)
     }
 
     /// The last read showed that the User is suspended, no matter by whom.
@@ -970,37 +986,42 @@ impl Config {
     }
 
     /// Somebody else suspended the User of a person who still qualifies, or activated it again.
-    /// Only record what the read shows, because nothing here may activate the User. The intent and
-    /// its attempts stay as they are, so this also holds after the provider got another address.
-    pub fn observe_external_activation(
+    /// Record only that, because nothing here may activate the User. The intent and its attempts
+    /// stay as they are, so this also counts if another change is held or if the provider got
+    /// another address since. Returns the assignment as it was if the read doesn't prove it.
+    pub fn observe_activation(
         &self,
         tx: &mut QueryServerWriteTransaction,
         row: &Assignment,
         evaluation: &Evaluation,
-        read: LinkedRead,
+        read: &LinkedRead,
         now: u64,
-    ) -> Result<()> {
+    ) -> Result<Assignment> {
         self.check_current(tx)?;
         row.check_current(tx)?;
-        let active = match evaluation.action {
-            Action::PendingReinstatement => false,
-            // Anything else has to complete the intent, and not only record this.
-            Action::NoChange if row.completed_revision == Some(row.revision) => true,
-            _ => return Err(OperationError::InvalidState),
+        let mut next = row.clone();
+        let (Some(confirmed), Some(active)) = (&mut next.confirmed, read.user.active) else {
+            return Ok(next);
         };
-        row.check_linked_read(read.observed_at, &read.user, active, now)?;
-        if row.destination != self.id
+        if confirmed.active == Some(active)
+            || row.destination != self.id
             || evaluation.destination != self.id
             || evaluation.person != row.person
             || evaluation.rule != row.rule
-            || evaluation.provider_id != Some(read.user.id.as_str())
             || evaluation.eligibility != Eligibility::Assigned
+            || row
+                .check_linked_read(read.observed_at, &read.user, active, now)
+                .is_err()
         {
-            return Err(OperationError::InvalidState);
+            return Ok(next);
         }
-        let mut next = row.clone();
-        next.confirmed = Some(read.user);
-        next.save(tx)
+        confirmed.active = Some(active);
+        next.activation_observed_at = Some(read.observed_at);
+        if active {
+            next.inactive_observed_at = None;
+        }
+        next.save(tx)?;
+        Ok(next)
     }
 
     /// A fresh read can satisfy current removal without a successful PATCH.
@@ -1240,6 +1261,7 @@ impl Config {
                 attempts: Vec::new(),
                 confirmed: None,
                 inactive_observed_at: None,
+                activation_observed_at: None,
                 managed_aliases: BTreeMap::new(),
             },
         };

@@ -1095,6 +1095,25 @@ async fn suspension_without_etag_keeps_display_changes_conditional(server: &Quer
     );
     assert_eq!(lab.forwarded("PATCH"), 0);
 
+    // What somebody does in the application is known, even if this can't be sent.
+    let before = lab.row(STAFF_ID).await.unwrap();
+    let id = before.link().unwrap().provider_id.to_owned();
+    lab.fixture.hold(&id);
+    let reinstate = Status::Held(Hold::PendingReinstatement);
+    assert_eq!(lab.pass().await.get(&STAFF_ID), Some(&reinstate));
+    let suspended = lab.row(STAFF_ID).await;
+    assert_eq!(active(&suspended), Some(false));
+    lab.fixture.reactivate(&id);
+    let no_version = Status::Held(Hold::NoVersion);
+    assert_eq!(lab.pass().await.get(&STAFF_ID), Some(&no_version));
+    let after = lab.row(STAFF_ID).await.unwrap();
+    assert!(after.is_active());
+    assert!(after.last_observed_at() >= suspended.unwrap().last_observed_at());
+    assert_eq!(after.last_observed_at(), after.activation_observed_at);
+    assert_eq!(after.attempts, before.attempts);
+    assert_eq!(after.completed_revision, before.completed_revision);
+    assert_eq!(lab.forwarded("PATCH"), 0);
+
     lab.leave_staff().await;
     assert_eq!(lab.pass().await.get(&STAFF_ID), Some(&Status::Settled));
     assert!(!is_pending(&lab.row(STAFF_ID).await));

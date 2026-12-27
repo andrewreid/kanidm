@@ -387,6 +387,9 @@ pub enum WriterBlock {
     Paused,
     Inactive,
     NotDesignated,
+    /// This server was stopped for good or restored since it was designated, so it needs a new
+    /// designation.
+    Retired,
     Unavailable,
     CredentialRejected,
     Held,

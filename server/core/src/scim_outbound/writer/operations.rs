@@ -118,6 +118,7 @@ fn blocked(stopped: Stopped) -> Result<Reply, OperationError> {
         Stopped::Changed => WriterBlock::Changed,
         Stopped::Storage(err) => return Err(err),
         Stopped::Drained | Stopped::RecoveryRequired | Stopped::Quarantined(_) => WriterBlock::Held,
+        Stopped::Activation(ActivationError::Retired) => WriterBlock::Retired,
         Stopped::Unavailable
         | Stopped::ShuttingDown
         | Stopped::Activation(_)
