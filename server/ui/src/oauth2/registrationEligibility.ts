@@ -13,8 +13,17 @@ export class EligibilityError extends Error {
   }
 }
 
+/**
+ * Whether this can be the name, SPN or UUID of an entry. The server also takes a DN, but only looks
+ * at its first part, so "sales, engineering" would mean "sales".
+ */
+export const isEntryName = (text: string): boolean => /^[^\s,=]+$/.test(text);
+
 /** The UUID of the person or group with exactly this name, SPN or UUID, if the user can see it. */
 export async function resolveEligible(name: string, signal: AbortSignal): Promise<string> {
+  if (!isEntryName(name)) {
+    throw new EligibilityError("missing", name);
+  }
   const id = parseUuid(name)?.toLowerCase();
   // The server knows what a name means. Its filters can't compare an SPN.
   const find = async (type: "person" | "group"): Promise<string | null> => {

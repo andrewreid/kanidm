@@ -18,6 +18,7 @@ import { usePageView } from "@/layout/usePageView";
 import { useSession } from "@/session/SessionGate";
 import { appsIn, isConsistent, type ConnectedApp } from "./registeredApps";
 import { isHidden } from "./registrationAccess";
+import { isEntryName } from "./registrationEligibility";
 import { grantsQuery } from "./registrationQueries";
 import { useStateBadge } from "./useStateBadge";
 
@@ -38,7 +39,7 @@ function useChosen(text: string): Chosen {
   const { data, error, isPlaceholderData } = useQuery({
     // The server knows what a name means. Its filters can't compare an SPN.
     ...entryQuery("person", settled, session),
-    enabled: isName && settled === text,
+    enabled: isName && isEntryName(text) && settled === text,
   });
   if (app) {
     return { type: "app", id: app };
@@ -53,7 +54,7 @@ function useChosen(text: string): Chosen {
     ? { type: "person", id: person.uuid, name: titleOf(person) }
     : {
         type: "unknown",
-        isLoading: !isCurrent || (!data && !error),
+        isLoading: isEntryName(text) && (!isCurrent || (!data && !error)),
         error: failure,
       };
 }

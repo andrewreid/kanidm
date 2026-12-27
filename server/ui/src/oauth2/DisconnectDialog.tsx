@@ -1,8 +1,8 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ActionDialog } from "@/administration/ActionDialog";
-import { getRegistrationGrants, revokeRegistration, type Grant } from "@/api/dynamicRegistration";
+import { revokeRegistration, type Grant } from "@/api/dynamicRegistration";
 import { ApiError, InvalidResponseError } from "@/api/request";
 import { Badge } from "@/components/Badge";
 import { useSay } from "@/components/Toast";
@@ -12,20 +12,14 @@ import { useSession } from "@/session/SessionGate";
 import { personName } from "./registeredApps";
 import {
   RegistrationCheckError,
+  changedMeanwhile,
   isChanged,
+  isHidden,
   isUnconfirmed,
   useConfirmAccess,
 } from "./registrationAccess";
-import {
-  forgetRegistration,
-  refreshRegistration,
-  registrationQueryKey,
-} from "./registrationQueries";
-import {
-  RegistrationReviewChanged,
-  reviewRegistrationGrants,
-  type RegistrationReview,
-} from "./registrationReview";
+import { forgetRegistration, refreshRegistration, reviewQuery } from "./registrationQueries";
+import { RegistrationReviewChanged, type RegistrationReview } from "./registrationReview";
 import { useStateBadge } from "./useStateBadge";
 
 /** Whether these have all of the others, of the same people as far as the user can see. */
@@ -65,13 +59,8 @@ export function DisconnectDialog({
   const isLocked = session.privilege.state !== "active";
   // The answer is for this session only. If editing locks, it is gone.
   const { data, error, dataUpdatedAt } = useQuery({
-    queryKey: [...registrationQueryKey(session, client), "review", app, attempt],
-    queryFn: ({ signal }) => reviewRegistrationGrants(getRegistrationGrants, client, app, signal),
+    ...reviewQuery(session, client, app, attempt),
     enabled: !isLocked,
-    // The list must not change by itself while the user reads it.
-    staleTime: "static",
-    gcTime: 0,
-    retry: false,
   });
   // What the user confirmed, which is sent once.
   const [sent, setSent] = useState<{ review: RegistrationReview; at: number } | null>(null);
@@ -80,15 +69,26 @@ export function DisconnectDialog({
   const now = page && page.at > (sent?.at ?? dataUpdatedAt) ? page.review : null;
   const canConfirm = review !== undefined && review.canRevoke && review.open.length > 0;
   const mustUnlock = isLocked && !sent;
-  // The page can know better by now. What was sent changes the approvals, but not who they are of.
-  const isStale =
+  // The page can know better by now.
+  const isOther =
     review !== undefined &&
     now !== null &&
-    (sent
-      ? !includes(now.grants, review.open)
-      : now.canRevoke !== review.canRevoke ||
-        !includes(now.open, review.open) ||
-        !includes(review.open, now.open));
+    (now.canRevoke !== review.canRevoke ||
+      !includes(now.open, review.open) ||
+      !includes(review.open, now.open));
+  // Another server can say again what the first one did, but by then the user has to look again.
+  const [isRetired, setRetired] = useState(false);
+  if (isOther && !sent && !isRetired) {
+    setRetired(true);
+  }
+  // This is for what happens between the click and the request.
+  const isOtherNow = useRef(false);
+  useEffect(() => {
+    isOtherNow.current ||= isOther;
+  }, [isOther]);
+  // What was sent changes the approvals, but not who they are of.
+  const isGone = review !== undefined && now !== null && !includes(now.grants, review.open);
+  const isStale = isGone || isRetired || (isOther && !sent);
   // What was sent goes on, but it's not for the user to see any more.
   const isListed = canConfirm && !isLocked && !isStale;
 
@@ -99,7 +99,11 @@ export function DisconnectDialog({
     }
     setSent({ review, at: dataUpdatedAt });
     try {
+      isOtherNow.current = false;
       await confirm();
+      if (isOtherNow.current) {
+        throw changedMeanwhile();
+      }
       const { grants, operationId } = await revokeRegistration(client, app, [...review.reviewed]);
       // The server says 0 if nothing was left to end.
       if (grants !== 0 && grants !== review.reviewed.length) {
@@ -139,7 +143,7 @@ export function DisconnectDialog({
   return (
     <ActionDialog
       title={
-        appName && !isStale
+        appName && !isStale && !isHidden(error)
           ? t("connectedApps.disconnectTitle", { name: appName })
           : t("connectedApps.disconnectUnnamed")
       }
@@ -158,10 +162,11 @@ export function DisconnectDialog({
       }}
       unconfirmed={t("connectedApps.disconnectUnconfirmed")}
       onDone={async (count) => {
-        // It can be over already, or this server doesn't know of it yet. The page shows which.
-        say(count > 0 ? t("connectedApps.disconnected") : t("connectedApps.disconnectedNone"));
         await refreshRegistration(queries, client);
         onClose();
+        // Screen readers only say this once the dialog is gone. If there was nothing to end, it can
+        // be over already, or this server doesn't know of it yet. The page shows which.
+        say(count > 0 ? t("connectedApps.disconnected") : t("connectedApps.disconnectedNone"));
       }}
       onClose={onClose}
     >

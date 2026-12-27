@@ -1,8 +1,10 @@
 import {
+  hashKey,
   infiniteQueryOptions,
   queryOptions,
   type Query,
   type QueryClient,
+  type QueryFunctionContext,
 } from "@tanstack/react-query";
 import {
   getRegistrationGrants,
@@ -28,8 +30,34 @@ const resourceKey = (resource: string) => ["dynamicRegistration", resource] as c
  * What an answer is for. A component that keeps an earlier answer while it loads another must only
  * ever show one account.
  */
-export const registrationQueryKey = (session: AuthenticatedSession, resource: string) =>
+const registrationQueryKey = (session: AuthenticatedSession, resource: string) =>
   [...resourceKey(resource), ...viewer(session)] as const;
+
+/**
+ * If the server refuses one of these answers, the user must not see the others from earlier either.
+ * Those that are shown are loaded again, and so refused too.
+ */
+async function read<Data>(
+  { client, queryKey }: Pick<QueryFunctionContext, "client" | "queryKey">,
+  resource: string,
+  request: () => Promise<Data>,
+): Promise<Data> {
+  try {
+    return await request();
+  } catch (error) {
+    if (error instanceof Error && isHidden(error)) {
+      const earlier = {
+        queryKey: resourceKey(resource),
+        predicate: (query: Query) =>
+          query.queryHash !== hashKey(queryKey) && query.state.status === "success",
+      };
+      client.removeQueries({ ...earlier, type: "inactive" });
+      // Without clearing them first: a page that then loads this again would never end.
+      void client.invalidateQueries({ ...earlier, refetchType: "active" });
+    }
+    throw error;
+  }
+}
 
 /** Show an answer until the next one is here, unless the server refused to give it again since. */
 const keepAllowed = <Data>(
@@ -40,7 +68,8 @@ const keepAllowed = <Data>(
 export const registrationStatusQuery = (session: AuthenticatedSession, resource: string) =>
   queryOptions({
     queryKey: [...registrationQueryKey(session, resource), "status"],
-    queryFn: ({ signal }) => getRegistrationStatus(resource, signal),
+    queryFn: (context) =>
+      read(context, resource, () => getRegistrationStatus(resource, context.signal)),
     placeholderData: keepAllowed,
   });
 
@@ -55,11 +84,13 @@ export const grantsQuery = (
   const what = JSON.stringify(filters);
   return infiniteQueryOptions({
     queryKey: [...registrationQueryKey(session, resource), "grants", what],
-    queryFn: ({ pageParam, signal }) =>
-      getRegistrationGrants(
-        resource,
-        { ...filters, after: pageParam, limit: GRANT_PAGE_SIZE },
-        signal,
+    queryFn: ({ pageParam, signal, ...context }) =>
+      read(context, resource, () =>
+        getRegistrationGrants(
+          resource,
+          { ...filters, after: pageParam, limit: GRANT_PAGE_SIZE },
+          signal,
+        ),
       ),
     initialPageParam: null as RegistrationCursor | null,
     getNextPageParam: ({ next }) => next,
@@ -69,11 +100,39 @@ export const grantsQuery = (
   });
 };
 
+const readApp = (
+  context: Pick<QueryFunctionContext, "client" | "queryKey" | "signal">,
+  resource: string,
+  app: string,
+) =>
+  read(context, resource, () =>
+    reviewRegistrationGrants(getRegistrationGrants, resource, app, context.signal),
+  );
+
+/**
+ * The same for the user to confirm. It must not change by itself while they read it, and is only for
+ * this session and for this one `attempt`.
+ */
+export const reviewQuery = (
+  session: AuthenticatedSession,
+  resource: string,
+  app: string,
+  attempt: string,
+) =>
+  queryOptions({
+    // The key is not one of those that are loaded again.
+    queryKey: ["dynamicRegistrationReview", resource, ...viewer(session), app, attempt],
+    queryFn: (context) => readApp(context, resource, app),
+    staleTime: "static",
+    gcTime: 0,
+    retry: false,
+  });
+
 /** Everybody who approved one app, for a page about it. */
 export const appQuery = (session: AuthenticatedSession, resource: string, app: string) =>
   queryOptions({
     queryKey: [...registrationQueryKey(session, resource), "app", app],
-    queryFn: ({ signal }) => reviewRegistrationGrants(getRegistrationGrants, resource, app, signal),
+    queryFn: (context) => readApp(context, resource, app),
     placeholderData: keepAllowed,
     retry: (failures, error) => error instanceof RegistrationReviewChanged && failures < 2,
   });

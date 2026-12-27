@@ -63,3 +63,12 @@ it("preserves authentication failures for the shared session handler", async () 
   respond(401, 401);
   await expect(resolveEligible("team", signal)).rejects.toMatchObject({ status: 401 });
 });
+
+it.each(["team, other", "team other", "cn=team", "name=team,dc=example"])(
+  "refuses %j, which the server would take for a part of it",
+  async (name) => {
+    const fetch = respond(404, show(GROUP, ["group"]));
+    await expect(resolveEligible(name, signal)).rejects.toMatchObject({ reason: "missing" });
+    expect(fetch).not.toHaveBeenCalled();
+  },
+);

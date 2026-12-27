@@ -487,6 +487,10 @@ test("allows a group and removes a person without replacing those that are hidde
   await name.fill(ROBOT.name);
   await button(form, "Allow").click();
   await expect(form).toContainText("No person or group that you can see has this name.");
+  // The server would take this for the first name.
+  await name.fill(`${STAFF.name}, ${EVERYBODY.name}`);
+  await button(form, "Allow").click();
+  await expect(form).toContainText("No person or group that you can see has this name.");
   await name.fill(CAROL.name);
   await button(form, "Allow").click();
   await expect(form).toContainText("This is already in the list.");
@@ -519,9 +523,10 @@ test("shows the settings without controls to someone who can only see them", asy
   const panel = await visit(page);
   await expect(panel).toContainText("You don't have permission to change these settings.");
   await expect(panel.getByRole("link", { name: STAFF.name })).toBeVisible();
-  // It is the only button.
+  // The other one is for the search.
   await expect(button(panel, "Technical details")).toBeVisible();
-  await expect(panel.getByRole("button")).toHaveCount(1);
+  await expect(button(panel, "Show the choices")).toBeVisible();
+  await expect(panel.getByRole("button")).toHaveCount(2);
   expect(mock.commands).toEqual([]);
 });
 
@@ -630,10 +635,10 @@ for (const result of ["both", "only one"] as const) {
       return json({ revoked: { grants: 0, observed_at: OBSERVED_AT } });
     };
     const panel = await visit(page);
-    await expect(alert(panel)).toContainText("This was turned on twice");
+    await expect(alert(panel)).toContainText("This was turned on more than once");
     await checkAccessibility(page);
     await button(panel, "Turn off").click();
-    const form = dialog(page, "Turn both off?");
+    const form = dialog(page, "Turn this off completely?");
     await button(form, "Turn off").click();
     if (result === "both") {
       await expect(form).toHaveCount(0);
@@ -762,8 +767,14 @@ test("does not mix what the server says at different times, and hides it if acce
   await expect(appLink(panel, "App 2")).toBeVisible();
   await expect(appLink(panel, "App 1")).toHaveCount(0);
 
+  // A refused search hides the whole list too.
   mock.answerGrants = () => json("accessdenied", 403);
-  await page.evaluate(returnToPage);
+  const search = panel.getByRole("combobox", { name: "Person or app ID" });
+  await search.fill(REGISTRATION);
+  await expect(alert(panel)).toBeVisible();
+  await search.fill("");
+  // Close the suggestions, which are over the list.
+  await search.press("Escape");
   await expect(alert(panel)).toBeVisible();
   await expect(panel.getByRole("link")).toHaveCount(0);
   // Nor do they return while the page loads for a session that is locked.
@@ -1055,9 +1066,7 @@ for (const answer of [
     const form = disconnectDialog(page);
     await expect(form).toContainText(`${UNCONFIRMED} the app was disconnected.`);
     await expectOver(form);
-    await expect(
-      page.getByText("Disconnected", { exact: true }).and(page.locator("output")),
-    ).toHaveCount(0);
+    await expect(page.locator("output").filter({ hasText: "Disconnected" })).toHaveCount(0);
     await button(form, "Close").click();
     // The page shows what the server says now.
     await expect(page.getByText("Ended", { exact: true })).toBeVisible();
@@ -1118,6 +1127,31 @@ test("asks for another look if somebody else approved the app meanwhile", async 
   await page.evaluate(returnToPage);
   await expect(page.getByRole("dialog")).toContainText(LOOK_AGAIN);
   await expectOver(page.getByRole("dialog"));
+
+  // It stays so if the server says again what it did at first.
+  mock.grants = [makeGrant(100), makeGrant(101)];
+  const before = mock.queries.length;
+  await page.evaluate(returnToPage);
+  await expect.poll(() => mock.queries.length).toBeGreaterThan(before);
+  await page.waitForLoadState("networkidle");
+  await expect(page.getByRole("dialog")).toContainText(LOOK_AGAIN);
+  await expectOver(page.getByRole("dialog"));
+  expect(mock.commands).toEqual([]);
+});
+
+test("a refused look at who loses access hides what the page had", async ({ page, api }) => {
+  const mock = await mockRegistration(page, api.directory);
+  mock.grants = [makeGrant(100)];
+  await visitApp(page);
+  await expect(page.getByRole("main")).toContainText(CAROL.name);
+  mock.answerGrants = () => json("accessdenied", 403);
+  await disconnect(page).click();
+  const form = page.getByRole("dialog");
+  await expectOver(form);
+  await expect(page.getByText("App not found", { exact: true })).toBeAttached();
+  await expect(form).not.toContainText("<Example client>");
+  await button(form, "Close").click();
+  await expect(page.getByRole("main")).not.toContainText(CAROL.name);
   expect(mock.commands).toEqual([]);
 });
 
@@ -1214,6 +1248,7 @@ for (const result of ["confirmed", "unknown"] as const) {
     }
     if (result === "confirmed") {
       await expect(form).toHaveCount(0);
+      await expect(page.locator("output").filter({ hasText: "Disconnected" })).toBeVisible();
     } else {
       await expect(form).toContainText(`${UNCONFIRMED} the app was disconnected.`);
       await expectOver(form);
@@ -1245,6 +1280,26 @@ test("switching accounts discards the dialog and what the previous account saw",
   await expect(main).toContainText(DAVE.name);
   await expect(main).not.toContainText(CAROL.name);
   expect(mock.commands).toEqual([]);
+});
+
+test("switching accounts shows only what the other account can see in the list", async ({
+  page,
+  api,
+}) => {
+  const mock = await mockRegistration(page, api.directory);
+  mock.grants = [makeGrant(100)];
+  const panel = await visit(page);
+  await expect(appLink(panel)).toBeVisible();
+  mock.grants = [
+    { ...makeGrant(101, "active", DAVE, OTHER_REGISTRATION), unverified_label: "Second app" },
+  ];
+  api.session = json({ ...BOB, privilege: unlockedSession().privilege });
+  await page.evaluate(returnToPage);
+  await expect(page.getByText(BOB.spn, { exact: true })).toBeAttached();
+  await page.getByRole("tab", { name: "Connected apps" }).click();
+  await expect(appLink(panel, "Second app")).toBeVisible();
+  await expect(appLink(panel)).toHaveCount(0);
+  await expect(panel).not.toContainText(CAROL.name);
 });
 
 test("switching accounts discards an unknown result", async ({ page, api }) => {

@@ -133,7 +133,7 @@ function AppGate({ state, id }: { state: EntryState; id: string }) {
           client={client.uuid}
           clientName={titleOf(client)}
           app={app}
-          appName={dialog.name}
+          appName={isMissing ? null : dialog.name}
           page={isMissing ? GONE : review ? { review, at: dataUpdatedAt } : null}
           onClose={close}
         />
