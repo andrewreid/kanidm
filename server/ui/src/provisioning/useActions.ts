@@ -2,7 +2,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ApiError } from "@/api/request";
-import type { Details, Status } from "@/api/scimOutbound";
+import { WriterError, type Details, type Status } from "@/api/scimOutbound";
 import { useSay } from "@/components/Toast";
 import { useChange } from "@/entry/useChange";
 import { useWhenUnlocked } from "@/entry/useWhenUnlocked";
@@ -91,10 +91,10 @@ export interface Check<Result> {
   error: Error | null;
   /** The result is still right, as far as is known. */
   isReady: boolean;
-  /** Somebody has changed the destination since the dialog was opened. */
+  /** The result is not the one that the user saw when they opened the dialog. */
   hasChanged: boolean;
-  /** The user has made the change, so there is nothing more to check. */
-  finish: () => void;
+  /** Make the change. If that fails, the user has to see again what it would do. */
+  submit: (make: () => Promise<unknown>) => Promise<void>;
 }
 
 /** What a change would do, which the user has to see before they make it. */
@@ -108,14 +108,21 @@ export function useCheck<Result>(
   const [opened] = useState(latest);
   const [finished, setFinished] = useState<string | null>(null);
   const revision = finished ?? latest;
+  // What the user saw when a change failed.
+  const [refused, setRefused] = useState<string | null>(null);
+  // Another change in this client is no reason to do this again.
+  const queryKey = ["provisioningCheck", destination, revision, what];
   const { data, error, isFetching } = useQuery({
-    // Another change in this client is no reason to do this again.
-    queryKey: ["provisioningCheck", destination, revision, what],
+    queryKey,
     queryFn: async ({ signal }) => {
       try {
         return await check(signal);
       } catch (reason) {
-        if (reason instanceof ApiError && reason.status === 409) {
+        const isStale =
+          reason instanceof ApiError
+            ? reason.status === 409
+            : reason instanceof WriterError && reason.reason === "changed";
+        if (isStale) {
           // The status is old. With the new one, this begins again.
           void refreshProvisioning(client);
         }
@@ -132,7 +139,25 @@ export function useCheck<Result>(
     result: data,
     error,
     isReady: data !== undefined && !error && !isFetching,
-    hasChanged: revision !== opened,
-    finish: () => setFinished(revision),
+    hasChanged:
+      revision !== opened ||
+      (refused !== null && data !== undefined && JSON.stringify(data) !== refused),
+    submit: async (make) => {
+      try {
+        await make();
+      } catch (reason) {
+        // The people or accounts can have changed without a change to the destination.
+        setRefused(JSON.stringify(data));
+        void client.resetQueries({ queryKey, exact: true });
+        throw reason;
+      }
+      setFinished(revision);
+    },
   };
+}
+
+/** Whether something is not as it was when a dialog about it was opened. */
+export function useHasChanged(now: string | null): boolean {
+  const [opened] = useState(now);
+  return now !== opened;
 }

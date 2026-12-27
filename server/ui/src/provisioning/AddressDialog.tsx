@@ -11,7 +11,7 @@ import { PatternField } from "./UsernameFields";
 import { NameProblem, mappingOf, patternOf } from "./describe";
 import { useEntries } from "./queries";
 import { useMissingTexts, usePatternCheck } from "./texts";
-import type { DestinationState } from "./useActions";
+import { useHasChanged, type DestinationState } from "./useActions";
 
 /** A choice that was made somewhere else, and has more than one group or a person in it, is kept. */
 const WHO = ["everybody", "members", "kept"] as const;
@@ -84,6 +84,8 @@ export function AddressDialog({
       })}
       problemsOf={(error) => ({ group: error instanceof NameProblem ? error.text : null })}
       change={save}
+      // The fields still have what was there before, such as who gets the address.
+      hasChanged={useHasChanged(before && JSON.stringify(before.alias))}
       refused={t("provisioning.refusedValue")}
       done={before ? t("profile.saved") : t("entries.added")}
       onClose={onClose}

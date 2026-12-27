@@ -1,5 +1,5 @@
 import { useQueryClient } from "@tanstack/react-query";
-import type { ComponentProps, ReactNode } from "react";
+import { useState, type ComponentProps, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { ActionDialog } from "@/administration/ActionDialog";
 import { ApiError } from "@/api/request";
@@ -14,27 +14,44 @@ export function CommandDialog({
   onClose,
   onDone = onClose,
   refused,
+  hasChanged = false,
+  isReady = true,
+  children,
   ...dialog
 }: Omit<ComponentProps<typeof ActionDialog<unknown>>, "refused" | "explain" | "onDone"> & {
   app: string;
   /** Why the server could refuse it, if that isn't only because of the user's permissions. */
   refused?: string;
+  /** What the user decides about is not what they saw, so they have to begin again. */
+  hasChanged?: boolean;
   onDone?: () => Promise<void> | void;
 }) {
   const { t } = useTranslation();
   const client = useQueryClient();
   const explain = useExplain(app);
+  // The change itself can be what is different afterwards.
+  const [isDone, setIsDone] = useState(false);
+  const isStale = hasChanged && !isDone;
   return (
     <ActionDialog
       {...dialog}
+      isReady={isStale ? "never" : isReady}
       refused={refused ?? t("provisioning.refused")}
       explain={explain}
       onDone={async () => {
+        setIsDone(true);
         await refreshProvisioning(client);
         await onDone();
       }}
       onClose={onClose}
-    />
+    >
+      {(state) => (
+        <>
+          {isStale && <Note>{t("provisioning.changedMeanwhile")}</Note>}
+          {children?.(state)}
+        </>
+      )}
+    </ActionDialog>
   );
 }
 

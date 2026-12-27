@@ -11,7 +11,7 @@ import {
   unreachable,
 } from "./api.ts";
 import { checkAccessibility } from "./accessibility.ts";
-import { CAROL, DAVE, EVERYBODY, STAFF, group } from "./directory.ts";
+import { CAROL, DAVE, EVERYBODY, STAFF, group, person } from "./directory.ts";
 import {
   HEALTHY,
   MANAGED,
@@ -205,6 +205,9 @@ test.describe("new destination", () => {
     await expect(alert(page)).toHaveText(
       "The server didn't confirm whether Tickets was created. Check the list before you try again.",
     );
+    // Another try could create a second one, which nobody can remove.
+    await expect(inDialog(page, "Create")).toHaveCount(0);
+    await inDialog(page, "Close").click();
     expect(commandsOf(api)).toHaveLength(1);
   });
 });
@@ -287,6 +290,42 @@ test.describe("turning on", () => {
     await expect(dialog(page)).toContainText("The people changed since you opened this.");
     await expect(dialog(page).getByRole("listitem")).toHaveText(["Dave Smithdave"]);
     expect(files.enabled).toBe(false);
+    await inDialog(page, "Turn on").click();
+    await expect(dialog(page)).toHaveCount(0);
+    expect(files.enabled).toBe(true);
+  });
+
+  test("never shows people with rules from before", async ({ page, api }) => {
+    const { provisioning } = api.directory;
+    const files = provisioning.get("Files");
+    await page.goto(pathOf(READY));
+    await expect(button(page, "Turn on")).toBeVisible();
+    // The page doesn't know about this yet.
+    files.revision = OLD_RULE;
+    files.rules[STAFF_RULE] = rule({
+      name: "Staff",
+      sources: [{ Person: DAVE.id }],
+      primary: { Template: "staff-{name}" },
+    });
+    await button(page, "Turn on").click();
+    await expect(dialog(page).getByRole("listitem")).toHaveText(["Dave Smithstaff-dave"]);
+    await inDialog(page, "Turn on").click();
+    await expect(dialog(page)).toHaveCount(0);
+    expect(commandsOf(api)).toMatchObject([{ enable: { revision: OLD_RULE } }]);
+  });
+
+  test("is possible without a rule, to suspend the accounts from before", async ({ page, api }) => {
+    const files = api.directory.provisioning.get("Files");
+    files.rules = { [OLD_RULE]: rule({ name: "Interns", retired: true }) };
+    await page.goto(pathOf(READY));
+    await expect(main(page).getByRole("listitem")).toHaveCount(4);
+    await expect(button(page, "Turn on")).toHaveCount(0);
+    files.overdue = [{ person: DAVE.id, rule: OLD_RULE }];
+    await reload(page);
+    await button(page, "Turn on").click();
+    await expect(dialog(page)).toContainText(
+      "Accounts of people who no longer qualify are suspended.",
+    );
     await inDialog(page, "Turn on").click();
     await expect(dialog(page)).toHaveCount(0);
     expect(files.enabled).toBe(true);
@@ -617,7 +656,7 @@ test.describe("one rule", () => {
     await page.goto(RULE_PATH);
     await button(page, "Remove staff").click();
     await expect(dialog(page, "Remove staff from Staff?")).toContainText(
-      "This person loses their account in Mail.",
+      "This person no longer gets an account in Mail. If they have one, it's suspended, not deleted.",
     );
     // Carol was also chosen herself.
     await expect(dialog(page).getByRole("listitem")).toHaveText(["Dave Smithdave@example.com"]);
@@ -675,6 +714,25 @@ test.describe("one rule", () => {
     expect(mail.rules[STAFF_RULE]!.sources).toHaveLength(1);
   });
 
+  test("checks again who loses their account after a refusal", async ({ page, api }) => {
+    const { provisioning, entries } = api.directory;
+    await page.goto(RULE_PATH);
+    await button(page, "Remove staff").click();
+    await expect(dialog(page).getByRole("listitem")).toHaveCount(1);
+    // Somebody joins the group, which is no change to the destination.
+    const erin = person(3, "erin", "Erin Brown");
+    const index = entries.findIndex(({ id }) => id === STAFF.id);
+    entries[index] = { ...STAFF, member: [...STAFF.member!, erin.id] };
+    entries.push(erin);
+    await inDialog(page, "Remove").click();
+    await expect(dialog(page)).toContainText("The people changed since you opened this.");
+    await expect(dialog(page).getByRole("listitem")).toHaveCount(2);
+    expect(provisioning.get("Mail").revision).toBe(MAIL.revision);
+    await inDialog(page, "Remove").click();
+    await expect(dialog(page)).toHaveCount(0);
+    expect(provisioning.get("Mail").rules[STAFF_RULE]!.sources).toHaveLength(1);
+  });
+
   test("can't end accounts of people that the user can't see", async ({ page, api }) => {
     api.directory.provisioning.queryAnswers["preview"] = json("accessdenied", 403);
     await page.goto(RULE_PATH);
@@ -699,6 +757,75 @@ test.describe("one rule", () => {
       retired: true,
       sources: MAIL.rules[STAFF_RULE]!.sources,
     });
+  });
+
+  test("can be approved again", async ({ page, api }) => {
+    const mail = api.directory.provisioning.get("Mail");
+    await page.goto(RULE_PATH);
+    await button(page, "Approve again").click();
+    await expect(dialog(page, "Approve Staff again?")).toContainText(
+      "You approve who gets an account in Mail with this rule, and what is sent.",
+    );
+    await checkAccessibility(page);
+    // Nobody approves what they have not seen.
+    mail.revision = OLD_RULE;
+    mail.rules[STAFF_RULE]!.primary = { Template: "{name}@example.org" };
+    await reload(page);
+    await expect(dialog(page)).toContainText("Somebody changed this after you opened it.");
+    await expect(inDialog(page, "Approve again")).toHaveCount(0);
+    await inDialog(page, "Close").click();
+    await button(page, "Approve again").click();
+    await inDialog(page, "Approve again").click();
+    await expect(toast(page, "Approved")).toBeVisible();
+    expect(commandsOf(api)).toEqual([{ reapprove: { revision: OLD_RULE, rule: STAFF_RULE } }]);
+  });
+
+  for (const right of ["routing", "display", "group", "assign"] as const) {
+    test(`can't be approved again without the right to ${right}`, async ({ page, api }) => {
+      api.directory.provisioning.access[right] = false;
+      await page.goto(RULE_PATH);
+      await expect(button(page, "Retire")).toBeVisible();
+      await expect(button(page, "Approve again")).toHaveCount(0);
+    });
+  }
+
+  test("lets go of its people and groups once it is retired", async ({ page, api }) => {
+    const mail = api.directory.provisioning.get("Mail");
+    const before = { ...mail.rules[STAFF_RULE]!, retired: true };
+    mail.rules[STAFF_RULE] = before;
+    await page.goto(RULE_PATH);
+    await expect(button(page, "Approve again")).toHaveCount(0);
+    await button(page, "Remove people and groups").click();
+    await expect(dialog(page)).toContainText("The rule stays retired");
+    await checkAccessibility(page);
+    await inDialog(page, "Remove").click();
+    await expect(toast(page, "Removed")).toBeVisible();
+    await expect(button(page, "Remove people and groups")).toHaveCount(0);
+    const [[id, alias] = []] = Object.entries(before.aliases);
+    expect(mail.rules[STAFF_RULE]).toEqual({
+      ...before,
+      sources: [],
+      aliases: { [id!]: { ...alias, sources: [] } },
+    });
+  });
+
+  test("doesn't undo what somebody else changed about an address", async ({ page, api }) => {
+    const mail = api.directory.provisioning.get("Mail");
+    const [alias] = Object.values(mail.rules[STAFF_RULE]!.aliases);
+    alias!.sources = null;
+    await page.goto(RULE_PATH);
+    await button(page, "Change help.{name}@example.org").click();
+    await expect(field(page, "Who gets it")).toHaveValue("everybody");
+    // Something else about the destination is no problem.
+    mail.revision = OLD_RULE;
+    await reload(page);
+    await expect(inDialog(page, "Save")).toBeVisible();
+    alias!.sources = [{ Group: HELPDESK.id }];
+    mail.revision = STAFF_RULE;
+    await reload(page);
+    await expect(dialog(page)).toContainText("Somebody changed this after you opened it.");
+    await expect(inDialog(page, "Save")).toHaveCount(0);
+    expect(commandsOf(api)).toEqual([]);
   });
 
   test("manages extra addresses", async ({ page, api }) => {
@@ -798,6 +925,22 @@ test.describe("connection", () => {
       ]),
     );
     expect(kept).not.toContain("synthetic-token");
+  });
+
+  test("doesn't save a token for another address", async ({ page, api }) => {
+    const mail = api.directory.provisioning.get("Mail");
+    await openTab(page, MAIL, "Connection");
+    await button(page, "Replace the access token").click();
+    await field(page, "Access token").fill("synthetic-token");
+    mail.revision = OLD_RULE;
+    await reload(page);
+    await expect(inDialog(page, "Save")).toBeVisible();
+    mail.revision = STAFF_RULE;
+    mail.endpoint = "https://other.example.com/scim/v2";
+    await reload(page);
+    await expect(dialog(page)).toContainText("Somebody changed this after you opened it.");
+    await expect(inDialog(page, "Save")).toHaveCount(0);
+    expect(commandsOf(api)).toEqual([]);
   });
 
   test("generates a token to copy", async ({ page, context, api }) => {
@@ -928,6 +1071,23 @@ test.describe("the server that sends changes", () => {
     ]);
   });
 
+  test("asks about a server that somebody chose meanwhile", async ({ page, api }) => {
+    const files = api.directory.provisioning.get("Files");
+    Object.assign(files, { designation: null, isActive: false });
+    await page.goto(pathOf(READY));
+    await button(page, "Use this server").click();
+    await expect(dialog(page).getByRole("checkbox")).toHaveCount(0);
+    files.revision = OLD_RULE;
+    files.designation = { replica: OTHER_SERVER, generation: STAFF_RULE };
+    await reload(page);
+    await expect(dialog(page)).toContainText("Somebody changed this after you opened it.");
+    await expect(inDialog(page, "Use this server")).toHaveCount(0);
+    await inDialog(page, "Close").click();
+    await button(page, "Use this server").click();
+    await expect(dialog(page).getByRole("checkbox")).toHaveCount(1);
+    expect(commandsOf(api)).toEqual([]);
+  });
+
   test("shows what is left if it was chosen but didn't start", async ({ page, api }) => {
     const { provisioning } = api.directory;
     provisioning.get("Mail").designation!.replica = OTHER_SERVER;
@@ -966,6 +1126,7 @@ test.describe("recovery", () => {
       "jonas.berg@example.comNot linked to a person",
       "test@example.comNot linked to a person",
     ]);
+    await expect(dialog(page)).toContainText("so it can differ from what was just read.");
     await inDialog(page, "Accept").click();
     await expect(dialog(page).getByRole("alert")).toHaveText([
       "Confirm this first.",

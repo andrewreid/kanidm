@@ -37,9 +37,10 @@ export function LossDialog({
   );
   const { result: review } = check;
   const count = review?.losses.length ?? 0;
-  const loss = status.enabled
-    ? t("provisioning.loss", { count, app })
-    : t("provisioning.lossWhileOff", { count, app });
+  const loss =
+    status.enabled && !status.paused
+      ? t("provisioning.loss", { count, app })
+      : t("provisioning.lossWhileOff", { count, app });
   return (
     <CommandDialog
       app={app}
@@ -51,8 +52,7 @@ export function LossDialog({
       change={async () => {
         if (review) {
           // Exactly what the user has seen. The server refuses it if that is not right any more.
-          await applyReview(status, review);
-          check.finish();
+          await check.submit(() => applyReview(status, review));
         }
       }}
       done={done}

@@ -29,8 +29,8 @@ import {
 } from "./describe";
 import { useEntries } from "./queries";
 import type { DestinationAction } from "./rights";
-import { useIssueText, useUsernameCheck } from "./texts";
-import { useCheck, type DestinationState } from "./useActions";
+import { formatSeconds, useIssueText, useUsernameCheck } from "./texts";
+import { useCheck, useHasChanged, type DestinationState } from "./useActions";
 
 interface Props {
   state: DestinationState;
@@ -135,6 +135,10 @@ function TokenDialog({ state: { status, app }, onClose }: Props) {
   const [isGenerated, setIsGenerated] = useState(false);
   const token = isGenerated ? generated : entered.trim();
   const { revision, configured, endpoint } = status;
+  const [{ endpoint: openedFor, revision: openedAt }] = useState(status);
+  // The token must not go anywhere else. The server hides the address while editing is locked.
+  const hasMoved =
+    openedFor === null ? revision !== openedAt : endpoint !== null && endpoint !== openedFor;
   const hint = [
     endpoint && t("provisioning.tokenFor", { address: endpoint }),
     t("provisioning.tokenOnce"),
@@ -154,6 +158,7 @@ function TokenDialog({ state: { status, app }, onClose }: Props) {
             : t("provisioning.badToken"),
       })}
       change={() => change(status, { set_credential: { revision, token } })}
+      hasChanged={hasMoved}
       done={t("profile.saved")}
       onClose={onClose}
     >
@@ -263,6 +268,11 @@ function ResumeDialog({ state: { status, details, app }, onClose }: Props) {
 function UseDialog({ state: { status, app }, onClose }: Props) {
   const { t } = useTranslation();
   const [needsConfirmation] = useState(() => hadServer(status));
+  // Choosing this server is what the dialog does, also if it then doesn't start.
+  const { designation, local_replica: replica } = status;
+  const other = designation && designation.replica !== replica ? designation.generation : null;
+  const isAnother = useHasChanged(other) && other !== null;
+  const isUsed = !needsConfirmation && !designation && hadServer(status);
   const [hasStopped, setHasStopped] = useState(false);
   return (
     <CommandDialog
@@ -274,6 +284,7 @@ function UseDialog({ state: { status, app }, onClose }: Props) {
         stopped: hasStopped || !needsConfirmation ? null : t("provisioning.confirmFirst"),
       })}
       change={() => takeOver(status)}
+      hasChanged={isAnother || isUsed}
       done={t("provisioning.used")}
       onClose={onClose}
     >
@@ -358,25 +369,28 @@ function MoveDialog({ state: { status, app }, onClose }: Props) {
 function TurnOnDialog({ state: { status, app }, onClose }: Props) {
   const { t } = useTranslation();
   const issueText = useIssueText(app);
-  const check = useCheck(status, "enable", (signal) => previewEnable(status.destination, signal));
+  const check = useCheck(status, "enable", (signal) => previewEnable(status, signal));
   const { result } = check;
+  const { active_people: active, pending_suspensions: suspensions } = status;
+  const texts = [
+    result?.accounts.length === 0
+      ? t("provisioning.turnOnNobody", { app })
+      : t("provisioning.turnOnText", { app }),
+    active + suspensions > 0 && t("provisioning.turnOnSuspends"),
+  ];
   return (
     <CommandDialog
       app={app}
       title={t("provisioning.turnOnTitle", { app })}
-      description={
-        result?.accounts.length === 0
-          ? t("provisioning.turnOnNobody", { app })
-          : t("provisioning.turnOnText", { app })
-      }
+      description={texts.filter(Boolean).join(" ")}
       action={t("provisioning.turnOn")}
       isReady={readyAfter(check)}
       change={async () => {
         if (result) {
           const { generation } = writerOf(status);
+          const { revision } = result;
           // For what the user has seen, and not for what somebody has changed since.
-          await change(status, { enable: { revision: result.revision, generation } });
-          check.finish();
+          await check.submit(() => change(status, { enable: { revision, generation } }));
         }
       }}
       done={t("provisioning.turnedOn")}
@@ -417,6 +431,7 @@ function RecoverDialog({ state: { status, details, app }, onClose }: Props) {
   }
   const count = review?.unresolved ?? 0;
   const unlinked = details?.unresolved ?? [];
+  const seenAt = status.health?.seen_at ?? null;
   const confirmFirst = t("provisioning.confirmFirst");
   return (
     <CommandDialog
@@ -437,12 +452,13 @@ function RecoverDialog({ state: { status, details, app }, onClose }: Props) {
       })}
       change={async () => {
         if (review) {
-          await operate(status, "finish_recovery", {
-            review,
-            previous_writer_isolated: true,
-            inflight_work_accounted_for: true,
-          });
-          check.finish();
+          await check.submit(() =>
+            operate(status, "finish_recovery", {
+              review,
+              previous_writer_isolated: true,
+              inflight_work_accounted_for: true,
+            }),
+          );
         }
       }}
       done={t("provisioning.accepted")}
@@ -453,18 +469,24 @@ function RecoverDialog({ state: { status, details, app }, onClose }: Props) {
           {() =>
             review && (
               <>
-                {unlinked.length === count ? (
-                  <ListedRows
-                    title={t("provisioning.accounts", { count })}
-                    rows={unlinked.map(({ provider_id: id, active }) => ({
-                      key: id,
-                      title: id,
-                      text:
-                        active === false
-                          ? t("provisioning.unlinkedSuspended")
-                          : t("provisioning.unlinked"),
-                    }))}
-                  />
+                {count > 0 && unlinked.length === count && seenAt !== null ? (
+                  <div className="flex flex-col gap-1.5">
+                    <ListedRows
+                      title={t("provisioning.accounts", { count })}
+                      rows={unlinked.map(({ provider_id: id, active }) => ({
+                        key: id,
+                        title: id,
+                        text:
+                          active === false
+                            ? t("provisioning.unlinkedSuspended")
+                            : t("provisioning.unlinked"),
+                      }))}
+                    />
+                    {/* The review only has their number. */}
+                    <p className="text-sm text-muted-foreground">
+                      {t("provisioning.recoverSeen", { date: formatSeconds(seenAt) })}
+                    </p>
+                  </div>
                 ) : (
                   <p className="font-semibold">{t("provisioning.accounts", { count })}</p>
                 )}

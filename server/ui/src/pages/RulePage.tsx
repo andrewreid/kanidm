@@ -1,18 +1,19 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link, useParams } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
-import type { Rule } from "@/api/scimOutbound";
+import { canonicalRule, change, saveRule, type Rule, type Source } from "@/api/scimOutbound";
 import { parseUuid } from "@/api/uuid";
 import { PageHeader } from "@/administration/PageHeader";
 import { Badge } from "@/components/Badge";
 import { Button } from "@/components/ui/button";
 import { InfoNote } from "@/layout/Note";
+import { CommandDialog } from "@/provisioning/CommandDialog";
 import { DestinationGate, Missing } from "@/provisioning/DestinationGate";
 import { LossDialog } from "@/provisioning/LossDialog";
 import { AccountCard, AddressesCard, WhoCard, type RuleProps } from "@/provisioning/RuleCards";
 import { titleOf } from "@/provisioning/describe";
 import { statusQuery } from "@/provisioning/queries";
-import { useActions } from "@/provisioning/useActions";
+import { useActions, useHasChanged } from "@/provisioning/useActions";
 import { useSession } from "@/session/SessionGate";
 
 const ROUTE = "/session/provisioning/$id/rules/$rule";
@@ -36,12 +37,28 @@ export function RulePage() {
   );
 }
 
+const sourcesOf = (rule: Rule): Source[] => [
+  ...rule.sources,
+  ...Object.values(rule.aliases).flatMap(({ sources }) => sources ?? []),
+];
+
+type RuleAction = "retire" | "approve" | "clear";
+
 function RuleDetails({ state, uuid, rule }: RuleProps) {
   const { t } = useTranslation();
   const { status, app } = state;
-  const { policy } = status;
+  const { policy, access } = status;
   const title = titleOf({ ...rule, uuid });
-  const { action, isOffered, open, close } = useActions<"retire">(state, () => status.access.rules);
+  const sources = sourcesOf(rule);
+  const canUseAll = sources.every((source) => ("Group" in source ? access.group : access.assign));
+  const isAllowed = (action: RuleAction) =>
+    access.rules &&
+    {
+      retire: true,
+      approve: access.routing && access.display && canUseAll,
+      clear: canUseAll && (sources.length === rule.sources.length || access.routing),
+    }[action];
+  const { action, isOffered, open, close } = useActions(state, isAllowed);
   const retired: Rule = { ...rule, retired: true };
   return (
     <>
@@ -50,6 +67,16 @@ function RuleDetails({ state, uuid, rule }: RuleProps) {
         subtitle={t("provisioning.ruleFor", { app })}
         badge={rule.retired && <Badge>{t("provisioning.retired")}</Badge>}
       >
+        {rule.retired && sources.length > 0 && isOffered("clear") && (
+          <Button variant="outline" onClick={() => open("clear")}>
+            {t("provisioning.clearRule")}
+          </Button>
+        )}
+        {!rule.retired && isOffered("approve") && (
+          <Button variant="outline" onClick={() => open("approve")}>
+            {t("provisioning.approve")}
+          </Button>
+        )}
         {!rule.retired && isOffered("retire") && (
           <Button variant="outline" className="text-destructive" onClick={() => open("retire")}>
             {t("provisioning.retire")}
@@ -66,7 +93,13 @@ function RuleDetails({ state, uuid, rule }: RuleProps) {
           )}
         </>
       )}
-      {action && (
+      {action === "approve" && (
+        <ApproveDialog state={state} uuid={uuid} rule={rule} title={title} onClose={close} />
+      )}
+      {action === "clear" && (
+        <ClearDialog state={state} uuid={uuid} rule={rule} title={title} onClose={close} />
+      )}
+      {action === "retire" && (
         <LossDialog
           state={state}
           uuid={uuid}
@@ -80,6 +113,56 @@ function RuleDetails({ state, uuid, rule }: RuleProps) {
         />
       )}
     </>
+  );
+}
+
+type DialogProps = RuleProps & { title: string; onClose: () => void };
+
+/** An approval only counts for as long as whoever gave it could give it again. */
+function ApproveDialog({ state: { status, app }, uuid, rule, title, onClose }: DialogProps) {
+  const { t } = useTranslation();
+  const { revision } = status;
+  return (
+    <CommandDialog
+      app={app}
+      title={t("provisioning.approveTitle", { name: title })}
+      description={t("provisioning.approveText", { app })}
+      action={t("provisioning.approve")}
+      change={() => change(status, { reapprove: { revision, rule: uuid } })}
+      hasChanged={useHasChanged(canonicalRule(rule))}
+      refused={t("provisioning.refusedValue")}
+      done={t("provisioning.approved")}
+      onClose={onClose}
+    />
+  );
+}
+
+/** A retired rule doesn't need anybody any more, and one that was deleted gets in the way. */
+function ClearDialog({ state: { status, app }, uuid, rule, title, onClose }: DialogProps) {
+  const { t } = useTranslation();
+  const session = useSession();
+  const cleared: Rule = {
+    ...rule,
+    sources: [],
+    aliases: Object.fromEntries(
+      Object.entries(rule.aliases).map(([id, alias]) => [
+        id,
+        // Null is for everybody, and the server keeps that.
+        { ...alias, sources: alias.sources && [] },
+      ]),
+    ),
+  };
+  return (
+    <CommandDialog
+      app={app}
+      title={t("provisioning.clearRuleTitle", { name: title })}
+      description={t("provisioning.clearRuleText", { app })}
+      action={t("actions.remove")}
+      isDestructive
+      change={() => saveRule(status, session.uuid, uuid, cleared)}
+      done={t("entries.removed")}
+      onClose={onClose}
+    />
   );
 }
 

@@ -53,11 +53,15 @@ function Steps({ state: { status, app }, actions: { isOffered, open } }: Props) 
   const rules = sortedRules(status.rules ?? {}).filter(([, { retired }]) => !retired);
   const [first] = rules;
   const isHere = isActive(status);
+  // Those who have an account from before can have to lose it, even if no rule gives any now.
+  const { active_people: active, pending_suspensions: suspensions, outstanding } = status;
+  const hasAccounts = active + suspensions + outstanding > 0;
   const steps = [
     {
       title: t("provisioning.stepToken"),
       text: t("provisioning.stepTokenText", { app }),
       isDone: status.configured,
+      isOptional: false,
       action: isOffered("setToken") && t("provisioning.stepTokenAction"),
       start: () => open("setToken"),
     },
@@ -68,6 +72,7 @@ function Steps({ state: { status, app }, actions: { isOffered, open } }: Props) 
           ? t("provisioning.stepRuleText")
           : t("provisioning.rulesHidden"),
       isDone: rules.some(([, { sources }]) => sources.length > 0),
+      isOptional: hasAccounts,
       action: first
         ? t("provisioning.stepRuleOpen")
         : isOffered("addRule") && t("provisioning.stepRuleAction"),
@@ -86,11 +91,12 @@ function Steps({ state: { status, app }, actions: { isOffered, open } }: Props) 
           ? t("provisioning.stepServerElsewhere")
           : t("provisioning.stepServerText"),
       isDone: isHere,
+      isOptional: false,
       action: isOffered("use") && t("provisioning.use"),
       start: () => open("use"),
     },
   ];
-  const isReady = steps.every(({ isDone }) => isDone);
+  const isReady = steps.every(({ isDone, isOptional }) => isDone || isOptional);
   return (
     <Card className="overflow-hidden p-0">
       <CardHeader

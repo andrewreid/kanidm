@@ -1,6 +1,7 @@
 import { useNavigate } from "@tanstack/react-router";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
+import { InvalidResponseError, ServerUnreachableError } from "@/api/request";
 import { createDestination, type AddressPolicy } from "@/api/scimOutbound";
 import { ActionDialog } from "@/administration/ActionDialog";
 import { Field, SelectField } from "@/components/Field";
@@ -18,6 +19,8 @@ export function NewDestinationDialog({ onClose }: { onClose: () => void }) {
   const [isManaged, setIsManaged] = useState(false);
   const [enteredDomains, setDomains] = useState("");
   const [isLimited, setIsLimited] = useState(false);
+  // It may exist. Nothing can remove a second one, so the user has to look at the list first.
+  const [isLost, setIsLost] = useState(false);
   const name = enteredName.trim();
   const endpoint = serviceAddress(address);
   const domains = domainsIn(enteredDomains);
@@ -49,6 +52,14 @@ export function NewDestinationDialog({ onClose }: { onClose: () => void }) {
     }
     return endpoint === null ? t("provisioning.badAddress") : null;
   };
+  const create = async () => {
+    try {
+      return await createDestination({ name, endpoint: endpoint ?? "", policy });
+    } catch (error) {
+      setIsLost(error instanceof ServerUnreachableError || error instanceof InvalidResponseError);
+      throw error;
+    }
+  };
   return (
     <ActionDialog
       title={t("provisioning.new")}
@@ -59,7 +70,8 @@ export function NewDestinationDialog({ onClose }: { onClose: () => void }) {
         address: checkAddress(),
         domains: domainProblem(),
       })}
-      change={() => createDestination({ name, endpoint: endpoint ?? "", policy })}
+      change={create}
+      isReady={isLost ? "never" : true}
       done={t("entries.created")}
       refused={t("provisioning.newRefused")}
       unconfirmed={t("entries.maybeCreated", { name })}

@@ -482,6 +482,11 @@ export class MockProvisioning {
           ? this.#applied(found, { rules: { ...found.rules, ...proposal.rules } })
           : this.#json("invalidstate", 409);
       }
+      case "reapprove":
+        // The server never approves a retired rule.
+        return found.rules[text("rule")]?.retired === false
+          ? this.#applied(found)
+          : this.#json("invalidstate", 409);
       case "activate":
         v.parse(v.literal(true), body["previous_writer_isolated"]);
         found.isActive = true;

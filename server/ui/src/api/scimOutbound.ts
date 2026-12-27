@@ -308,16 +308,23 @@ const EnablePreview = v.object({
 export type EnablePreview = v.InferOutput<typeof EnablePreview>;
 
 /**
- * Who gets a new account once the destination is turned on. Null if the user can't see everybody,
- * or if editing is locked.
+ * Who gets a new account once the destination is turned on, with the rules of this status. Null if
+ * the user can't see everybody, or if editing is locked.
  */
 export async function previewEnable(
-  destination: string,
+  { destination, revision }: Status,
   signal: AbortSignal,
 ): Promise<EnablePreview | null> {
   const Reply = v.object({ enable_preview: v.nullable(EnablePreview) });
   const body = "preview_enable";
-  return (await request("POST", queryPath(destination), Reply, { signal, body })).enable_preview;
+  const { enable_preview: found } = await request("POST", queryPath(destination), Reply, {
+    signal,
+    body,
+  });
+  if (found && found.revision !== revision) {
+    throw new WriterError("changed");
+  }
+  return found;
 }
 
 /** Null if the user can't see everything that decides about this person. */
@@ -491,6 +498,7 @@ type Change =
   | { enable: { revision: string; generation: string } }
   | { pause: { revision: string } }
   | { resume: { revision: string } }
+  | { reapprove: { revision: string; rule: string } }
   | { apply: { proposal: Proposal; confirmation: Review } };
 
 /** Make a change, and return the revision that results. */
