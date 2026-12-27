@@ -621,7 +621,7 @@ test("allows nobody if the apps can ask for more by then", async ({ page, api })
   mock.policy = makePolicy({ scopes: ["openid", "email"] });
   await button(form, "Allow").click();
   await expect(form).toContainText(LOOK_AGAIN);
-  await expectOver(form);
+  await expect(button(form, "Allow")).toHaveCount(0);
   await button(form, "Close").click();
   await expect(panel.getByText("openid, email", { exact: true })).toBeVisible();
   expect(mock.commands).toEqual([]);
