@@ -19,6 +19,7 @@ import {
   isActive,
   isStuck,
   sortedRules,
+  titleOf,
   type Trouble,
 } from "./describe";
 import { useEntries } from "./queries";
@@ -354,8 +355,7 @@ function HeldCard({ state, count }: { state: DestinationState; count: number }) 
   const { start, isPending } = useOperation(
     state,
     status.access.retry,
-    ({ person, rule }: { person: string; rule: string }) =>
-      operate(status, "retry", { revision: status.revision, person, rule }),
+    (what: { person: string; rule: string; revision: string }) => operate(status, "retry", what),
     () => t("provisioning.checked", { name }),
   );
   const canRetry = canOperate(status) && (!state.isKnown || status.access.retry);
@@ -381,12 +381,14 @@ function HeldCard({ state, count }: { state: DestinationState; count: number }) 
             app={app}
             person={person}
             rule={rule}
+            ruleTitle={rule && titleOf({ ...status.rules?.[rule], uuid: rule })}
             isPending={isPending}
             onRetry={
               canRetry && rule
                 ? (title) => {
                     setName(title);
-                    start({ person, rule });
+                    // Not for what somebody changes while the user unlocks editing.
+                    start({ person, rule, revision: status.revision });
                   }
                 : null
             }
@@ -409,6 +411,7 @@ function HeldRow({
   app,
   person,
   rule,
+  ruleTitle,
   isPending,
   onRetry,
 }: {
@@ -417,6 +420,8 @@ function HeldRow({
   app: string;
   person: string;
   rule: string | null;
+  /** A person can have an account from each rule. */
+  ruleTitle: string | null;
   isPending: boolean;
   onRetry: ((name: string) => void) | null;
 }) {
@@ -433,16 +438,24 @@ function HeldRow({
   const text =
     (found && accountText(found, true)?.text) ?? t("provisioning.unknownReason", { app });
   return (
-    <Row title={<EntryLink uuid={person} entry={entry} />} text={isLoading ? null : text}>
+    <Row
+      title={<EntryLink uuid={person} entry={entry} />}
+      text={[
+        ruleTitle !== null && t("provisioning.byRule", { rule: ruleTitle }),
+        !isLoading && text,
+      ]
+        .filter(Boolean)
+        .join(" ")}
+    >
       {onRetry && (
         <Button
           variant="ghost"
-          aria-label={t("provisioning.checkAgainFor", { name })}
+          aria-label={t("provisioning.updateNowFor", { name, rule: ruleTitle ?? "" })}
           disabled={isPending}
           focusableWhenDisabled
           onClick={() => onRetry(name)}
         >
-          {t("provisioning.checkAgain")}
+          {t("provisioning.updateNow")}
         </Button>
       )}
     </Row>

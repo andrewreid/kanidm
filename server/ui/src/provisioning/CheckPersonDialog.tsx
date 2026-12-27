@@ -9,7 +9,7 @@ import { PageDialog } from "@/components/PageDialog";
 import { Button } from "@/components/ui/button";
 import { DialogActions } from "@/components/ui/dialog";
 import { titleOf as entryTitle } from "@/entry/describe";
-import { ErrorNote } from "@/layout/Note";
+import { ErrorNote, Note } from "@/layout/Note";
 import { ListedRows, accountName } from "./PeopleList";
 import { canOperate, titleOf, uuidOf } from "./describe";
 import { useEntries } from "./queries";
@@ -95,6 +95,9 @@ function Accounts({
 }) {
   const { t } = useTranslation();
   const { status, details, app, isKnown } = state;
+  // The answer is about this one.
+  const [revision] = useState(status.revision);
+  const hasChanged = status.revision !== revision;
   const name = entryTitle(person);
   const accountText = useAccountText(app);
   const badges = {
@@ -119,7 +122,7 @@ function Accounts({
         // The writer does one thing at a time.
         try {
           await operate(status, "retry", {
-            revision: status.revision,
+            revision,
             person: person.uuid,
             rule,
           });
@@ -161,6 +164,7 @@ function Accounts({
       description={describe}
       onClose={onClose}
     >
+      {hasChanged && <Note>{t("provisioning.changedMeanwhile")}</Note>}
       <ListedRows
         title={t("provisioning.accounts", { count: found.length })}
         rows={found.map(({ account, state: badge, text }) => {
@@ -183,16 +187,19 @@ function Accounts({
         })}
       />
       <DialogActions>
-        {found.length > 0 && canOperate(status) && (!isKnown || status.access.retry) && (
-          <Button
-            variant="outline"
-            focusableWhenDisabled
-            disabled={isPending}
-            onClick={() => start(found.map(({ account }) => account.rule))}
-          >
-            {t("provisioning.updateNow")}
-          </Button>
-        )}
+        {found.length > 0 &&
+          !hasChanged &&
+          canOperate(status) &&
+          (!isKnown || status.access.retry) && (
+            <Button
+              variant="outline"
+              focusableWhenDisabled
+              disabled={isPending}
+              onClick={() => start(found.map(({ account }) => account.rule))}
+            >
+              {t("provisioning.updateNow")}
+            </Button>
+          )}
         <Button data-main-action onClick={onClose}>
           {t("actions.close")}
         </Button>

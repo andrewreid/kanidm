@@ -16,6 +16,7 @@ import {
 import { Card } from "@/components/Card";
 import { administrationQuery, isOffered } from "@/entry/queries";
 import { useWhenUnlocked } from "@/entry/useWhenUnlocked";
+import { InfoNote } from "@/layout/Note";
 import { NewDestinationDialog } from "@/provisioning/NewDestinationDialog";
 import { StateBadge } from "@/provisioning/StateBadge";
 import { titleOf, troubleOf, type Trouble } from "@/provisioning/describe";
@@ -37,6 +38,7 @@ export function ProvisioningPage() {
       <PageHeader title={t("provisioning.title")} subtitle={t("provisioning.description")}>
         {access?.create && <NewButton onClick={() => add(null)}>{t("provisioning.new")}</NewButton>}
       </PageHeader>
+      {canView && list.data && list.error && <InfoNote>{t("errors.stale")}</InfoNote>}
       <Card className="overflow-hidden p-0">
         {canView && list.data ? (
           <Destinations

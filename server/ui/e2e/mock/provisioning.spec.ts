@@ -465,11 +465,11 @@ test.describe("overview", () => {
     await page.goto(pathOf(MAIL));
     const people = main(page).getByRole("listitem");
     await expect(people.nth(0)).toContainText(
-      "Dave SmithMail already has another account with this username. Rename or remove it there.",
+      "Dave SmithRule Staff. Another rule or another account in Mail has the same username. Check your rules first, then that account.",
     );
     await expect(people.nth(1)).toContainText("Somebody who isn't here any more");
     await checkAccessibility(page);
-    await button(page, "Check again for Dave Smith").click();
+    await button(page, "Update now for Dave Smith, rule Staff").click();
     await expect(toast(page, "Dave Smith was checked again")).toBeVisible();
     await expect(people).toHaveCount(1);
     expect(commandsOf(api)).toEqual([
@@ -573,6 +573,37 @@ test.describe("overview", () => {
     expect(commandsOf(api)).toHaveLength(2);
   });
 
+  test("doesn't update what somebody changed since the answer", async ({ page, api }) => {
+    await page.goto(pathOf(MAIL));
+    await button(page, "Check a person").click();
+    await field(page, "Person").fill("dave");
+    await inDialog(page, "Check").click();
+    await expect(inDialog(page, "Update now")).toBeVisible();
+    api.directory.provisioning.get("Mail").revision = OLD_RULE;
+    await reload(page);
+    await expect(dialog(page)).toContainText("Somebody changed this after you opened it.");
+    await expect(inDialog(page, "Update now")).toHaveCount(0);
+    expect(commandsOf(api)).toEqual([]);
+  });
+
+  test("says if it can't be read again", async ({ page, api }) => {
+    const { queryAnswers } = api.directory.provisioning;
+    const note = "What you see may be out of date.";
+    await page.goto(pathOf(MAIL));
+    await expect(main(page)).toContainText("Sending changesYes");
+    queryAnswers["status"] = json("internalerror", 500);
+    await reload(page);
+    await expect(main(page)).toContainText(note);
+    delete queryAnswers["status"];
+    await reload(page);
+    await expect(main(page)).not.toContainText(note);
+    await page.goto("/ui/provisioning");
+    await expect(link(page, "Mail")).toBeVisible();
+    queryAnswers["list"] = json("internalerror", 500);
+    await reload(page);
+    await expect(main(page)).toContainText(note);
+  });
+
   test("tells what is only expected from what needs attention", async ({ page, api }) => {
     const mail = api.directory.provisioning.get("Mail");
     const check = async (name: string) => {
@@ -623,7 +654,7 @@ test.describe("rules", () => {
     const rules = main(page).getByRole("listitem");
     await expect(rules).toHaveText([
       "Staffstaff, Carol Jones{name}@example.com2 accounts",
-      "InternsIts accounts are suspended.Retired",
+      "InternsIt gives nobody an account, and none of its accounts is known to be active.Retired",
     ]);
     // Retiring doesn't wait for the application.
     const { provisioning } = api.directory;
@@ -632,7 +663,7 @@ test.describe("rules", () => {
     await expect(rules.last()).toContainText("but 2 accounts are still active.");
     provisioning.stillActive = {};
     await reload(page);
-    await expect(rules.last()).toContainText("Its accounts are suspended.");
+    await expect(rules.last()).toContainText("none of its accounts is known to be active.");
     await checkAccessibility(page);
     await link(page, "Interns").click();
     await expect(main(page)).toContainText("This rule is retired, so it gives nobody an account.");
