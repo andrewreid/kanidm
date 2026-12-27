@@ -245,7 +245,14 @@ function Apps({
       )}
       <MoreRows total={total} limit={shown.length} showMore={() => void showMore()} />
       <div className="flex flex-col gap-3 border-t px-5 py-3 text-sm text-muted-foreground max-md:px-4">
-        {error && <ErrorNote error={error} />}
+        {error && (
+          <div className="flex flex-col items-start gap-3">
+            <ErrorNote error={error} />
+            <Button variant="outline" disabled={isFetching} onClick={() => void query.refetch()}>
+              {t("actions.retry")}
+            </Button>
+          </div>
+        )}
         <p>
           {t("connectedApps.asOf", { time })}{" "}
           {pages.some(({ partial }) => partial) && t("connectedApps.partial")}

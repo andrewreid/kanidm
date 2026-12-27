@@ -36,7 +36,19 @@ export function useScopes(before: string[], hasStandard = true) {
       }
       return hasStandard ? t("clients.chooseScope") : t("clients.enterScope");
     },
-    fields: { standard: hasStandard ? standard : [], checked, setChecked, text, setText },
+    fields: {
+      standard: hasStandard ? standard : [],
+      // These can also be typed. Each has only one state.
+      checked: scopes.filter(isStandard),
+      setChecked: (next: string[]) => {
+        setChecked(next);
+        if (others.some(isStandard)) {
+          setText(listOf(others.filter((scope) => !isStandard(scope))));
+        }
+      },
+      text,
+      setText,
+    },
   };
 }
 

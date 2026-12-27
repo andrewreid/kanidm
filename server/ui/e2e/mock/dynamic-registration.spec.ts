@@ -573,7 +573,13 @@ for (const status of [400, 403] as const) {
     const form = dialog(page, "What apps can ask for");
     await form.getByRole("checkbox", { name: "openid" }).uncheck();
     const others = form.getByLabel("Other scopes", { exact: true });
-    await others.fill("wiki:read");
+    // A scope that has a checkbox is not enabled by both.
+    const email = form.getByRole("checkbox", { name: "Email address" });
+    await expect(email).not.toBeChecked();
+    await others.fill("email, wiki:read");
+    await expect(email).toBeChecked();
+    await email.uncheck();
+    await expect(others).toHaveValue("wiki:read");
     await button(form, "Save").click();
     await expect(alert(form)).toBeVisible();
     // The user can correct it.
@@ -821,6 +827,15 @@ test("shows the state of an app with more approvals than fit on a page", async (
   const panel = await visit(page);
   await panel.getByRole("checkbox", { name: "Show blocked and ended" }).check();
   await expect(appRow(page, panel)).toContainText("Blocked");
+
+  mock.answerGrants = (query, grants) => (query.after ? json("backend", 500) : json({ grants }));
+  await page.reload();
+  await panel.getByRole("checkbox", { name: "Show blocked and ended" }).check();
+  await expect(alert(panel)).toBeVisible();
+  mock.answerGrants = undefined;
+  await button(panel, "Try again").click();
+  await expect(appRow(page, panel)).toContainText("Blocked");
+  await expect(alert(panel)).toHaveCount(0);
 });
 
 test("a malformed page of apps is a failure and can be loaded again", async ({ page, api }) => {
@@ -1130,6 +1145,22 @@ test("does not show again what a later search shows as lost", async ({ page, api
   await search.press("Escape");
   await expect(alert(panel)).toBeVisible();
   await expect(appLink(panel)).toHaveCount(0);
+});
+
+test("hides who loses access if the last check of the access is refused", async ({ page, api }) => {
+  const mock = await mockRegistration(page, api.directory);
+  mock.grants = [makeGrant(100)];
+  await visitApp(page);
+  await disconnect(page).click();
+  await expect(confirm(page)).toBeEnabled();
+  mock.answerStatus = json("accessdenied", 403);
+  mock.answerGrants = () => unreachable;
+  await confirm(page).click();
+  const form = disconnectDialog(page);
+  await expect(form).toContainText("Nobody was disconnected.");
+  await expect(form.getByRole("listitem")).toHaveCount(0);
+  await expectOver(form);
+  expect(mock.commands).toEqual([]);
 });
 
 test("keeps an unknown result if the app is gone by then", async ({ page, api }) => {

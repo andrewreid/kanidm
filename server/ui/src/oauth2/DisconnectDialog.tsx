@@ -108,10 +108,12 @@ export function DisconnectDialog({
     if (!review || !isListed || sent) {
       throw new RegistrationCheckError();
     }
+    let isConfirmed = false;
     setSent({ review, at: dataUpdatedAt });
     try {
       isOtherNow.current = false;
       await confirm();
+      isConfirmed = true;
       if (isOtherNow.current) {
         throw changedMeanwhile();
       }
@@ -124,6 +126,9 @@ export function DisconnectDialog({
     } catch (reason) {
       if (reason instanceof Error) {
         setFailure(reason);
+        if (!isConfirmed && isHidden(reason)) {
+          setConcealed(true);
+        }
       }
       const isUnknown = reason instanceof Error && isUnconfirmed(reason);
       void (isUnknown ? forgetRegistration : refreshRegistration)(queries, client);

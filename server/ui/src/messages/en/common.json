@@ -344,7 +344,7 @@
     "denied": "You don't have permission to change these settings.",
     "disconnect": "Disconnect",
     "disconnectChanged": "Something changed after you opened this, so nobody was disconnected. Close this and look at it again.",
-    "disconnectDenied": "You can't disconnect this app, because you don't have permission to change everybody who approved it.",
+    "disconnectDenied": "You can't disconnect this app. That takes permission to change this client and everybody who approved the app.",
     "disconnected": "Disconnected",
     "disconnectedNone": "Nothing was left to disconnect",
     "disconnectedOn": "Disconnected on {{date}}.",
