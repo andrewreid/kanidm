@@ -54,13 +54,14 @@ export function TextAreaField({
 export function SelectField({
   label,
   hint,
+  error,
   options,
   ...props
-}: Omit<Texts, "error"> & {
+}: Texts & {
   options: { value: string; label: string }[];
 } & ComponentProps<"select">) {
   return (
-    <FieldTexts label={label} {...(hint && { hint })} error={null} describedBy={undefined}>
+    <FieldTexts label={label} {...(hint && { hint })} error={error} describedBy={undefined}>
       {(control) => (
         <select {...control} className={inputStyle} {...props}>
           {options.map((option) => (
@@ -74,21 +75,55 @@ export function SelectField({
   );
 }
 
+/** Something that the user has to confirm. */
+export function CheckField({
+  label,
+  error,
+  ...props
+}: Omit<Texts, "hint"> & Omit<ComponentProps<"input">, "type">) {
+  const errorId = `${useId()}-error`;
+  return (
+    <div className="flex flex-col gap-1.5">
+      <label className="flex min-h-9 items-start gap-2.5 py-1.5 max-md:min-h-11">
+        <input
+          type="checkbox"
+          aria-invalid={error ? true : undefined}
+          aria-describedby={error ? errorId : undefined}
+          className="mt-0.5 size-4.5 shrink-0 accent-primary"
+          {...props}
+        />
+        {label}
+      </label>
+      {error && (
+        <p id={errorId} role="alert" className="text-destructive">
+          {error}
+        </p>
+      )}
+    </div>
+  );
+}
+
 /** The label, hint and error of any control. */
 export function FieldTexts({
   label,
   hint,
   error,
   describedBy,
+  isLabelHidden = false,
   children,
-}: Texts & { describedBy: string | undefined; children: (props: ControlProps) => ReactNode }) {
+}: Texts & {
+  describedBy: string | undefined;
+  /** Whether only screen readers have the label. */
+  isLabelHidden?: boolean;
+  children: (props: ControlProps) => ReactNode;
+}) {
   const id = useId();
   const hintId = `${id}-hint`;
   const errorId = `${id}-error`;
   const descriptions = [error ? errorId : describedBy, hint && hintId].filter(Boolean).join(" ");
   return (
     <div className="flex flex-col gap-1.5">
-      <label htmlFor={id} className="font-medium">
+      <label htmlFor={id} className={isLabelHidden ? "sr-only" : "font-medium"}>
         {label}
       </label>
       {children({

@@ -7,6 +7,7 @@ use kanidm_proto::{
         RadiusAuthToken, SearchRequest, SearchResponse,
     },
     oauth2::OidcWebfingerResponse,
+    scim_v1::person_field::PersonFields,
     v1::{
         AuthIssueSession, Entry as ProtoEntry, OAuth2Session, UatStatus, UnixGroupToken,
         UnixUserToken, WhoamiResponse,
@@ -29,9 +30,9 @@ use kanidmd_lib::{
         },
         ldap::{LdapBoundToken, LdapResponseState},
         oauth2::{
-            AccessTokenIntrospectRequest, AccessTokenIntrospectResponse, AuthorisationRequest,
-            AuthorisationRequestContext, AuthoriseReject, AuthoriseResponse, JwkKeySet,
-            Oauth2Error, Oauth2Rfc8414MetadataResponse, OidcDiscoveryResponse, OidcToken,
+            AuthorisationRequest, AuthorisationRequestContext, AuthoriseReject, AuthoriseResponse,
+            JwkKeySet, Oauth2Error, Oauth2Rfc8414MetadataResponse, OidcDiscoveryResponse,
+            OidcToken,
         },
         server::{DomainInfoRead, IdmServerTransaction},
         serviceaccount::ListApiTokenEvent,
@@ -1419,26 +1420,6 @@ impl QueryServerReadV1 {
         skip_all,
         fields(uuid = ?eventid)
     )]
-    pub async fn handle_oauth2_token_introspect(
-        &self,
-        intr_req: AccessTokenIntrospectRequest,
-        eventid: Uuid,
-    ) -> Result<AccessTokenIntrospectResponse, Oauth2Error> {
-        let ct = duration_from_epoch_now();
-        let mut idms_prox_read = self
-            .idms
-            .proxy_read()
-            .await
-            .map_err(Oauth2Error::ServerError)?;
-        // Now we can send to the idm server for introspection checking.
-        idms_prox_read.check_oauth2_token_introspect(&intr_req, ct)
-    }
-
-    #[instrument(
-        level = "info",
-        skip_all,
-        fields(uuid = ?eventid)
-    )]
     pub async fn handle_oauth2_openid_userinfo(
         &self,
         client_id: String,
@@ -1464,8 +1445,8 @@ impl QueryServerReadV1 {
         client_id: String,
         eventid: Uuid,
     ) -> Result<OidcDiscoveryResponse, OperationError> {
-        let idms_prox_read = self.idms.proxy_read().await?;
-        idms_prox_read.oauth2_openid_discovery(&client_id)
+        let mut idms_prox_read = self.idms.proxy_read().await?;
+        idms_prox_read.oauth2_openid_discovery_effective(&client_id)
     }
 
     #[instrument(
@@ -1493,8 +1474,8 @@ impl QueryServerReadV1 {
         client_id: String,
         eventid: Uuid,
     ) -> Result<Oauth2Rfc8414MetadataResponse, OperationError> {
-        let idms_prox_read = self.idms.proxy_read().await?;
-        idms_prox_read.oauth2_rfc8414_metadata(&client_id)
+        let mut idms_prox_read = self.idms.proxy_read().await?;
+        idms_prox_read.oauth2_rfc8414_metadata_effective(&client_id)
     }
 
     #[instrument(
@@ -1553,6 +1534,27 @@ impl QueryServerReadV1 {
             })?;
 
         idms_prox_read.qs_read.administration_access(&ident)
+    }
+
+    #[instrument(
+        level = "info",
+        skip_all,
+        fields(uuid = ?eventid)
+    )]
+    pub async fn handle_person_fields(
+        &self,
+        client_auth_info: ClientAuthInfo,
+        eventid: Uuid,
+    ) -> Result<PersonFields, OperationError> {
+        let ct = duration_from_epoch_now();
+        let mut idms_prox_read = self.idms.proxy_read().await?;
+        let ident = idms_prox_read
+            .validate_client_auth_info_to_ident(client_auth_info, ct)
+            .inspect_err(|err| {
+                error!(?err, "Invalid identity");
+            })?;
+
+        idms_prox_read.qs_read.person_fields(&ident)
     }
 
     #[instrument(

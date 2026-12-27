@@ -22,5 +22,6 @@ pub mod oauth2_client;
 pub(crate) mod radius;
 pub(crate) mod reauth;
 pub mod scim;
+pub mod scim_outbound;
 pub mod server;
 pub mod serviceaccount;

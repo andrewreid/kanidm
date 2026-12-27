@@ -18,12 +18,15 @@ import {
   useValidityFields,
   type TextField,
 } from "@/entry/fields";
+import { useCustomFieldLabels } from "@/entry/useCustomFieldLabels";
 import { usePageView } from "@/layout/usePageView";
 import { useSession } from "@/session/SessionGate";
 import { refreshSession } from "@/session/queries";
 
 export function PersonPage({ id }: { id: string }) {
   const { t } = useTranslation();
+  // These load together with the person, so that the names of fields don't show first.
+  useCustomFieldLabels();
   return (
     <EntryPage
       type="person"
@@ -117,7 +120,7 @@ function Details({
     useMailField(t("profile.mailHint")),
     ...(person.texts.description ? [description] : []),
     ...useValidityFields(t("people.validUntilHint")),
-    ...customFields(person.customFields),
+    ...customFields(person.customFields, useCustomFieldLabels()),
   ];
   return (
     <DetailsCard

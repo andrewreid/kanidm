@@ -7,7 +7,11 @@
 
 use serde::{Deserialize, Serialize};
 use serde_with::serde_as;
-use std::{collections::BTreeMap, fmt, fmt::Display};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt,
+    fmt::Display,
+};
 use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 use utoipa::ToSchema;
 use uuid::Uuid;
@@ -138,6 +142,20 @@ pub struct OAuth2Session {
     #[serde_as(as = "Rfc3339")]
     pub issued_at: OffsetDateTime,
     pub oauth_client: String,
+    /// Only present if a dynamically registered client holds this session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dynamic: Option<OAuth2DynamicSession>,
+}
+
+#[serde_as]
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq, ToSchema)]
+pub struct OAuth2DynamicSession {
+    pub registration: Uuid,
+    /// The name that the application chose for itself.
+    pub unverified_label: Option<String>,
+    pub scopes: BTreeSet<String>,
+    #[serde_as(as = "Rfc3339")]
+    pub authorised_at: OffsetDateTime,
 }
 
 impl fmt::Display for OAuth2Session {
@@ -154,6 +172,13 @@ impl fmt::Display for OAuth2Session {
         }
         writeln!(f, "issued_at: {}", self.issued_at)?;
         writeln!(f, "oauth2_client_name: {}", self.oauth_client)?;
+        if let Some(dynamic) = &self.dynamic {
+            writeln!(f, "registration: {}", dynamic.registration)?;
+            if let Some(label) = &dynamic.unverified_label {
+                writeln!(f, "unverified_application_name: {label}")?;
+            }
+            writeln!(f, "authorised_at: {}", dynamic.authorised_at)?;
+        }
         Ok(())
     }
 }

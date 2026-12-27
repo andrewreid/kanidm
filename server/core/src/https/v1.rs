@@ -2943,12 +2943,12 @@ pub async fn applinks_get(
         (status=200, body=AdministrationAccess, content_type=APPLICATION_JSON),
         ApiResponseWithout200,
     ),
-    security(("token_jwt" = [])),
+    security(("token_jwt" = []), ("bearer_cookie" = [])),
     tag = "self",
     operation_id = "self_administration_get",
 )]
-/// Which types of entries you can see and create. This only tells a client what to offer, and
-/// every operation is checked by itself.
+/// Discover administrative access and whether dynamic registration administration is installed.
+/// Each administration operation checks access independently.
 pub async fn administration_get(
     State(state): State<ServerState>,
     Extension(kopid): Extension<KOpId>,
@@ -3358,6 +3358,22 @@ pub(crate) fn route_setup(state: ServerState) -> Router<ServerState> {
         .route(
             "/v1/oauth2/{rs_name}/_claimmap/{claim_name}",
             post(super::v1_oauth2::oauth2_id_claimmap_join_post),
+        )
+        .route(
+            "/v1/oauth2/{rs_name}/_registration",
+            post(super::oauth2_registration::mutate),
+        )
+        .route(
+            "/v1/oauth2/{rs_name}/_registration/_query",
+            post(super::oauth2_registration::query),
+        )
+        .route(
+            "/v1/scim_outbound",
+            get(super::v1_scim_outbound::list).post(super::v1_scim_outbound::mutate),
+        )
+        .route(
+            "/v1/scim_outbound/{id}/_query",
+            post(super::v1_scim_outbound::query),
         )
         .route("/v1/raw/create", post(raw_create))
         .route("/v1/raw/modify", post(raw_modify))

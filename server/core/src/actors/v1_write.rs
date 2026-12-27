@@ -27,8 +27,8 @@ use kanidmd_lib::{
         },
         event::{GeneratePasswordEvent, RegenerateRadiusSecretEvent, UnixPasswordChangeEvent},
         oauth2::{
-            AccessTokenRequest, AccessTokenResponse, AuthorisePermitSuccess, Oauth2Error,
-            TokenRevokeRequest,
+            dynamic::TokenEndpointError, AccessTokenRequest, AccessTokenResponse,
+            AuthorisePermitSuccess, Oauth2Error, TokenRevokeRequest,
         },
         server::IdmServerTransaction,
         serviceaccount::{DestroyApiTokenEvent, GenerateApiTokenEvent},
@@ -1755,25 +1755,66 @@ impl QueryServerWriteV1 {
         &self,
         client_auth_info: ClientAuthInfo,
         token_req: AccessTokenRequest,
+        dpop: Vec<Vec<u8>>,
         eventid: Uuid,
-    ) -> Result<AccessTokenResponse, Oauth2Error> {
-        let ct = duration_from_epoch_now();
-        let mut idms_prox_write = self
-            .idms
-            .proxy_write(ct)
-            .await
-            .map_err(Oauth2Error::ServerError)?;
-        // Now we can send to the idm server for authorisation checking.
-        let resp = idms_prox_write.check_oauth2_token_exchange(&client_auth_info, &token_req, ct);
-
-        match &resp {
-            Err(Oauth2Error::InvalidGrant) | Ok(_) => {
-                idms_prox_write.commit().map_err(Oauth2Error::ServerError)?;
+    ) -> Result<AccessTokenResponse, TokenEndpointError> {
+        match execute_oauth2_token_local(&self.idms, None, client_auth_info, token_req, dpop).await
+        {
+            kanidmd_lib::idm::oauth2::dynamic::relay::RelayExecution::Executed(result) => result,
+            kanidmd_lib::idm::oauth2::dynamic::relay::RelayExecution::NotExecuted(_) => {
+                Err(Oauth2Error::ServerError(OperationError::InvalidState).into())
             }
-            _ => {}
-        };
+        }
+    }
 
-        resp
+    /// Preparation is read-only and its snapshot is dropped before any network
+    /// work. Every local denial still enters the ordinary writer, preserving its
+    /// precise InvalidGrant/reuse accounting.
+    pub(crate) async fn handle_oauth2_token_request(
+        &self,
+        client_auth_info: ClientAuthInfo,
+        token_req: AccessTokenRequest,
+        dpop: Vec<Vec<u8>>,
+        eventid: Uuid,
+    ) -> crate::https::oauth2::TokenEndpointOutcome {
+        use crate::https::oauth2::{PublicTokenResponse, TokenEndpointOutcome};
+        use crate::repl::oauth_relay::Delivery;
+        use kanidmd_lib::idm::oauth2::dynamic::relay::{Preparation, RoutingTarget};
+        let prepared = self.idms.proxy_read().await.map(|mut transaction| {
+            let domain = transaction.qs_read.get_domain_uuid();
+            let preparation = transaction.prepare_oauth2_token_relay(
+                &client_auth_info,
+                &token_req,
+                &dpop,
+                duration_from_epoch_now(),
+            );
+            (domain, preparation)
+        });
+        if let Ok((domain, Preparation::Relay(candidate))) = prepared {
+            match self
+                .oauth_relay
+                .deliver(domain, candidate.target(), &token_req, &dpop, eventid)
+                .await
+            {
+                Delivery::Executed(response) => return TokenEndpointOutcome::Relayed(response),
+                Delivery::Ambiguous => {
+                    return TokenEndpointOutcome::Relayed(PublicTokenResponse::server_failure())
+                }
+                Delivery::BeforeExecution | Delivery::NotExecuted
+                    if matches!(candidate.target(), RoutingTarget::Refresh { .. }) =>
+                {
+                    // Only refresh can obtain a fresh local nonce after a proven
+                    // non-execution. The normal validator performs that challenge.
+                }
+                Delivery::BeforeExecution | Delivery::NotExecuted => {
+                    return TokenEndpointOutcome::Relayed(PublicTokenResponse::server_failure())
+                }
+            }
+        }
+        TokenEndpointOutcome::Local(
+            self.handle_oauth2_token_exchange(client_auth_info, token_req, dpop, eventid)
+                .await,
+        )
     }
 
     #[instrument(
@@ -1818,4 +1859,65 @@ impl QueryServerWriteV1 {
                 Ok(res)
             })
     }
+}
+
+/// Shared local-only executor for both the HTTP actor and the private receiver.
+/// The receiver never enters the routing actor, and validates its expected live
+/// identity under the same writer used for the ordinary public OAuth checks.
+async fn execute_oauth2_token_local(
+    idms: &IdmServer,
+    expected: Option<&kanidmd_lib::idm::oauth2::dynamic::relay::RelayIdentity>,
+    auth: ClientAuthInfo,
+    request: AccessTokenRequest,
+    proofs: Vec<Vec<u8>>,
+) -> kanidmd_lib::idm::oauth2::dynamic::relay::RelayExecution {
+    use kanidmd_lib::idm::oauth2::dynamic::relay::RelayExecution;
+    let mut transaction = match idms.proxy_write(duration_from_epoch_now()).await {
+        Ok(transaction) => transaction,
+        Err(error) => return RelayExecution::Executed(Err(Oauth2Error::ServerError(error).into())),
+    };
+    // CID allocation may precede lock acquisition. Sample validation time only
+    // after the writer was acquired, including forwarded expiry/proof checks.
+    let now = duration_from_epoch_now();
+    let result = match expected {
+        Some(expected) => {
+            transaction.receive_oauth2_token_relay(expected, &auth, &request, &proofs, now)
+        }
+        None => RelayExecution::Executed(
+            transaction.check_oauth2_token_exchange_with_dpop(&auth, &request, &proofs, now),
+        ),
+    };
+    if expected.is_some()
+        && matches!(&result, RelayExecution::Executed(Ok(tokens)) if !crate::https::oauth2::relay_token_body_fits(tokens))
+    {
+        // A known response capacity failure must not burn a pending code. Drop
+        // this writer before commit; the process-local proof reservation remains
+        // spent, so a subsequent ordinary request needs a fresh signed proof.
+        return RelayExecution::Executed(Err(Oauth2Error::TemporarilyUnavailable.into()));
+    }
+    if matches!(
+        &result,
+        RelayExecution::Executed(
+            Ok(_) | Err(TokenEndpointError::OAuth2(Oauth2Error::InvalidGrant))
+        )
+    ) {
+        if let Err(error) = transaction.commit() {
+            return RelayExecution::Executed(Err(Oauth2Error::ServerError(error).into()));
+        }
+    }
+    result
+}
+
+pub(crate) async fn execute_oauth2_token_relay_local(
+    idms: &IdmServer,
+    expected: &kanidmd_lib::idm::oauth2::dynamic::relay::RelayIdentity,
+    auth: ClientAuthInfo,
+    request: AccessTokenRequest,
+    proofs: Vec<Vec<u8>>,
+    event: Uuid,
+) -> kanidmd_lib::idm::oauth2::dynamic::relay::RelayExecution {
+    use tracing::Instrument;
+    execute_oauth2_token_local(idms, Some(expected), auth, request, proofs)
+        .instrument(tracing::info_span!("oauth2_relay_receive", uuid = ?event))
+        .await
 }

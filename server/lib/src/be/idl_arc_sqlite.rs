@@ -430,11 +430,15 @@ pub trait IdlArcSqliteTransaction {
         idx_key: &str,
     ) -> Result<Option<IDLBitRange>, OperationError>;
 
+    fn dcr_restore_status(&self) -> Result<super::dcr_restore::DcrRestoreStatus, OperationError>;
+
     fn get_db_s_uuid(&self) -> Result<Option<Uuid>, OperationError>;
 
     fn get_db_d_uuid(&self) -> Result<Option<Uuid>, OperationError>;
 
     fn get_db_ts_max(&self) -> Result<Option<Duration>, OperationError>;
+
+    fn schema_publication_paused(&self) -> Result<bool, OperationError>;
 
     fn get_key_handles(&mut self) -> Result<BTreeMap<KeyHandleId, KeyHandle>, OperationError>;
 
@@ -490,6 +494,10 @@ impl IdlArcSqliteTransaction for IdlArcSqliteReadTransaction<'_> {
         get_idl!(self, attr, itype, idx_key)
     }
 
+    fn dcr_restore_status(&self) -> Result<super::dcr_restore::DcrRestoreStatus, OperationError> {
+        super::dcr_restore::read(&self.db)
+    }
+
     fn get_db_s_uuid(&self) -> Result<Option<Uuid>, OperationError> {
         self.db.get_db_s_uuid()
     }
@@ -500,6 +508,10 @@ impl IdlArcSqliteTransaction for IdlArcSqliteReadTransaction<'_> {
 
     fn get_db_ts_max(&self) -> Result<Option<Duration>, OperationError> {
         self.db.get_db_ts_max()
+    }
+
+    fn schema_publication_paused(&self) -> Result<bool, OperationError> {
+        self.db.schema_publication_paused()
     }
 
     fn get_key_handles(&mut self) -> Result<BTreeMap<KeyHandleId, KeyHandle>, OperationError> {
@@ -585,6 +597,10 @@ impl IdlArcSqliteTransaction for IdlArcSqliteWriteTransaction<'_> {
         get_idl!(self, attr, itype, idx_key)
     }
 
+    fn dcr_restore_status(&self) -> Result<super::dcr_restore::DcrRestoreStatus, OperationError> {
+        super::dcr_restore::read(&self.db)
+    }
+
     fn get_db_s_uuid(&self) -> Result<Option<Uuid>, OperationError> {
         self.db.get_db_s_uuid()
     }
@@ -598,6 +614,10 @@ impl IdlArcSqliteTransaction for IdlArcSqliteWriteTransaction<'_> {
             Some(ts) => Ok(Some(ts)),
             None => self.db.get_db_ts_max(),
         }
+    }
+
+    fn schema_publication_paused(&self) -> Result<bool, OperationError> {
+        self.db.schema_publication_paused()
     }
 
     fn get_key_handles(&mut self) -> Result<BTreeMap<KeyHandleId, KeyHandle>, OperationError> {
@@ -1267,10 +1287,6 @@ impl<'a> IdlArcSqliteWriteTransaction<'a> {
 
     pub(crate) fn set_db_index_version(&self, v: i64) -> Result<(), OperationError> {
         self.db.set_db_index_version(v)
-    }
-
-    pub(crate) fn schema_publication_paused(&self) -> Result<bool, OperationError> {
-        self.db.schema_publication_paused()
     }
 
     pub(crate) fn set_schema_publication_paused(&self, paused: bool) -> Result<(), OperationError> {

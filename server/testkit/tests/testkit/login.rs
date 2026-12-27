@@ -421,7 +421,9 @@ async fn test_cookie_login_security_key() {
     let mut second = config("second.db");
     second.domain = "localhost".to_string();
     second.origin = origin;
-    kanidmd_core::restore_server_core(&second, &backup).await;
+    kanidmd_core::restore_server_core(&second, &backup)
+        .await
+        .unwrap();
     let mut env = setup_async_test(second).await;
     let rsclient = &env.rsclient;
     let browser = Browser::new(rsclient);

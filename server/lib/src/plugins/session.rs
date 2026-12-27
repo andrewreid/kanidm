@@ -403,6 +403,7 @@ mod tests {
                         state,
                         issued_at,
                         rs_uuid,
+                        dynamic: None,
                     },
                 )
             ),
@@ -578,6 +579,7 @@ mod tests {
                         state: SessionState::NeverExpires,
                         issued_at,
                         rs_uuid,
+                        dynamic: None,
                     },
                 )
             ),
@@ -740,6 +742,7 @@ mod tests {
                 state: SessionState::NeverExpires,
                 issued_at,
                 rs_uuid,
+                dynamic: None,
             },
         );
 

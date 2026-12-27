@@ -5,6 +5,20 @@ use kanidmd_lib::{
 };
 
 impl QueryServerReadV1 {
+    #[instrument(level = "info", skip_all, fields(uuid = ?eventid))]
+    pub async fn handle_oauth2_transaction_begin(
+        &self,
+        client_auth_info: ClientAuthInfo,
+        transaction: AuthoriseTransaction,
+        eventid: Uuid,
+    ) -> Result<(AuthoriseTransaction, AuthoriseStep), OperationError> {
+        let ct = duration_from_epoch_now();
+        let mut tx = self.idms.proxy_read().await?;
+        let step = tx.check_oauth2_transaction(client_auth_info, &transaction, ct)?;
+        let transaction = tx.normalise_oauth2_transaction_capture(transaction, ct)?;
+        Ok((transaction, step))
+    }
+
     #[instrument(
         level = "info",
         skip_all,

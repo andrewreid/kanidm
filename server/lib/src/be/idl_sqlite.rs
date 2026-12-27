@@ -15,6 +15,7 @@ use rusqlite::{vtab::array::Array, Connection, OpenFlags, OptionalExtension};
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     convert::{TryFrom, TryInto},
+    path::Path,
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -448,6 +449,26 @@ pub(crate) trait IdlSqliteTransaction {
         })
     }
 
+    fn get_db_version_key(&self, key: &str) -> Result<i64, OperationError> {
+        self.get_conn()?
+            .query_row(
+                &format!(
+                    "SELECT version FROM {}.db_version WHERE id = :id",
+                    self.get_db_name()
+                ),
+                &[(":id", &key)],
+                |row| row.get(0),
+            )
+            .optional()
+            .map(|value| value.unwrap_or_default())
+            .map_err(sqlite_error)
+    }
+
+    fn schema_publication_paused(&self) -> Result<bool, OperationError> {
+        self.get_db_version_key(DBV_SCHEMA_PUBLICATION_PAUSED)
+            .map(|value| value != 0)
+    }
+
     fn get_db_ts_max(&self) -> Result<Option<Duration>, OperationError> {
         // Try to get a value.
         let data: Option<Vec<u8>> = self
@@ -673,6 +694,18 @@ impl Drop for IdlSqliteReadTransaction {
 }
 
 impl IdlSqliteReadTransaction {
+    /// Existing-file, read-only local metadata access. No setup or migrations.
+    pub(in crate::be) fn open_existing_local_metadata(path: &Path) -> Result<Self, OperationError> {
+        let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .map_err(sqlite_error)?;
+        Self::new(
+            Arc::new(Mutex::new(VecDeque::new())),
+            conn,
+            "main",
+            Arc::new(Publication::default()),
+        )
+    }
+
     fn new(
         pool: ConnPool,
         conn: Connection,
@@ -737,6 +770,20 @@ impl Drop for IdlSqliteWriteTransaction {
 }
 
 impl IdlSqliteWriteTransaction {
+    /// Narrow owner entry for offline enrollment metadata. Existing file only;
+    /// uses the same exclusive transaction/commit/rollback as backend writes.
+    /// The command must already hold the daemon's persistent exclusive lock.
+    pub(in crate::be) fn open_existing_local_metadata(path: &Path) -> Result<Self, OperationError> {
+        let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)
+            .map_err(sqlite_error)?;
+        Self::new(
+            Arc::new(Mutex::new(VecDeque::new())),
+            conn,
+            "main",
+            Arc::new(Publication::default()),
+        )
+    }
+
     fn new(
         pool: ConnPool,
         conn: Connection,
@@ -1503,21 +1550,6 @@ impl IdlSqliteWriteTransaction {
 
     // ===== inner helpers =====
     // Some of these are not self due to use in new()
-    fn get_db_version_key(&self, key: &str) -> Result<i64, OperationError> {
-        self.get_conn()?
-            .query_row(
-                &format!(
-                    "SELECT version FROM {}.db_version WHERE id = :id",
-                    self.get_db_name()
-                ),
-                &[(":id", &key)],
-                |row| row.get(0),
-            )
-            .optional()
-            .map(|value| value.unwrap_or_default())
-            .map_err(sqlite_error)
-    }
-
     fn set_db_version_key(&self, key: &str, v: i64) -> Result<(), OperationError> {
         self.get_conn()?
             .execute(
@@ -1548,11 +1580,6 @@ impl IdlSqliteWriteTransaction {
 
     pub(crate) fn set_db_index_version(&self, v: i64) -> Result<(), OperationError> {
         self.set_db_version_key(DBV_INDEXV, v)
-    }
-
-    pub(crate) fn schema_publication_paused(&self) -> Result<bool, OperationError> {
-        self.get_db_version_key(DBV_SCHEMA_PUBLICATION_PAUSED)
-            .map(|value| value != 0)
     }
 
     pub(crate) fn set_schema_publication_paused(&self, paused: bool) -> Result<(), OperationError> {

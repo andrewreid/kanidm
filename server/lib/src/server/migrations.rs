@@ -1075,7 +1075,21 @@ impl QueryServerWriteTransaction<'_> {
         Ok(())
     }
 
-    /// Migration domain level 1.12 to 1.13
+    pub(crate) fn migrate_schema_1_14(&mut self) -> Result<(), OperationError> {
+        use migration_data::{dl_1_13, scim_outbound};
+
+        if !scim_outbound::LEVEL_SUPPORTED {
+            return Err(OperationError::MG0004DomainLevelInDevelopment);
+        }
+        self.force_schema_reload();
+        let mut attrs = dl_1_13::phase_1_schema_attrs();
+        let mut classes = dl_1_13::phase_2_schema_classes();
+        attrs.extend(scim_outbound::attributes());
+        classes.extend(scim_outbound::classes());
+        self.schema.extend_in_memory(attrs, classes)
+    }
+
+    /// Migration domain level 1.13 to 1.14 (provisional).
     #[instrument(level = "info", skip_all)]
     pub(crate) fn migrate_domain_1_13_to_1_14(&mut self) -> Result<(), OperationError> {
         if !cfg!(test) && DOMAIN_TGT_LEVEL < DOMAIN_LEVEL_1_14 {
@@ -1083,7 +1097,17 @@ impl QueryServerWriteTransaction<'_> {
             return Err(OperationError::MG0004DomainLevelInDevelopment);
         }
 
-        Ok(())
+        // A fresh bootstrap has no base entries. Upgrades already have these
+        // and must not replay unrelated 1.13 data migrations.
+        if self.get_domain_version() == DOMAIN_LEVEL_0 {
+            self.migrate_domain_1_12_to_1_13()?;
+        }
+        self.migrate_schema_1_14()?;
+        self.reload()?;
+        for profile in migration_data::scim_outbound::access::profiles().into_iter() {
+            self.internal_migrate_or_create(profile)?;
+        }
+        self.reload()
     }
 
     #[instrument(level = "info", skip_all)]

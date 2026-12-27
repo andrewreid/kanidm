@@ -7,6 +7,10 @@ const TX = "11111111-0000-4000-8000-00000000000a";
 const LOCATION = "https://app.example/callback?code=secret-code";
 const ALICE = account("11111111-2222-4333-8444-555555555555", "alice@example.com");
 const BOB = account("22222222-2222-4333-8444-555555555555", "bob@example.com");
+const EMAILS = new Map([
+  [ALICE.uuid, "alice@mail.example"],
+  [BOB.uuid, "bob@mail.example"],
+]);
 
 function account(uuid: string, spn: string) {
   return {
@@ -36,17 +40,41 @@ const respond = (body: unknown, status = 200): Answer =>
 const login = (login_hint: string | null = null) =>
   respond({ step: "login", client_name: "App", login_hint });
 /** A step for the account of the session at the time of the request. */
-const respondAs = (step: object, owner?: typeof ALICE): Answer =>
+const respondAs = (step: object, owner?: Pick<typeof ALICE, "uuid" | "spn">): Answer =>
   function answer() {
     const current = session.state === "authenticated" ? session : ALICE;
     return respond({ client_name: "App", account: idOf(owner ?? current), ...step })();
   };
 const verify = respondAs({ step: "verify" });
-const consent = (consent_token = "token", scopes = ["openid", "email"], owner?: typeof ALICE) =>
-  respondAs(
-    { step: "consent", scopes, pii_scopes: [], email: "alice@example.org", consent_token },
-    owner,
-  );
+const consent =
+  (
+    consent_token = "token",
+    scopes = ["openid", "email"],
+    owner?: Pick<typeof ALICE, "uuid" | "spn">,
+  ): Answer =>
+  () => {
+    const current = owner ?? (session.state === "authenticated" ? session : ALICE);
+    return respondAs(
+      {
+        step: "consent",
+        scopes,
+        pii_scopes: [],
+        email: scopes.includes("email") ? (EMAILS.get(current.uuid) ?? null) : null,
+        consent_token,
+      },
+      current,
+    )();
+  };
+const dynamic = {
+  step: "dynamic_consent",
+  account: idOf(ALICE),
+  registration: "33333333-0000-4000-8000-000000000001",
+  service_name: "Projects",
+  scopes: ["projects.read"],
+  pii_scopes: [],
+  background_access: false,
+  consent_token: "first-token",
+};
 const redirect = respond({ step: "redirect", location: LOCATION });
 const denied = respondAs({ step: "denied" });
 const ended = respond("ui0003invalidoauth2resume", 400);
@@ -124,10 +152,22 @@ describe("the first step", () => {
       account: idOf(ALICE),
       seen: ["name", "email"],
       other: ["read"],
-      email: "alice@example.org",
+      email: "alice@mail.example",
     });
     expect(JSON.stringify(flow.getState())).not.toContain("secret-token");
     expect(open).not.toHaveBeenCalled();
+  });
+
+  it("does not show an email when the application did not request its scope", async () => {
+    session = BOB;
+    const flow = await begin(consent("bob-token", ["openid", "groups"]));
+    expect(flow.getState().step).toEqual({
+      name: "consent",
+      account: idOf(BOB),
+      seen: ["name", "groups"],
+      other: [],
+      email: null,
+    });
   });
 
   it("can be to go to the application", async () => {
@@ -173,16 +213,16 @@ describe("the first step", () => {
         session = BOB;
         return answer;
       },
-      consent("bob-token", ["openid", "groups"]),
+      consent("bob-token", ["openid", "groups", "email"]),
     ];
     await flow.refresh();
     expect(sent()).toEqual(["_next", "_next"]);
     expect(flow.getState().step).toEqual({
       name: "consent",
       account: idOf(BOB),
-      seen: ["name", "groups"],
+      seen: ["name", "email", "groups"],
       other: [],
-      email: "alice@example.org",
+      email: "bob@mail.example",
     });
     answers = [redirect];
     await flow.decide("permit");
@@ -203,13 +243,74 @@ describe("the first step", () => {
     expect(sent()).toEqual([]);
   });
 
-  it.each([consent(), verify, denied])("can be to sign in once the session ends", async (step) => {
-    session = { state: "expired" };
-    answers = [step, login()];
+  it.each([consent(), respond(dynamic), verify, denied])(
+    "can be to sign in once the session ends",
+    async (step) => {
+      session = { state: "expired" };
+      answers = [step, login()];
+      const flow = new AuthoriseFlow({ tx: TX, getSession, open });
+      await flow.refresh();
+      expect(sent()).toEqual(["_next", "_next"]);
+      expect(flow.getState().step).toMatchObject({ name: "login", account: null });
+    },
+  );
+});
+
+describe("dynamic consent", () => {
+  it.each([
+    { registration: "invalid" },
+    { scopes: [] },
+    { pii_scopes: null },
+    { background_access: undefined },
+    { unverified_label: "x".repeat(65) },
+    { unverified_label: "app\u202e" },
+    { unverified_label: "app\u061c" },
+    { unverified_label: "app\u00ad" },
+    { unverified_label: "app\u180e" },
+    { unverified_label: "app\u{e0000}" },
+    { unverified_label: "app\u{e007f}" },
+    { account: ALICE.spn },
+    { account: { uuid: ALICE.uuid, spn: "" } },
+  ])("refuses an invalid step %j", async (change) => {
+    const flow = await begin(respond({ ...dynamic, ...change }));
+    expect(flow.getState().step).toMatchObject({
+      name: "failed",
+      error: expect.any(InvalidResponseError),
+    });
+    expect(JSON.stringify(flow.getState())).not.toContain("first-token");
+    await flow.decide("permit");
+    expect(sent()).toEqual([]);
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  it("asks again when the same account name belongs to a different UUID", async () => {
+    const stale = respond({ ...dynamic, account: { uuid: BOB.uuid, spn: ALICE.spn } });
+    answers = [stale, stale];
     const flow = new AuthoriseFlow({ tx: TX, getSession, open });
     await flow.refresh();
     expect(sent()).toEqual(["_next", "_next"]);
-    expect(flow.getState().step).toMatchObject({ name: "login", account: null });
+    expect(flow.getState().step).toEqual({
+      name: "failed",
+      error: expect.any(InvalidResponseError),
+    });
+    await flow.decide("permit");
+    expect(sent()).toEqual([]);
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  it("a decision for a previous step cannot approve a replacement", async () => {
+    const flow = await begin(respond(dynamic));
+    const { step } = flow.getState();
+    expect(step.name).toBe("dynamic_consent");
+    expect(JSON.stringify(flow.getState())).not.toContain("first-token");
+    answers = [respond({ ...dynamic, account: idOf(BOB), consent_token: "second-token" })];
+    session = BOB;
+    flow.checkAccount(BOB.uuid);
+    await vi.waitFor(() => expect(flow.getState().note).toEqual({ kind: "changed" }));
+    expect(flow.getState().step).toMatchObject({ name: "dynamic_consent", account: idOf(BOB) });
+    await flow.decide("permit", step);
+    expect(sent()).toEqual(["_next"]);
+    expect(open).not.toHaveBeenCalled();
   });
 });
 

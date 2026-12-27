@@ -55,7 +55,7 @@ use std::{
     sync::Arc,
 };
 use time::OffsetDateTime;
-use tokio::sync::{Semaphore, SemaphorePermit};
+use tokio::sync::{Notify, Semaphore, SemaphorePermit};
 use tracing::trace;
 
 pub(crate) mod access;
@@ -68,8 +68,10 @@ pub mod identity;
 pub(crate) mod keys;
 pub(crate) mod migrations;
 pub mod modify;
+pub mod person_field;
 pub(crate) mod recycle;
 pub mod scim;
+pub mod scim_outbound;
 pub(crate) mod utils;
 
 const RESOLVE_FILTER_CACHE_MAX: usize = 256;
@@ -179,6 +181,8 @@ pub struct FeatureConfig {
 
 #[derive(Clone)]
 pub struct QueryServer {
+    #[cfg(any(test, feature = "test"))]
+    oauth2_dcr_test_fixture: bool,
     phase: Arc<CowCell<ServerPhase>>,
     pub(crate) d_info: Arc<CowCell<DomainInfo>>,
     system_config: Arc<CowCell<SystemConfig>>,
@@ -194,9 +198,16 @@ pub struct QueryServer {
     key_providers: Arc<KeyProviders>,
     schema_manifest_publisher: Option<url::Url>,
     can_publish_schema_manifest: bool,
+    scim_outbound_wake: Arc<Notify>,
+    scim_outbound_invalidate: Option<Arc<scim_outbound::Invalidate>>,
+    /// Opt in to the production writer wait path for explicit lock/revocation race tests.
+    #[cfg(test)]
+    test_wait_for_writer: bool,
 }
 
 pub struct QueryServerReadTransaction<'a> {
+    #[cfg(any(test, feature = "test"))]
+    oauth2_dcr_test_fixture: bool,
     be_txn: BackendReadTransaction<'a>,
     // Anything else? In the future, we'll need to have a schema transaction
     // type, maybe others?
@@ -211,7 +222,11 @@ pub struct QueryServerReadTransaction<'a> {
     // Future we may need this.
     // cid_max: CowCellReadTxn<Cid>,
     trim_cid: Cid,
+    // The trim cid doesn't identify this server.
+    pub(crate) s_uuid: Uuid,
     txn_name_to_uuid: BTreeMap<String, Uuid>,
+    schema_manifest_publisher: Option<&'a url::Url>,
+    can_publish_schema_manifest: bool,
 }
 
 unsafe impl Sync for QueryServerReadTransaction<'_> {}
@@ -235,6 +250,8 @@ bitflags::bitflags! {
 }
 
 pub struct QueryServerWriteTransaction<'a> {
+    #[cfg(any(test, feature = "test"))]
+    oauth2_dcr_test_fixture: bool,
     committed: bool,
     phase: CowCellWriteTxn<'a, ServerPhase>,
     d_info: CowCellWriteTxn<'a, DomainInfo>,
@@ -248,13 +265,24 @@ pub struct QueryServerWriteTransaction<'a> {
     key_providers: KeyProvidersWriteTransaction<'a>,
     schema_manifest_publisher: Option<&'a url::Url>,
     can_publish_schema_manifest: bool,
+    #[cfg(test)]
+    pub(crate) test_oauth2_dcr_schema: bool,
+    scim_outbound_wake: &'a Notify,
+    scim_outbound_invalidate: Option<&'a scim_outbound::Invalidate>,
+    // The outbound SCIM writer only recorded its own progress, so it needs no wake-up.
+    scim_outbound_status_only: bool,
+    #[cfg(test)]
+    pub(crate) test_replication_1_14: bool,
     // We store a set of flags that indicate we need a reload of
     // schema or acp, which is tested by checking the classes of the
     // changing content.
     pub(super) changed_flags: ChangeFlag,
 
     // Store the list of changed uuids for other invalidation needs?
-    pub(super) changed_uuid: HashSet<Uuid>,
+    pub(crate) changed_uuid: HashSet<Uuid>,
+    // Semantic joins of the dedicated dynamic eligibility valueset must be forwarded even
+    // when its winning outer attribute CID was already known to another replica.
+    pub(crate) dynamic_eligibility_joins: HashSet<Uuid>,
     _db_ticket: SemaphorePermit<'a>,
     _write_ticket: SemaphorePermit<'a>,
     resolve_filter_cache_clear: bool,
@@ -307,6 +335,11 @@ pub trait QueryServerTransactionPublic<'a> {
     fn denied_names(&self) -> &HashSet<String>;
 
     fn domain_info(&self) -> &DomainInfo;
+
+    /// Dormant synthetic DCR capability; never inferred from stored schema.
+    fn oauth2_dcr_test_fixture(&self) -> bool {
+        false
+    }
 
     fn get_domain_version(&self) -> DomainVersion;
 
@@ -699,6 +732,13 @@ pub(crate) mod sealed {
     use super::*;
 
     pub trait QueryServerTransactionPrivate<'a>: QueryServerTransactionPublic<'a> {
+        /// Local DCR replacement veto from the same database snapshot as this operation.
+        fn dcr_restore_status(
+            &mut self,
+        ) -> Result<crate::be::dcr_restore::DcrRestoreStatus, OperationError> {
+            self.get_be_txn().dcr_restore_status()
+        }
+
         /// From internal, generate an "exists" event and dispatch
         #[instrument(level = "debug", skip_all)]
         fn internal_exists(
@@ -931,6 +971,7 @@ pub(crate) mod sealed {
                     SyntaxType::Message => Err(OperationError::InvalidAttribute("Message values can not be supplied through modification".to_string())),
                     SyntaxType::UuidN => Err(OperationError::InvalidAttribute("Uuid-Set values can not be supplied through modification".to_string())),
 
+                    SyntaxType::Oauth2DcrState => Err(OperationError::InvalidAttribute("Dynamic eligibility state is maintained internally".to_string())),
                     SyntaxType::AsymmetricAlg => Err(OperationError::InvalidAttribute("Asymmetric algorithm values can not be supplied through modification".to_string())),
                 }
                 }
@@ -1032,6 +1073,9 @@ pub(crate) mod sealed {
                         SyntaxType::Int64 => PartialValue::new_int64_str(value).ok_or_else(|| {
                             OperationError::InvalidAttribute("Invalid int64 syntax".to_string())
                         }),
+                        SyntaxType::Oauth2DcrState => Err(OperationError::InvalidAttribute(
+                            "Dynamic eligibility state cannot be queried".to_string(),
+                        )),
                         SyntaxType::Cid => PartialValue::new_cid_s(value).ok_or_else(|| {
                             OperationError::InvalidAttribute("Invalid cid syntax".to_string())
                         }),
@@ -1578,6 +1622,10 @@ pub(crate) mod sealed {
 // This is the core of the server, as it processes the entire event
 // applies all parts required in order and more.
 impl<'a> QueryServerTransactionPublic<'a> for QueryServerReadTransaction<'a> {
+    #[cfg(any(test, feature = "test"))]
+    fn oauth2_dcr_test_fixture(&self) -> bool {
+        self.oauth2_dcr_test_fixture
+    }
     type AccessControlsTransactionType = AccessControlsReadTransaction<'a>;
     type BackendTransactionType = BackendReadTransaction<'a>;
     type SchemaTransactionType = SchemaReadTransaction;
@@ -1932,6 +1980,10 @@ impl QueryServerReadTransaction<'_> {
 }
 
 impl<'a> QueryServerTransactionPublic<'a> for QueryServerWriteTransaction<'a> {
+    #[cfg(any(test, feature = "test"))]
+    fn oauth2_dcr_test_fixture(&self) -> bool {
+        self.oauth2_dcr_test_fixture
+    }
     type AccessControlsTransactionType = AccessControlsWriteTransaction<'a>;
     type BackendTransactionType = BackendWriteTransaction<'a>;
     type SchemaTransactionType = SchemaWriteTransaction<'a>;
@@ -2045,6 +2097,28 @@ impl QueryServer {
         domain_name: String,
         curtime: Duration,
     ) -> Result<Self, OperationError> {
+        Self::new_inner(be, schema, domain_name, curtime, false)
+    }
+
+    /// Construct an isolated synthetic instance. Normal constructors stay closed,
+    /// even when opening this instance's database or when Cargo unifies features.
+    #[cfg(any(test, feature = "test"))]
+    pub fn new_oauth2_dcr_test_fixture(
+        be: Backend,
+        schema: Schema,
+        domain_name: String,
+        curtime: Duration,
+    ) -> Result<Self, OperationError> {
+        Self::new_inner(be, schema, domain_name, curtime, true)
+    }
+
+    fn new_inner(
+        be: Backend,
+        schema: Schema,
+        domain_name: String,
+        curtime: Duration,
+        _oauth2_dcr_test_fixture: bool,
+    ) -> Result<Self, OperationError> {
         let (s_uuid, d_uuid, ts_max) = {
             let mut wr = be.write()?;
             let s_uuid = wr.get_db_s_uuid()?;
@@ -2108,6 +2182,8 @@ impl QueryServer {
         let read_ticket_pool = std::cmp::max(pool_size - 1, 1);
 
         Ok(QueryServer {
+            #[cfg(any(test, feature = "test"))]
+            oauth2_dcr_test_fixture: _oauth2_dcr_test_fixture,
             phase,
             d_info,
             system_config,
@@ -2117,12 +2193,16 @@ impl QueryServer {
             db_tickets: Arc::new(Semaphore::new(pool_size as usize)),
             read_tickets: Arc::new(Semaphore::new(read_ticket_pool as usize)),
             write_ticket: Arc::new(Semaphore::new(1)),
+            #[cfg(test)]
+            test_wait_for_writer: false,
             resolve_filter_cache,
             dyngroup_cache,
             cid_max,
             key_providers,
             schema_manifest_publisher: None,
             can_publish_schema_manifest: false,
+            scim_outbound_wake: Arc::new(Notify::new()),
+            scim_outbound_invalidate: None,
         })
     }
 
@@ -2219,10 +2299,13 @@ impl QueryServer {
 
         let cid_max = self.cid_max.read();
         let trim_cid = cid_max.sub_secs(CHANGELOG_MAX_AGE)?;
+        let s_uuid = cid_max.s_uuid;
 
         let be_txn = self.be.read_guarded()?;
 
         let txn = QueryServerReadTransaction {
+            #[cfg(any(test, feature = "test"))]
+            oauth2_dcr_test_fixture: self.oauth2_dcr_test_fixture,
             be_txn,
             schema,
             d_info: self.d_info.read(),
@@ -2233,7 +2316,10 @@ impl QueryServer {
             _read_ticket: read_ticket,
             resolve_filter_cache: self.resolve_filter_cache.read(),
             trim_cid,
+            s_uuid,
             txn_name_to_uuid: Default::default(),
+            schema_manifest_publisher: self.schema_manifest_publisher.as_ref(),
+            can_publish_schema_manifest: self.can_publish_schema_manifest,
         };
         let outer = capture();
         publication.check_ready()?;
@@ -2243,7 +2329,11 @@ impl QueryServer {
     #[instrument(level = "debug", skip_all)]
     async fn write_acquire_ticket(&self) -> Option<(SemaphorePermit<'_>, SemaphorePermit<'_>)> {
         // Guarantee we are the only writer on the thread pool
-        let write_ticket = if cfg!(test) {
+        #[cfg(test)]
+        let wait_for_writer = self.test_wait_for_writer;
+        #[cfg(not(test))]
+        let wait_for_writer = true;
+        let write_ticket = if !wait_for_writer {
             self.write_ticket
                 .try_acquire()
                 .inspect_err(|err| {
@@ -2319,6 +2409,8 @@ impl QueryServer {
         let trim_cid = cid.sub_secs(CHANGELOG_MAX_AGE)?;
 
         let txn = QueryServerWriteTransaction {
+            #[cfg(any(test, feature = "test"))]
+            oauth2_dcr_test_fixture: self.oauth2_dcr_test_fixture,
             // I think this is *not* needed, because commit is mut self which should
             // take ownership of the value, and cause the commit to "only be run
             // once".
@@ -2337,6 +2429,7 @@ impl QueryServer {
             accesscontrols: self.accesscontrols.write(),
             changed_flags: ChangeFlag::empty(),
             changed_uuid: HashSet::new(),
+            dynamic_eligibility_joins: HashSet::new(),
             _db_ticket: db_ticket,
             _write_ticket: write_ticket,
             resolve_filter_cache: self.resolve_filter_cache.read(),
@@ -2346,6 +2439,13 @@ impl QueryServer {
             key_providers: self.key_providers.write(),
             schema_manifest_publisher: self.schema_manifest_publisher.as_ref(),
             can_publish_schema_manifest: self.can_publish_schema_manifest,
+            #[cfg(test)]
+            test_oauth2_dcr_schema: false,
+            scim_outbound_wake: &self.scim_outbound_wake,
+            scim_outbound_invalidate: self.scim_outbound_invalidate.as_deref(),
+            scim_outbound_status_only: false,
+            #[cfg(test)]
+            test_replication_1_14: false,
             txn_name_to_uuid: Default::default(),
         };
         txn.be_txn.check_ready()?;
@@ -2456,6 +2556,16 @@ impl<'a> QueryServerWriteTransaction<'a> {
 
     pub(crate) fn get_cid(&self) -> &Cid {
         &self.cid
+    }
+
+    /// Publish an observed CRDT join after its current attribute revision, including when the
+    /// incoming replica's clock is ahead. Earlier writes in this transaction keep their CIDs.
+    /// Keep the original trim boundary: observing a future CID must not trim extra history here.
+    pub(crate) fn advance_cid_past(&mut self, observed: &Cid) {
+        if *self.cid <= *observed {
+            let max_ts = self.cid.ts.max(observed.ts);
+            *self.cid = Cid::new_lamport(self.cid.s_uuid, self.curtime, &max_ts);
+        }
     }
 
     pub(crate) fn get_key_providers_mut(&mut self) -> &mut KeyProvidersWriteTransaction<'a> {
@@ -2578,10 +2688,28 @@ impl<'a> QueryServerWriteTransaction<'a> {
             DOMAIN_LEVEL_1_11 => self.migrate_schema_1_11()?,
             DOMAIN_LEVEL_1_12 => self.migrate_schema_1_12()?,
             DOMAIN_LEVEL_1_13 => self.migrate_schema_1_13()?,
+            DOMAIN_LEVEL_1_14 => self.migrate_schema_1_14()?,
             _ => {
                 debug_assert!(false, "domain level was not configured in reload_schema");
                 return Err(OperationError::MG0001InvalidReMigrationLevel);
             }
+        }
+
+        // The draft DCR schema has no production migration. A single isolated refresh test
+        // explicitly opts into reloading its in-memory fixture after the normal schema reset.
+        #[cfg(test)]
+        if self.test_oauth2_dcr_schema && self.get_domain_version() == DOMAIN_LEVEL_1_13 {
+            let attributes: Vec<_> = self.schema.get_attributes().values().cloned().collect();
+            let classes: Vec<_> = self.schema.get_classes().values().cloned().collect();
+            self.schema.update_attributes(
+                attributes
+                    .into_iter()
+                    .chain(crate::migration_data::oauth2_dcr::attributes()),
+            )?;
+            self.schema
+                .update_classes(crate::migration_data::oauth2_dcr::classes_with_person(
+                    classes,
+                ))?;
         }
 
         if self.get_domain_version() >= DOMAIN_SCHEMA_MANIFEST_LEVEL {
@@ -3293,8 +3421,10 @@ impl<'a> QueryServerWriteTransaction<'a> {
     pub(crate) fn prepare(
         mut self,
     ) -> Result<PreparedQueryServerWriteTransaction<'a>, OperationError> {
-        // Finalize schema/domain state before freezing the directory view used
-        // by outer IDM cache reloads.
+        // Finalize memberships before observing eligibility loss, then reload
+        // any session changes before freezing the view for outer IDM caches.
+        self.reload()?;
+        self.revoke_lost_dynamic_grants()?;
         self.reload()?;
         self.be_txn.set_db_ts_max(self.cid.ts)?;
         Ok(PreparedQueryServerWriteTransaction(self))
@@ -3346,6 +3476,8 @@ impl<'a> PreparedQueryServerWriteTransaction<'a> {
     pub(crate) fn commit_with(self, publish_outer: impl FnOnce()) -> Result<(), OperationError> {
         // Now destructure the transaction ready to reset it.
         let QueryServerWriteTransaction {
+            #[cfg(any(test, feature = "test"))]
+                oauth2_dcr_test_fixture: _,
             committed,
             phase,
             d_info,
@@ -3363,13 +3495,21 @@ impl<'a> PreparedQueryServerWriteTransaction<'a> {
             curtime: _,
             trim_cid: _,
             changed_flags,
-            changed_uuid: _,
+            changed_uuid,
+            dynamic_eligibility_joins: _,
             resolve_filter_cache: _,
             resolve_filter_cache_clear,
             mut resolve_filter_cache_write,
             txn_name_to_uuid: _,
             schema_manifest_publisher: _,
             can_publish_schema_manifest: _,
+            #[cfg(test)]
+                test_oauth2_dcr_schema: _,
+            scim_outbound_wake,
+            scim_outbound_invalidate: _,
+            scim_outbound_status_only,
+            #[cfg(test)]
+                test_replication_1_14: _,
         } = self.0;
         debug_assert!(!committed);
 
@@ -3397,12 +3537,87 @@ impl<'a> PreparedQueryServerWriteTransaction<'a> {
         // Keep both permits until the complete outer publication has finished.
         drop(_db_ticket);
         drop(_write_ticket);
+        // Wake only after durable/cache publication and release of the transaction tickets.
+        if !changed_uuid.is_empty() && !scim_outbound_status_only {
+            scim_outbound_wake.notify_one();
+        }
         Ok(())
     }
 }
 
 #[cfg(test)]
 mod tests {
+
+    #[qs_test]
+    async fn prepared_outer_publication_precedes_outbound_wake(server: &QueryServer) {
+        use futures::FutureExt;
+        let wake = server.scim_outbound_wake();
+        // Drain the notification from the server's initialisation transaction.
+        let _ = wake.notified().now_or_never();
+        let mut tx = server.write(duration_from_epoch_now()).await.unwrap();
+        tx.internal_modify_uuid(
+            UUID_IDM_ADMIN,
+            &ModifyList::new_purge_and_set(
+                Attribute::DisplayName,
+                Value::new_utf8s("Administrator"),
+            ),
+        )
+        .unwrap();
+        let prepared = tx.prepare().unwrap();
+        let mut published = false;
+        prepared
+            .commit_with(|| {
+                assert!(wake.notified().now_or_never().is_none());
+                published = true;
+            })
+            .unwrap();
+        assert!(published);
+        assert!(wake.notified().now_or_never().is_some());
+        tokio::time::timeout(Duration::from_secs(1), server.read())
+            .await
+            .unwrap()
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn normal_constructor_cannot_inherit_dcr_fixture_capability() {
+        use crate::idm::oauth2::dynamic::{fixtures, installed};
+        use crate::testkit::{setup_test, TestConfiguration};
+        let ct = duration_from_epoch_now();
+        let fixture = setup_test(TestConfiguration {
+            oauth2_dcr_test_fixture: true,
+            ..Default::default()
+        })
+        .await;
+        let mut tx = fixture.write(ct).await.unwrap();
+        fixtures::install_schema(&mut tx);
+        assert!(installed(&tx));
+        tx.commit().unwrap();
+        // Same fixture-created backing database; constructor capability is not persistent.
+        let normal = QueryServer::new(
+            fixture.be.clone(),
+            crate::schema::Schema::new().unwrap(),
+            "example.com".to_string(),
+            ct,
+        )
+        .unwrap();
+        normal
+            .initialise_helper(ct, DOMAIN_LEVEL_1_13)
+            .await
+            .unwrap();
+        let mut tx = normal.write(ct).await.unwrap();
+        fixtures::install_schema(&mut tx);
+        assert!(!tx.oauth2_dcr_test_fixture());
+        assert!(!installed(&tx));
+        assert!(matches!(
+            fixtures::reset_after_import(&mut tx),
+            Err(OperationError::AccessDenied)
+        ));
+        tx.commit().unwrap();
+        let tx = normal.read().await.unwrap();
+        assert!(!tx.oauth2_dcr_test_fixture());
+        assert!(!installed(&tx));
+    }
     use crate::prelude::*;
     use kanidm_proto::scim_v1::{
         server::{ScimListResponse, ScimReference},

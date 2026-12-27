@@ -82,7 +82,69 @@ fn authorise_endpoints() {
         .iter()
         .map(|step| step["properties"]["step"]["enum"][0].as_str().unwrap())
         .collect();
-    assert_eq!(steps, ["login", "verify", "consent", "redirect", "denied"]);
+    assert_eq!(
+        steps,
+        [
+            "login",
+            "verify",
+            "consent",
+            "dynamic_consent",
+            "redirect",
+            "denied"
+        ]
+    );
+}
+
+#[test]
+fn dynamic_registration_administration_openapi() {
+    use serde_json::json;
+    use utoipa::OpenApi;
+
+    let doc = serde_json::to_value(super::ApiDoc::openapi()).unwrap();
+    let paths = &doc["paths"];
+    for (path, request_schema) in [
+        ("/v1/oauth2/{rs_name}/_registration", "Command"),
+        ("/v1/oauth2/{rs_name}/_registration/_query", "Query"),
+    ] {
+        let operation = &paths[path]["post"];
+        assert_eq!(operation["parameters"][0]["name"], "rs_name");
+        assert_eq!(
+            operation["security"],
+            json!([{ "token_jwt": [] }, { "bearer_cookie": [] }])
+        );
+        assert_eq!(
+            operation["requestBody"]["content"]["application/json"]["schema"]["$ref"],
+            format!("#/components/schemas/{request_schema}")
+        );
+        assert_eq!(
+            operation["responses"]["200"]["content"]["application/json"]["schema"]["$ref"],
+            "#/components/schemas/Reply"
+        );
+    }
+    assert!(paths["/v1/oauth2/{rs_name}/_registration"]["post"]["responses"]["409"].is_object());
+    assert!(paths["/oauth2/openid/{client_id}/register"].is_null());
+
+    let schemas = &doc["components"]["schemas"];
+    assert_eq!(schemas["Query"]["oneOf"][0]["enum"], json!(["status"]));
+    assert!(schemas["Query"]["oneOf"][1]["properties"]["grants"].is_object());
+    assert!(schemas["Command"]["oneOf"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(
+            |variant| variant["properties"]["revoke_registration"]["properties"]["reviewed"]
+                .is_object()
+        ));
+    for (schema, field) in [
+        ("AdministrationAccess", "dynamic_registration_available"),
+        ("RegistrationSummary", "can_revoke"),
+    ] {
+        assert_eq!(schemas[schema]["properties"][field]["type"], "boolean");
+        assert!(schemas[schema]["required"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(field)));
+    }
 }
 
 #[test]

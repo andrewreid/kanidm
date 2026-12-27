@@ -58,7 +58,7 @@ export interface Mail {
   primary: boolean;
 }
 
-const Reference = v.object({
+export const Reference = v.object({
   uuid: v.string(),
   /** The SPN. */
   value: v.string(),

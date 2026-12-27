@@ -6,8 +6,11 @@ use crate::{
     schema::Schema,
 };
 
+#[derive(Clone, Copy)]
 pub struct TestConfiguration {
     pub domain_level: DomainVersion,
+    #[cfg(any(test, feature = "test"))]
+    pub oauth2_dcr_test_fixture: bool,
     // This is literally here to make clippy happy, just leave it alone!
     // if you don't believe me then remove it and run 'cargo clippy --all-targets' it'll complain
     // about "struct update has no effect, all the fields in the struct have already been specified"
@@ -20,6 +23,8 @@ impl Default for TestConfiguration {
     fn default() -> Self {
         TestConfiguration {
             domain_level: DOMAIN_TGT_LEVEL,
+            #[cfg(any(test, feature = "test"))]
+            oauth2_dcr_test_fixture: false,
             ignore_this_field: false,
         }
     }
@@ -38,8 +43,7 @@ pub async fn setup_test(config: TestConfiguration) -> QueryServer {
     let be =
         Backend::new(BackendConfig::new_test("main"), idxmeta, false).expect("Failed to init BE");
 
-    let test_server = QueryServer::new(be, schema_outer, "example.com".to_string(), Duration::ZERO)
-        .expect("Failed to setup Query Server");
+    let test_server = query_server(config, be, schema_outer).expect("Failed to setup Query Server");
 
     test_server
         .initialise_helper(duration_from_epoch_now(), config.domain_level)
@@ -64,8 +68,7 @@ pub async fn setup_pair_test(config: TestConfiguration) -> (QueryServer, QuerySe
             .expect("Failed to init BE");
 
         // Init is called via the proc macro
-        QueryServer::new(be, schema_outer, "example.com".to_string(), Duration::ZERO)
-            .expect("Failed to setup Query Server")
+        query_server(config, be, schema_outer).expect("Failed to setup Query Server")
     };
 
     let qs_b = {
@@ -79,8 +82,7 @@ pub async fn setup_pair_test(config: TestConfiguration) -> (QueryServer, QuerySe
             .expect("Failed to init BE");
 
         // Init is called via the proc macro
-        QueryServer::new(be, schema_outer, "example.com".to_string(), Duration::ZERO)
-            .expect("Failed to setup Query Server")
+        query_server(config, be, schema_outer).expect("Failed to setup Query Server")
     };
 
     qs_a.initialise_helper(duration_from_epoch_now(), config.domain_level)
@@ -108,4 +110,22 @@ pub async fn setup_idm_test(
     )
     .await
     .expect("Failed to setup idms")
+}
+
+fn query_server(
+    config: TestConfiguration,
+    be: Backend,
+    schema: Schema,
+) -> Result<QueryServer, OperationError> {
+    #[cfg(any(test, feature = "test"))]
+    if config.oauth2_dcr_test_fixture {
+        return QueryServer::new_oauth2_dcr_test_fixture(
+            be,
+            schema,
+            "example.com".to_string(),
+            Duration::ZERO,
+        );
+    }
+    let _ = config;
+    QueryServer::new(be, schema, "example.com".to_string(), Duration::ZERO)
 }

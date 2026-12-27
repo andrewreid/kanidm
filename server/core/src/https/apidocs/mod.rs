@@ -1,5 +1,5 @@
 use axum::{middleware::from_fn, response::Redirect, routing::get, Router};
-use kanidm_proto::{attribute, internal, scim_v1, v1};
+use kanidm_proto::{attribute, internal, oauth2_registration, scim_v1, v1};
 use utoipa::{
     openapi::security::{ApiKey, ApiKeyValue, HttpAuthScheme, HttpBuilder, SecurityScheme},
     Modify, OpenApi,
@@ -79,6 +79,8 @@ impl Modify for SecurityAddon {
         super::v1_oauth2::oauth2_id_claimmap_join_post,
         super::v1_oauth2::oauth2_id_claimmap_post,
         super::v1_oauth2::oauth2_id_claimmap_delete,
+        super::oauth2_registration::query,
+        super::oauth2_registration::mutate,
 
         super::v1_scim::scim_sync_post,
         super::v1_scim::scim_sync_get,
@@ -96,6 +98,9 @@ impl Modify for SecurityAddon {
         super::v1_scim::scim_service_account_get,
         super::v1_scim::scim_service_account_post,
         super::v1_scim::scim_service_account_id_get,
+        super::v1_scim::scim_person_field_get,
+        super::v1_scim::scim_person_field_post,
+        super::v1_scim::scim_person_field_name_patch,
         super::v1_scim::scim_oauth2_service_id_get,
         super::v1_scim::scim_oauth2_service_basic_post,
         super::v1_scim::scim_oauth2_service_public_post,
@@ -274,6 +279,15 @@ impl Modify for SecurityAddon {
             scim_v1::ScimApplicationPasswordCreate,
             scim_v1::ScimApplicationPassword,
             scim_v1::client::ScimEntryPostGeneric,
+            scim_v1::person_field::PersonFields,
+            scim_v1::person_field::PersonField,
+            scim_v1::person_field::PersonFieldAccess,
+            scim_v1::person_field::OwnFieldAccess,
+            scim_v1::person_field::PersonFieldPublication,
+            scim_v1::person_field::PublicationState,
+            scim_v1::person_field::PersonFieldCreate,
+            scim_v1::person_field::PersonFieldUpdate,
+            scim_v1::person_field::PersonFieldGrant,
 
             internal::ApiToken,
             internal::ApiTokenPurpose,
@@ -335,6 +349,18 @@ impl Modify for SecurityAddon {
             internal::CURegWarning,
             internal::IdentifyUserResponse,
             internal::AdministrationAccess,
+            oauth2_registration::Command,
+            oauth2_registration::Cursor,
+            oauth2_registration::DynamicProfile,
+            oauth2_registration::Grant,
+            oauth2_registration::GrantPage,
+            oauth2_registration::GrantState,
+            oauth2_registration::Key,
+            oauth2_registration::PolicyStatus,
+            oauth2_registration::Query,
+            oauth2_registration::RegistrationSummary,
+            oauth2_registration::Reply,
+            oauth2_registration::Status,
             internal::AppLink,
             internal::EntryTypeAccess,
 

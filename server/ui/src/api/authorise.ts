@@ -41,11 +41,25 @@ export const AppLocation = v.pipe(
   }),
 );
 
+const NonEmptyText = v.pipe(v.string(), v.nonEmpty());
+
 /** The account that the server decided the step for. */
-const Account = v.object({ uuid: v.string(), spn: v.string() });
+const Account = v.object({ uuid: NonEmptyText, spn: NonEmptyText });
 export type Account = v.InferOutput<typeof Account>;
 
 const RedirectStep = v.object({ step: v.literal("redirect"), location: AppLocation });
+
+// Match the registration limit. The label is unverified even when it passes these checks.
+const AppLabel = v.pipe(
+  NonEmptyText,
+  v.maxCodePoints(64),
+  v.check(
+    (label) =>
+      !/[\p{Cc}\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff\u061c\u00ad\u180e\u{e0000}-\u{e007f}]/u.test(
+        label,
+      ),
+  ),
+);
 
 const Step = v.variant("step", [
   v.object({
@@ -59,9 +73,20 @@ const Step = v.variant("step", [
     client_name: v.string(),
     account: Account,
     scopes: v.array(v.string()),
-    /** The address that the application gets, or null if the account has none. */
+    /** The address that the application gets, or null if absent or its scope wasn't requested. */
     email: v.nullable(v.string()),
-    consent_token: v.pipe(v.string(), v.nonEmpty()),
+    consent_token: NonEmptyText,
+  }),
+  v.object({
+    step: v.literal("dynamic_consent"),
+    service_name: NonEmptyText,
+    unverified_label: v.nullish(AppLabel),
+    registration: v.pipe(v.string(), v.uuid()),
+    account: Account,
+    scopes: v.pipe(v.array(NonEmptyText), v.nonEmpty()),
+    pii_scopes: v.array(NonEmptyText),
+    background_access: v.boolean(),
+    consent_token: NonEmptyText,
   }),
   RedirectStep,
   v.object({ step: v.literal("denied"), client_name: v.string(), account: Account }),

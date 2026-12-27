@@ -1,4 +1,8 @@
-use crate::{plugins::Plugin, prelude::*};
+use crate::{
+    migration_data::oauth2_dcr::{KEY_ACTION_RETAIN, REGISTRATION},
+    plugins::Plugin,
+    prelude::*,
+};
 use std::sync::Arc;
 
 pub struct KeyObjectManagement {}
@@ -219,6 +223,13 @@ impl KeyObjectManagement {
                     key_object.rotate_keys(rotation_time, &txn_cid)?;
                 }
 
+                // pop_ava records a change even when the attribute is absent. Ordinary
+                // key objects must not acquire a change for an uninstalled DCR action.
+                let retain = Attribute::from(KEY_ACTION_RETAIN);
+                if entry.attribute_pres(&retain) && entry.pop_ava(&retain).is_some() {
+                    key_object.jws_es256_retain_replaced(valid_from, &txn_cid)?;
+                }
+
                 if entry.attribute_equality(Attribute::Class, &EntryClass::KeyObjectHkdfS256.into())
                 {
                     key_object.hkdf_s256_assert(Duration::ZERO, &txn_cid)?;
@@ -229,7 +240,20 @@ impl KeyObjectManagement {
                     // Assert that this object has a valid es256 key present. Post revoke, it may NOT
                     // be present. This differs to rotate, in that the assert verifies we have at least
                     // *one* key that is valid in all conditions.
-                    key_object.jws_es256_assert(Duration::ZERO, &txn_cid)?;
+                    // The first key stays valid from zero for lagging replicas
+                    // and so a same-second rotation can retain its predecessor.
+                    // Later DCR assertions use wall time independently of the
+                    // Lamport revision or the status of superseded keys.
+                    let assert_at = if entry.attribute_equality(
+                        Attribute::Class,
+                        &PartialValue::new_iutf8(REGISTRATION),
+                    ) && !key_object.jws_es256_kid().is_empty()
+                    {
+                        valid_from
+                    } else {
+                        Duration::ZERO
+                    };
+                    key_object.jws_es256_assert(assert_at, &txn_cid)?;
                 }
 
                 if entry.attribute_equality(Attribute::Class, &EntryClass::KeyObjectJwtHs256.into())

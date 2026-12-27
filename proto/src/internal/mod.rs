@@ -65,6 +65,14 @@ pub struct AdministrationAccess {
     pub group: EntryTypeAccess,
     pub oauth2_client: EntryTypeAccess,
     pub service_account: EntryTypeAccess,
+    /// These are not entries. Whether the user can see how the fields are set up, and add one.
+    pub custom_field: EntryTypeAccess,
+    #[serde(default)]
+    pub scim_outbound: EntryTypeAccess,
+    /// Whether the server has installed dynamic registration administration.
+    #[serde(default)]
+    #[schema(required = true)]
+    pub dynamic_registration_available: bool,
 }
 
 #[derive(

@@ -21,8 +21,8 @@ use crate::{
         },
         group::{Group, Unix},
         oauth2::{
-            Oauth2ResourceServers, Oauth2ResourceServersReadTransaction,
-            Oauth2ResourceServersWriteTransaction,
+            dynamic::bound::ProofCache, Oauth2ResourceServers,
+            Oauth2ResourceServersReadTransaction, Oauth2ResourceServersWriteTransaction,
         },
         oauth2_client::OAuth2ClientProvider,
         radius::RadiusAccount,
@@ -88,6 +88,11 @@ pub struct IdmServer {
     /// [Webauthn] verifier/config
     webauthn: Webauthn,
     oauth2rs: Arc<Oauth2ResourceServers>,
+    /// One nonce and replay cache per server lifetime, independent of commits.
+    oauth2_dpop: ProofCache,
+    /// Pending dynamic approvals belong to this process, including after a database restore.
+    /// This is independent of policy reloads, transactions and settled refresh grants.
+    oauth2_approval_process: Uuid,
     applications: Arc<LdapApplications>,
 
     /// OAuth2ClientProviders
@@ -124,6 +129,8 @@ pub struct IdmServerCredUpdateTransaction<'a> {
 pub struct IdmServerProxyReadTransaction<'a> {
     pub qs_read: QueryServerReadTransaction<'a>,
     pub(crate) oauth2rs: Oauth2ResourceServersReadTransaction,
+    pub(crate) oauth2_dpop: &'a ProofCache,
+    pub(crate) oauth2_approval_process: Uuid,
 }
 
 pub struct IdmServerProxyWriteTransaction<'a> {
@@ -138,6 +145,8 @@ pub struct IdmServerProxyWriteTransaction<'a> {
     crypto_policy: &'a CryptoPolicy,
     webauthn: &'a Webauthn,
     pub(crate) oauth2rs: Oauth2ResourceServersWriteTransaction<'a>,
+    pub(crate) oauth2_dpop: &'a ProofCache,
+    pub(crate) oauth2_approval_process: Uuid,
     pub(crate) applications: LdapApplicationsWriteTransaction<'a>,
 
     pub(crate) origin: &'a Url,
@@ -230,6 +239,8 @@ impl IdmServer {
             audit_tx,
             webauthn,
             oauth2rs: Arc::new(oauth2rs),
+            oauth2_dpop: ProofCache::default(),
+            oauth2_approval_process: Uuid::new_v4(),
             applications: Arc::new(applications),
             origin: origin.clone(),
             oauth2_client_providers: HashMap::new(),
@@ -293,6 +304,8 @@ impl IdmServer {
         let (qs_read, oauth2rs) = self.qs.read_with(|| self.oauth2rs.read()).await?;
         Ok(IdmServerProxyReadTransaction {
             qs_read,
+            oauth2_dpop: &self.oauth2_dpop,
+            oauth2_approval_process: self.oauth2_approval_process,
             oauth2rs,
             // async_tx: self.async_tx.clone(),
         })
@@ -312,6 +325,8 @@ impl IdmServer {
         let txn = IdmServerProxyWriteTransaction {
             #[cfg(test)]
             test_fail_outer_reload: false,
+            oauth2_dpop: &self.oauth2_dpop,
+            oauth2_approval_process: self.oauth2_approval_process,
             cred_update_sessions: self.cred_update_sessions.write(),
             qs_write,
             sid,

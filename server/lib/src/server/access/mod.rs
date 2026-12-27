@@ -52,6 +52,8 @@ mod migration;
 mod modify;
 pub mod profiles;
 mod protected;
+#[cfg(test)]
+pub(crate) mod scim_outbound;
 mod search;
 
 #[derive(Debug, Clone, PartialEq, Eq)]

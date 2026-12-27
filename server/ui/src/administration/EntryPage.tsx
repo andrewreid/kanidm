@@ -14,9 +14,9 @@ import { Detail } from "@/entry/DetailsCard";
 import { entryQuery } from "@/entry/queries";
 import { Message } from "@/layout/Message";
 import { LoadError, LoadingCard } from "@/layout/PageStatus";
-import { PageTitle } from "@/layout/PageTitle";
 import { useSession } from "@/session/SessionGate";
 import { ActionDialog } from "./ActionDialog";
+import { PageHeader } from "./PageHeader";
 import { PAGES } from "./kinds";
 import { useDialog } from "./useDialog";
 
@@ -84,7 +84,8 @@ export function EntryHeader({
   badge: ReactNode;
   /** Whether it makes sense to offer this at all. */
   canDelete: boolean;
-  texts: { deleteText: string; deleteDenied: string };
+  /** `inUse` is shown if something else needs the entry. */
+  texts: { deleteText: string; deleteDenied: string; inUse?: string };
 }) {
   const { t } = useTranslation();
   const navigate = useNavigate();
@@ -95,14 +96,7 @@ export function EntryHeader({
     texts.deleteDenied,
   );
   return (
-    <div className="flex flex-wrap items-center justify-between gap-3">
-      <div className="flex min-w-0 flex-col gap-0.5">
-        <div className="flex flex-wrap items-center gap-2.5">
-          <PageTitle>{title}</PageTitle>
-          {badge}
-        </div>
-        <p className="wrap-anywhere text-muted-foreground empty:hidden">{subtitle}</p>
-      </div>
+    <PageHeader title={title} subtitle={subtitle} badge={badge}>
       {canDelete && isOffered && (
         <Button variant="outline" className="text-destructive" onClick={() => open("delete")}>
           {t("entries.delete")}
@@ -112,6 +106,7 @@ export function EntryHeader({
         <ActionDialog
           title={t("entries.deleteTitle", { name: title })}
           description={texts.deleteText}
+          invalid={texts.inUse}
           action={t("entries.delete")}
           isDestructive
           change={() => deleteEntry(entry.uuid)}
@@ -121,7 +116,7 @@ export function EntryHeader({
           onClose={close}
         />
       )}
-    </div>
+    </PageHeader>
   );
 }
 

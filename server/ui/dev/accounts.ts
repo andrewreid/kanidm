@@ -250,6 +250,7 @@ export class Accounts {
     { name, displayName, address }: Application,
     { username }: Login,
     scopes: string[],
+    kind: "basic" | "public" = "basic",
   ): Promise<void> {
     const attrs = {
       name: [name],
@@ -257,10 +258,51 @@ export class Accounts {
       oauth2_rs_origin_landing: [address],
       oauth2_strict_redirect_uri: ["true"],
     };
-    await this.#send("POST", "/v1/oauth2/_basic", { attrs });
+    await this.#send("POST", `/v1/oauth2/_${kind}`, { attrs });
     const group = `${name}_users`;
     await this.#send("POST", "/v1/group", { attrs: { name: [group], member: [username] } });
     await this.#send("POST", `/v1/oauth2/${name}/_scopemap/${group}`, scopes);
+  }
+
+  /** Requires the draft registration schema in the disposable test server. */
+  async enableRegistration(
+    { name }: Application,
+    { username }: Login,
+    scopes: string[],
+    allowedProfiles: ("interactive" | "background_dpop")[] = ["interactive"],
+  ) {
+    const result = await this.#send("GET", `/v1/person/${username}`);
+    const { attrs } = v.parse(
+      v.object({ attrs: v.object({ uuid: v.tuple([v.pipe(v.string(), v.uuid())]) }) }),
+      result,
+    );
+    await this.#send("POST", `/v1/oauth2/${name}/_registration`, {
+      enable: { eligible: attrs.uuid, scopes, allowed_profiles: allowedProfiles },
+    });
+  }
+
+  /** Read the full grant inventory of a small test application, including revoked grants. */
+  async dynamicGrants({ name }: Application) {
+    const result = await this.#send("POST", `/v1/oauth2/${name}/_registration/_query`, {
+      grants: { include_inactive: true, limit: 10 },
+    });
+    const id = v.pipe(v.string(), v.uuid());
+    const grant = v.object({
+      grant: id,
+      person: id,
+      registration: id,
+      unverified_label: v.string(),
+      scopes: v.array(v.string()),
+      state: v.string(),
+    });
+    const page = v.object({ partial: v.literal(false), next: v.null(), grants: v.array(grant) });
+    return v.parse(v.object({ grants: page }), result).grants.grants;
+  }
+
+  async revokeDynamicGrant({ name }: Application, person: string, grant: string) {
+    return this.#send("POST", `/v1/oauth2/${name}/_registration`, {
+      revoke_grant: { person, grant },
+    });
   }
 
   /** Let the sessions of a person make changes only for some seconds after they are unlocked. */

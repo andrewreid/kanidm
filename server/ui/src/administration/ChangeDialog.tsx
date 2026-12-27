@@ -13,6 +13,11 @@ interface Props {
   action: string;
   isDestructive?: boolean;
   change: Pick<Change<never>, "isLocked" | "isPending">;
+  /**
+   * Whether the user can make the change: not until the dialog shows what it does, or not at all.
+   * The default is that they can.
+   */
+  isReady?: boolean | "never";
   /** Why the change was not made. */
   note?: ReactNode;
   onSubmit: () => void;
@@ -33,6 +38,7 @@ export function ChangeDialog({
   action,
   isDestructive = false,
   change: { isLocked, isPending },
+  isReady = true,
   note,
   onSubmit,
   onClose,
@@ -63,27 +69,29 @@ export function ChangeDialog({
   }
   return (
     <PageDialog title={title} description={description} onClose={close}>
-      {isLocked ? <LockedNote>{t("entries.locked")}</LockedNote> : note}
+      {isLocked && isReady !== "never" ? <LockedNote>{t("entries.locked")}</LockedNote> : note}
       <form noValidate onSubmit={submit} className="flex flex-col gap-4">
         {children}
         <DialogActions>
           <Button
             variant="outline"
-            data-main-action={isDestructive || undefined}
+            data-main-action={isDestructive || isReady === "never" || undefined}
             disabled={isPending}
             onClick={onClose}
           >
-            {t("actions.cancel")}
+            {isReady === "never" ? t("actions.close") : t("actions.cancel")}
           </Button>
-          <Button
-            type="submit"
-            data-main-action={!isDestructive || undefined}
-            variant={isDestructive ? "destructive" : "default"}
-            focusableWhenDisabled
-            disabled={isPending}
-          >
-            {action}
-          </Button>
+          {isReady !== "never" && (
+            <Button
+              type="submit"
+              data-main-action={!isDestructive || undefined}
+              variant={isDestructive ? "destructive" : "default"}
+              focusableWhenDisabled
+              disabled={isPending || !isReady}
+            >
+              {action}
+            </Button>
+          )}
         </DialogActions>
       </form>
     </PageDialog>

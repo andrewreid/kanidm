@@ -33,6 +33,16 @@ export type Step =
       other: string[];
       email: string | null;
     }
+  | {
+      name: "dynamic_consent";
+      account: Account;
+      serviceName: string;
+      unverifiedLabel: string | null;
+      registration: string;
+      scopes: string[];
+      piiScopes: string[];
+      backgroundAccess: boolean;
+    }
   | { name: "redirect"; location: AppLocation }
   | { name: "denied"; account: Account; operationId: string | null }
   /** The transaction has expired or is complete, or another one has replaced it. */
@@ -137,7 +147,7 @@ export class AuthoriseFlow {
       // The user is already signing in. If they chose to, they must not continue as anybody else.
       return;
     }
-    this.#hasChanged ||= step.name === "consent";
+    this.#hasChanged ||= this.#consentToken !== null;
     void this.refresh();
   }
 
@@ -204,9 +214,9 @@ export class AuthoriseFlow {
   }
 
   /** Send what the user decided. If its outcome is unknown, the user can decide again. */
-  async decide(decision: "permit" | "reject"): Promise<void> {
+  async decide(decision: "permit" | "reject", step = this.#state.step): Promise<void> {
     const consentToken = this.#consentToken;
-    if (this.#run || !consentToken) {
+    if (this.#run || !consentToken || step !== this.#state.step) {
       return;
     }
     const run = this.#begin(decision);
@@ -254,7 +264,11 @@ export class AuthoriseFlow {
     signal.throwIfAborted();
     const current =
       session.state === "authenticated" ? { uuid: session.uuid, spn: session.spn } : null;
-    const next = { app: data.client_name, consentToken: null };
+    // Neither the service nor the unverified label identifies the application we will open.
+    const next = {
+      app: data.step === "dynamic_consent" ? null : data.client_name,
+      consentToken: null,
+    };
     if (data.step === "login") {
       const hint = data.login_hint ?? "";
       return { ...next, step: { name: "login", hint, isSwitch: false, account: current } };
@@ -272,6 +286,21 @@ export class AuthoriseFlow {
         return { ...next, step: { name: "verify", account } };
       case "denied":
         return { ...next, step: { name: "denied", account, operationId } };
+      case "dynamic_consent":
+        return {
+          ...next,
+          consentToken: data.consent_token,
+          step: {
+            name: "dynamic_consent",
+            account,
+            serviceName: data.service_name,
+            unverifiedLabel: data.unverified_label ?? null,
+            registration: data.registration,
+            scopes: data.scopes,
+            piiScopes: data.pii_scopes,
+            backgroundAccess: data.background_access,
+          },
+        };
       case "consent": {
         const { email, scopes, consent_token } = data;
         const step = { name: "consent" as const, account, email, ...describeScopes(scopes) };
@@ -286,7 +315,7 @@ export class AuthoriseFlow {
     }
     this.#run = null;
     this.#consentToken = consentToken;
-    const isChanged = this.#hasChanged && step.name === "consent";
+    const isChanged = this.#hasChanged && consentToken !== null;
     this.#hasChanged = false;
     this.#set({
       step,

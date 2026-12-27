@@ -76,7 +76,7 @@ the host. The local setting binds that publisher to the original identity and mu
 A member of `idm_schema_admins` can apply a
 [person schema manifest](https://github.com/andrewreid/kanidm/blob/HEAD/examples/person-schema-manifest.json)
 on the designated publisher. The manifest is stored in the domain database and extends the compiled schema.
-Format 1 permits up to 64 optional, single-valued text fields on persons. Choose names with an `ext_` prefix
+A manifest permits up to 64 optional, single-valued text fields on persons. Choose names with an `ext_` prefix
 and a suffix beginning with a letter, followed by letters, digits or underscores. Use ASCII and at most
 64 characters per name. The publisher stores names in lowercase and assigns a stable UUID to each field.
 
@@ -86,19 +86,49 @@ kanidm system domain show-schema-manifest --name admin
 ```
 
 Set `expectedHash` to `null` for revision 1. For an update, use the next revision number and the active
-`hash` shown by `show-schema-manifest`. Include all previously published fields. The current format
-supports adding fields and preserves published field definitions. The publisher checks the expected hash
+`hash` shown by `show-schema-manifest`. Include all previously published fields. An update can add
+fields and change labels, and preserves the name, type and UUID of every published field. The publisher checks the expected hash
 inside the schema write transaction, so an edit based on an older revision is rejected.
+
+### Labels
+
+A field can have a label, which people see in place of its name. Set `formatVersion` to 2 and add a `label` to
+the field. It has 1 to 64 characters on one line. A field that you list without a label keeps the one that it has,
+so a file from before there were labels still works.
+
+```json
+{ "name": "ext_dogsName", "label": "Name of your dog", "syntax": "string" }
+```
+
+**Upgrade every replica before you publish the first label.** The first label changes the format of the active
+manifest from 1 to 2, and it stays at 2. A server that only knows format 1 refuses such a manifest: it reports an
+error, stops applying changes from its suppliers, and catches up once it is upgraded. For the same reason, a
+server can't go back to a version that only knows format 1 with the same database. Take a backup before you
+publish the first label if you want to keep that option. Restore later backups only with a version that knows
+format 2.
+
+### Integrity
 
 Replicas verify the SHA-256 hash of the canonical `document` before using it. Canonical JSON has no
 formatting whitespace, uses the field order `formatVersion`, `revision`, `publisher`, `personAttributes`,
-and sorts attributes by their lowercase names. Each attribute uses the field order `name`, `syntax`,
-`uuid`. Replicas load the schema and prepare its indexes before applying dependent values. A replica
+and sorts attributes by their lowercase names. Each attribute uses the field order `name`, `label`,
+`syntax`, `uuid`, without `label` if it has none. Replicas load the schema and prepare its indexes before applying dependent values. A replica
 that is behind can catch up through normal replication. If two replicas report the same revision with
 different hashes, they report drift and stop applying that batch. The check also runs when a poll has
 no entry changes.
 
-Schema publication grants no access to field values. After the schema has reached all replicas, a member
+### Access to fields
+
+Users who are members of both `idm_schema_admins` and `idm_access_control_admins` can add a field and choose
+who has access to it in one step with `POST /scim/v1/PersonField`, and change the label and access later. The
+server keeps that access in access control profiles named `custom_field_read_<uuid>`,
+`custom_field_change_<uuid>` and `custom_field_own_<uuid>`, with the UUID of the field. Create your own
+profiles for anything else, because a later change of the access replaces these. Members of the chosen group
+see the field of everybody, and change it for everybody without high privileges. To look up people, they also
+need permission to see them, for example as members of `idm_people_admins`. Without it, they can still find
+the values with a search. A group can't be deleted while it is the only one that a profile gives access to.
+
+Publishing a manifest with the command line tool grants no access to field values. After the schema has reached all replicas, a member
 of `idm_access_control_admins` can grant permissions by creating a scoped access-control profile. For example,
 send this request body to `POST /v1/raw/create` to grant `idm_people_admins` access to `ext_eyecolour` on
 the person account named `example-person`.
@@ -122,6 +152,8 @@ the person account named `example-person`.
 
 To edit an authorised field, send a JSON array with one string to `PUT /v1/person/<id>/_attr/ext_eyecolour`.
 An empty array clears the value. Field values are stored independently of the person's display name.
+
+### Operating the publisher
 
 Direct publication requests to the configured publisher, such as by selecting its HTTPS endpoint in
 the client configuration. The other replicas continue using their installed schema while the publisher is down.

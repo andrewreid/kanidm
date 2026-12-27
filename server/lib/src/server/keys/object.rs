@@ -23,6 +23,13 @@ pub trait KeyObjectT {
 
     fn jws_es256_assert(&mut self, valid_from: Duration, cid: &Cid) -> Result<(), OperationError>;
 
+    /// Limit the keys that the current signer replaced to verification.
+    fn jws_es256_retain_replaced(
+        &mut self,
+        current_time: Duration,
+        cid: &Cid,
+    ) -> Result<(), OperationError>;
+
     fn jws_es256_sign(
         &self,
         jws: &Jws,

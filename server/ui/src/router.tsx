@@ -1,17 +1,22 @@
 import {
   Outlet,
+  lazyRouteComponent,
   createRootRoute,
   createRoute,
   createRouter,
   type ErrorComponentProps,
 } from "@tanstack/react-router";
 import type { TFunction } from "i18next";
+import type { ComponentType } from "react";
 import { parseUuid } from "@/api/uuid";
 import type { StoredPageView } from "@/layout/usePageView";
 import { PublicLayout } from "@/layout/PublicLayout";
 import { ApplicationsPage } from "@/pages/ApplicationsPage";
 import { AuthoriseFailedPage, AuthorisePage } from "@/pages/AuthorisePage";
+import { ConnectedAppPage, ConnectedAppParentLink } from "@/pages/ConnectedAppPage";
 import { CredentialsPage } from "@/pages/CredentialsPage";
+import { CustomFieldPage } from "@/pages/CustomFieldPage";
+import { CustomFieldsPage } from "@/pages/CustomFieldsPage";
 import { ErrorPage } from "@/pages/ErrorPage";
 import { ExternalFailedPage } from "@/pages/ExternalFailedPage";
 import { GroupPage } from "@/pages/GroupPage";
@@ -116,6 +121,38 @@ const clientRoute = createRoute({
   staticData: { parent: { to: "/oauth2-clients", title: (t) => t("clients.title") } },
 });
 
+const connectedAppRoute = createRoute({
+  getParentRoute: () => sessionRoute,
+  path: "/oauth2-clients/$id/apps/$app",
+  component: () => {
+    const { id, app } = connectedAppRoute.useParams();
+    return <ConnectedAppPage key={`${id} ${app}`} id={id} app={app} />;
+  },
+  staticData: { ParentLink: ConnectedAppParentLink },
+});
+
+const provisioningRoute = createRoute({
+  getParentRoute: () => sessionRoute,
+  path: "/provisioning",
+  component: lazyRouteComponent(() => import("@/pages/ProvisioningPage"), "ProvisioningPage"),
+});
+
+const destinationRoute = createRoute({
+  getParentRoute: () => sessionRoute,
+  path: "/provisioning/$id",
+  component: lazyRouteComponent(() => import("@/pages/DestinationPage"), "DestinationPage"),
+  staticData: { parent: { to: "/provisioning", title: (t) => t("provisioning.title") } },
+});
+
+const ruleRoute = createRoute({
+  getParentRoute: () => sessionRoute,
+  path: "/provisioning/$id/rules/$rule",
+  component: lazyRouteComponent(() => import("@/pages/RulePage"), "RulePage"),
+  staticData: {
+    ParentLink: lazyRouteComponent(() => import("@/pages/RulePage"), "RuleParentLink"),
+  },
+});
+
 const accountsRoute = createRoute({
   getParentRoute: () => sessionRoute,
   path: "/service-accounts",
@@ -130,6 +167,22 @@ const accountRoute = createRoute({
     return <ServiceAccountPage key={id} id={id} />;
   },
   staticData: { parent: { to: "/service-accounts", title: (t) => t("accounts.title") } },
+});
+
+const customFieldsRoute = createRoute({
+  getParentRoute: () => sessionRoute,
+  path: "/custom-fields",
+  component: CustomFieldsPage,
+});
+
+const customFieldRoute = createRoute({
+  getParentRoute: () => sessionRoute,
+  path: "/custom-fields/$name",
+  component: () => {
+    const { name } = customFieldRoute.useParams();
+    return <CustomFieldPage key={name} name={name} />;
+  },
+  staticData: { parent: { to: "/custom-fields", title: (t) => t("fields.title") } },
 });
 
 const notFoundRoute = createRoute({
@@ -220,8 +273,14 @@ export function createAppRouter() {
         groupRoute,
         clientsRoute,
         clientRoute,
+        connectedAppRoute,
+        provisioningRoute,
+        destinationRoute,
+        ruleRoute,
         accountsRoute,
         accountRoute,
+        customFieldsRoute,
+        customFieldRoute,
         notFoundRoute,
       ]),
       loginRoute,
@@ -251,8 +310,16 @@ declare module "@tanstack/react-router" {
   interface StaticDataRouteOption {
     /** The list that the page belongs to, for a link in the top bar. */
     parent?: {
-      to: "/people" | "/groups" | "/oauth2-clients" | "/service-accounts";
+      to:
+        | "/people"
+        | "/groups"
+        | "/oauth2-clients"
+        | "/provisioning"
+        | "/service-accounts"
+        | "/custom-fields";
       title: (t: TFunction) => string;
     };
+    /** The same for a page that belongs to one entry, whose name the link has to load. */
+    ParentLink?: ComponentType;
   }
 }

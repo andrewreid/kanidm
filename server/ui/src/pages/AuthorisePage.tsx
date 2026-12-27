@@ -84,6 +84,7 @@ function CurrentStep({ tx, flow, state, step }: StepProps<Step["name"]> & { tx: 
     case "login":
     case "verify":
       return <Login tx={tx} flow={flow} state={state} step={step} />;
+    case "dynamic_consent":
     case "consent":
       return <Consent flow={flow} state={state} step={step} />;
     case "redirect": {
@@ -166,11 +167,8 @@ function Login({ tx, flow, state, step }: StepProps<LoginStep["name"]> & { tx: s
   );
 }
 
-function Consent({ flow, state, step }: StepProps<"consent">) {
+function ConsentDetails({ step, app }: Pick<StepProps<"consent">, "step"> & { app: string }) {
   const { t } = useTranslation();
-  const app = state.app ?? t("authorise.unnamedApp");
-  const { note, waitingFor } = state;
-  const isWaiting = waitingFor !== null;
   const names: Record<SeenItem, string> = {
     name: t("consent.name"),
     email: t("consent.email"),
@@ -178,9 +176,78 @@ function Consent({ flow, state, step }: StepProps<"consent">) {
     sshKeys: t("consent.sshKeys"),
   };
   return (
+    <div className="flex flex-col gap-2 wrap-anywhere">
+      <p>{t("consent.seen", { app })}</p>
+      <ul className="flex flex-col gap-2 rounded-md bg-secondary px-4 py-3.5">
+        {step.seen.map((item) => (
+          <li key={item}>
+            {names[item]}
+            {item === "email" && step.email && (
+              <span className="text-muted-foreground"> {step.email}</span>
+            )}
+          </li>
+        ))}
+      </ul>
+      {step.other.length > 0 && (
+        <p>
+          {t("consent.other")} <span className="font-mono text-sm">{step.other.join(", ")}</span>
+        </p>
+      )}
+      <p className="text-muted-foreground">{t("consent.later")}</p>
+    </div>
+  );
+}
+
+function DynamicDetails({ step }: Pick<StepProps<"dynamic_consent">, "step">) {
+  const { t } = useTranslation();
+  return (
+    <div className="flex flex-col gap-3 wrap-anywhere">
+      <p>{t("dynamicConsent.warning")}</p>
+      <dl className="flex flex-col gap-2 rounded-md bg-secondary px-4 py-3.5">
+        {step.unverifiedLabel && (
+          <div>
+            <dt className="font-medium">{t("dynamicConsent.label")}</dt>
+            <dd>
+              <bdi>{step.unverifiedLabel}</bdi>
+            </dd>
+          </div>
+        )}
+        <div>
+          <dt className="font-medium">{t("dynamicConsent.registration")}</dt>
+          <dd className="font-mono text-sm">{step.registration}</dd>
+        </div>
+        <div>
+          <dt className="font-medium">{t("dynamicConsent.scopes")}</dt>
+          <dd className="font-mono text-sm">{step.scopes.join(", ")}</dd>
+        </div>
+        {step.piiScopes.length > 0 && (
+          <div>
+            <dt className="font-medium">{t("dynamicConsent.personal")}</dt>
+            <dd className="font-mono text-sm">{step.piiScopes.join(", ")}</dd>
+          </div>
+        )}
+      </dl>
+      <p>
+        {step.backgroundAccess ? t("dynamicConsent.background") : t("dynamicConsent.noBackground")}
+      </p>
+    </div>
+  );
+}
+
+function Consent({ flow, state, step }: StepProps<"consent" | "dynamic_consent">) {
+  const { t } = useTranslation();
+  const app = state.app ?? t("authorise.unnamedApp");
+  const { note, waitingFor } = state;
+  const isWaiting = waitingFor !== null;
+  const dynamic = step.name === "dynamic_consent";
+  return (
     <Card className="flex w-full flex-col gap-4.5 p-7">
       <div className="flex flex-col gap-1.5 text-center">
-        <PageTitle>{t("consent.title", { app })}</PageTitle>
+        <PageTitle>
+          {dynamic
+            ? t("dynamicConsent.title", { service: step.serviceName })
+            : t("consent.title", { app })}
+        </PageTitle>
         <p className="wrap-anywhere text-muted-foreground">
           {t("consent.account", { user: step.account.spn })}{" "}
           <Button
@@ -196,40 +263,26 @@ function Consent({ flow, state, step }: StepProps<"consent">) {
       </div>
       {note?.kind === "changed" && <Note>{t("consent.changed")}</Note>}
       {note?.kind === "error" && <ErrorNote error={note.error} />}
-      <div className="flex flex-col gap-2 wrap-anywhere">
-        <p>{t("consent.seen", { app })}</p>
-        <ul className="flex flex-col gap-2 rounded-md bg-secondary px-4 py-3.5">
-          {step.seen.map((item) => (
-            <li key={item}>
-              {names[item]}
-              {item === "email" && step.email && (
-                <span className="text-muted-foreground"> {step.email}</span>
-              )}
-            </li>
-          ))}
-        </ul>
-        {step.other.length > 0 && (
-          <p>
-            {t("consent.other")} <span className="font-mono text-sm">{step.other.join(", ")}</span>
-          </p>
-        )}
-        <p className="text-muted-foreground">{t("consent.later")}</p>
-      </div>
+      {dynamic ? <DynamicDetails step={step} /> : <ConsentDetails step={step} app={app} />}
       <div className="flex flex-col gap-2.5">
         <Button
           focusableWhenDisabled
           disabled={isWaiting}
-          onClick={() => void flow.decide("permit")}
+          onClick={() => void flow.decide("permit", step)}
         >
-          {waitingFor === "permit" ? t("consent.continuing") : t("login.continue")}
+          {waitingFor === "permit"
+            ? t("consent.continuing")
+            : dynamic
+              ? t("dynamicConsent.allow")
+              : t("login.continue")}
         </Button>
         <Button
           variant="outline"
           focusableWhenDisabled
           disabled={isWaiting}
-          onClick={() => void flow.decide("reject")}
+          onClick={() => void flow.decide("reject", step)}
         >
-          {t("actions.cancel")}
+          {dynamic ? t("dynamicConsent.deny") : t("actions.cancel")}
         </Button>
       </div>
     </Card>

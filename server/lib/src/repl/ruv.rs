@@ -815,7 +815,11 @@ impl ReplicationUpdateVectorWriteTransaction<'_> {
     pub fn update_entry_changestate(
         &mut self,
         entry: &EntrySealedCommitted,
+        incremental: Option<(&EntrySealedCommitted, &BTreeSet<Cid>)>,
     ) -> Result<(), OperationError> {
+        // A newly allocated stub has no attributes. Its tombstone CID can
+        // already match the incoming one, but it has never been indexed.
+        let incremental = incremental.filter(|(pre, _)| pre.attribute_pres(Attribute::Uuid));
         let eid = entry.get_id();
         let ecstate = entry.get_changestate();
 
@@ -826,6 +830,13 @@ impl ReplicationUpdateVectorWriteTransaction<'_> {
             if let Some(idl) = self.data.get_mut(cid) {
                 // We can't guarantee id order, so we have to do this properly.
                 idl.insert_id(eid);
+            } else if incremental.is_some_and(|(pre, supplied)| {
+                !supplied.contains(cid) && pre.get_changestate().contains_tail_cid(cid)
+            }) {
+                // This change survives on the local entry after its RUV anchor
+                // was trimmed. Recreating it from one entry would advertise a
+                // partial batch. An explicit replay still indexes every member.
+                continue;
             } else {
                 let mut idl = IDLBitRange::new();
                 idl.insert_id(eid);

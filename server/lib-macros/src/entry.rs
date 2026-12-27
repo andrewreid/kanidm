@@ -8,7 +8,7 @@ fn token_stream_with_error(mut tokens: TokenStream, error: syn::Error) -> TokenS
     tokens
 }
 
-const ALLOWED_ATTRIBUTES: &[&str] = &["audit", "domain_level"];
+const ALLOWED_ATTRIBUTES: &[&str] = &["audit", "domain_level", "oauth2_dcr_test_fixture"];
 
 #[derive(Default)]
 struct Flags {

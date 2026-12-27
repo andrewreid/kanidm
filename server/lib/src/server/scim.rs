@@ -495,6 +495,9 @@ impl QueryServerWriteTransaction<'_> {
             SyntaxType::SecurityPrincipalName => Err(OperationError::InvalidAttribute(
                 "SPNs are not able to be set.".to_string(),
             )),
+            SyntaxType::Oauth2DcrState => Err(OperationError::InvalidAttribute(
+                "Dynamic eligibility state is maintained internally".to_string(),
+            )),
             SyntaxType::Cid => Err(OperationError::InvalidAttribute(
                 "CIDs are not able to be set.".to_string(),
             )),

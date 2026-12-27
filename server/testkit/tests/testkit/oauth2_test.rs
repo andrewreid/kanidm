@@ -370,6 +370,7 @@ async fn test_oauth2_openid_basic_flow_impl(
     // the authorisation server to request a token.
 
     let mut form_req: AccessTokenRequest = GrantTypeReq::AuthorizationCode {
+        resource: Vec::new(),
         code: code.to_string(),
         redirect_uri: Url::parse(TEST_INTEGRATION_RS_REDIRECT_URL).expect("Invalid URL"),
         code_verifier: Some(pkce_code_verifier),
@@ -390,8 +391,25 @@ async fn test_oauth2_openid_basic_flow_impl(
         }
     }
 
+    // Existing manually configured clients ignored extra resource parameters.
+    // Keep that behaviour even for repeated or malformed values.
+    let value = serde_json::to_value(&form_req).unwrap();
+    let mut form: Vec<(String, String)> = value
+        .as_object()
+        .unwrap()
+        .iter()
+        .map(|(key, value)| (key.clone(), value.as_str().unwrap().to_string()))
+        .collect();
+    form.extend([
+        (
+            "resource".to_string(),
+            "imaps://mail.example.com".to_string(),
+        ),
+        ("resource".to_string(), "not a URI#fragment".to_string()),
+        ("resource".to_string(), String::new()),
+    ]);
     let response = response
-        .form(&form_req)
+        .form(&form)
         .send()
         .await
         .expect("Failed to send code exchange request.");
@@ -997,6 +1015,7 @@ async fn test_oauth2_openid_public_flow_impl(
 
     let form_req = AccessTokenRequest {
         grant_type: GrantTypeReq::AuthorizationCode {
+            resource: Vec::new(),
             code: code.to_string(),
             redirect_uri: Url::parse(TEST_INTEGRATION_RS_REDIRECT_URL).expect("Invalid URL"),
             code_verifier: Some(pkce_code_verifier),
