@@ -80,6 +80,7 @@ pub type EntrySealedCommitted = Entry<EntrySealed, EntryCommitted>;
 pub type EntryInvalidCommitted = Entry<EntryInvalid, EntryCommitted>;
 pub type EntryReducedCommitted = Entry<EntryReduced, EntryCommitted>;
 pub type EntryTuple = (Arc<EntrySealedCommitted>, EntryInvalidCommitted);
+pub(crate) type EntryChanges = (Vec<Arc<EntrySealedCommitted>>, Vec<EntrySealedCommitted>);
 
 pub type EntryIncrementalNew = Entry<EntryIncremental, EntryNew>;
 pub type EntryIncrementalCommitted = Entry<EntryIncremental, EntryCommitted>;

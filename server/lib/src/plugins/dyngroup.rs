@@ -1,10 +1,8 @@
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    sync::Arc,
-};
+use std::collections::{BTreeMap, BTreeSet};
 
 use kanidm_proto::internal::Filter as ProtoFilter;
 
+use super::MembershipChange;
 use crate::{filter::FilterInvalid, prelude::*, server::ServerPhase};
 
 #[derive(Clone, Default)]
@@ -291,10 +289,10 @@ impl DynGroup {
     }
 
     #[instrument(level = "debug", name = "dyngroup::post_modify", skip_all)]
-    pub fn post_modify(
+    pub(super) fn post_modify<'a>(
         qs: &mut QueryServerWriteTransaction,
-        pre_cand: &[Arc<Entry<EntrySealed, EntryCommitted>>],
-        cand: &[Entry<EntrySealed, EntryCommitted>],
+        incoming: impl ExactSizeIterator<Item = MembershipChange<'a>>,
+        refint_only: impl ExactSizeIterator<Item = MembershipChange<'a>>,
         _ident: &Identity,
         force_cand_updates: bool,
     ) -> Result<BTreeSet<Uuid>, OperationError> {
@@ -312,7 +310,8 @@ impl DynGroup {
         let mut new_dyn_groups = BTreeSet::new();
         let mut member_pairs = Vec::new();
 
-        for (pre, post) in pre_cand.iter().zip(cand) {
+        let candidate_count = incoming.len() + refint_only.len();
+        for (pre, post) in incoming {
             if post.attribute_equality(Attribute::Class, &dyn_group_class) {
                 n_dyn_groups.push(post);
                 // Incremental replication supplies a stub pre-image for a new definition.
@@ -324,6 +323,12 @@ impl DynGroup {
             }
         }
 
+        // RefInt can change a dynamic group's members without changing its definition.
+        member_pairs.extend(
+            refint_only
+                .filter(|(_, post)| !post.attribute_equality(Attribute::Class, &dyn_group_class)),
+        );
+
         // DANGER: Why do we have to do this? During the use of qs for internal search
         // and other operations we need qs to be mut. But when we borrow dyn groups here we
         // cause multiple borrows to occur on struct members that freaks rust out. This *IS*
@@ -332,7 +337,7 @@ impl DynGroup {
         // lifetime here is safe since we are the sole accessor.
         let dyn_groups: &mut DynGroupCache = unsafe { &mut *(qs.get_dyngroup_cache() as *mut _) };
 
-        let mut candidate_tuples = Vec::with_capacity(dyn_groups.insts.len() + cand.len());
+        let mut candidate_tuples = Vec::with_capacity(dyn_groups.insts.len() + candidate_count);
 
         // If we modified a dyngroups member or filter, re-trigger it here.
         //    if the event is not internal, reject (for now)
@@ -355,8 +360,7 @@ impl DynGroup {
         trace!(?force_cand_updates, ?dyn_groups.insts);
 
         for (dg_uuid, dg_filter) in dyn_groups.insts.iter() {
-            // New definitions already used persisted entries after referential integrity
-            // cleanup. Candidate snapshots taken before cleanup can undo that result.
+            // New definitions were already evaluated against the database.
             if new_dyn_groups.contains(dg_uuid) {
                 continue;
             }
