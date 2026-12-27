@@ -19,6 +19,8 @@ import type { DestinationState } from "./useActions";
 
 const OWNERSHIP: Rule["display_ownership"][] = ["Authoritative", "InitialOnly", "ReportOnly"];
 
+const isConflict = (error: Error) => error instanceof ApiError && error.status === 409;
+
 /** Change the name of a rule and what the application gets about its people. */
 export function RuleForm({
   state: { status, app },
@@ -67,7 +69,7 @@ export function RuleForm({
       say(t("profile.saved"));
     },
     onError: (error) => {
-      if (error instanceof ApiError && error.status === 409) {
+      if (isConflict(error)) {
         void learn();
       }
     },
@@ -103,7 +105,8 @@ export function RuleForm({
   let note = error && (
     <ChangeError error={error} refused={t("provisioning.refusedValue")} text={explain(error)} />
   );
-  if (isWarned) {
+  // Another refusal says more than the warning before it.
+  if (isWarned && (!error || isConflict(error))) {
     note = <Note>{t("provisioning.ruleChanged")}</Note>;
   }
   return (

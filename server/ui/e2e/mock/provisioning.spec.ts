@@ -447,7 +447,7 @@ test.describe("overview", () => {
     await expect(alert(page)).toHaveCount(0);
     await button(page, "Resume").click();
     await expect(dialog(page)).toContainText(
-      "The 3 changes that are waiting are sent right away. This suspends the account of Dave Smith.",
+      "The 3 changes that are waiting are sent right away. This suspends the account of Dave Smith, and any others of people who no longer qualify.",
     );
     const { revision } = mail;
     await inDialog(page, "Resume").click();
@@ -554,6 +554,25 @@ test.describe("overview", () => {
     expect(commandsOf(api)).toHaveLength(1);
   });
 
+  test("updates every account of a person, even if one is held", async ({ page, api }) => {
+    const { provisioning } = api.directory;
+    const { rules } = provisioning.get("Mail");
+    rules[OLD_RULE] = rule({
+      name: "Board",
+      sources: [{ Person: DAVE.id }],
+      primary: { Template: "board.{name}@example.org" },
+    });
+    await page.goto(pathOf(MAIL));
+    await button(page, "Check a person").click();
+    await field(page, "Person").fill("dave");
+    await inDialog(page, "Check").click();
+    await expect(dialog(page).getByRole("listitem")).toHaveCount(2);
+    provisioning.answers.push(json({ writer_blocked: "held" }));
+    await inDialog(page, "Update now").click();
+    await expect(page.getByText("It still needs attention.").first()).toBeVisible();
+    expect(commandsOf(api)).toHaveLength(2);
+  });
+
   test("tells what is only expected from what needs attention", async ({ page, api }) => {
     const mail = api.directory.provisioning.get("Mail");
     const check = async (name: string) => {
@@ -599,13 +618,21 @@ test.describe("overview", () => {
 });
 
 test.describe("rules", () => {
-  test("are listed with their people and usernames", async ({ page }) => {
+  test("are listed with their people and usernames", async ({ page, api }) => {
     await openTab(page, MAIL, "Rules");
     const rules = main(page).getByRole("listitem");
     await expect(rules).toHaveText([
       "Staffstaff, Carol Jones{name}@example.com2 accounts",
       "InternsIts accounts are suspended.Retired",
     ]);
+    // Retiring doesn't wait for the application.
+    const { provisioning } = api.directory;
+    provisioning.stillActive = { [OLD_RULE]: 2 };
+    await reload(page);
+    await expect(rules.last()).toContainText("but 2 accounts are still active.");
+    provisioning.stillActive = {};
+    await reload(page);
+    await expect(rules.last()).toContainText("Its accounts are suspended.");
     await checkAccessibility(page);
     await link(page, "Interns").click();
     await expect(main(page)).toContainText("This rule is retired, so it gives nobody an account.");
@@ -705,6 +732,15 @@ test.describe("one rule", () => {
     await button(page, "Save").click();
     await expect(heading(page)).toHaveText("Everybody");
     expect(mail.rules[STAFF_RULE]!.sources).toHaveLength(3);
+  });
+
+  test("finds a group by its name among many", async ({ page, api }) => {
+    const { sources } = api.directory.provisioning.get("Mail").rules[STAFF_RULE]!;
+    sources.push(...Array.from({ length: 20 }, () => ({ Person: crypto.randomUUID() })));
+    await page.goto(RULE_PATH);
+    await field(page, "Search people and groups").fill("staff");
+    await expect(link(page, "staff")).toBeVisible();
+    await expect(link(page, "Carol Jones")).toHaveCount(0);
   });
 
   test("gets people and groups by name", async ({ page, api }) => {
@@ -853,6 +889,23 @@ test.describe("one rule", () => {
     await inDialog(page, "Approve again").click();
     await expect(toast(page, "Approved")).toBeVisible();
     expect(commandsOf(api)).toEqual([{ reapprove: { revision: OLD_RULE, rule: STAFF_RULE } }]);
+  });
+
+  test("says why another try fails after a conflict", async ({ page, api }) => {
+    const mail = api.directory.provisioning.get("Mail");
+    await page.goto(RULE_PATH);
+    await button(page, "Edit").click();
+    await field(page, "Name").fill("Everybody");
+    mail.revision = OLD_RULE;
+    mail.rules[STAFF_RULE]!.sources.push({ Group: EVERYBODY.id });
+    await button(page, "Save").click();
+    const conflict = "Somebody else changed this rule meanwhile.";
+    await expect(main(page)).toContainText(conflict);
+    api.directory.provisioning.answers.push(json("invalidattribute", 400));
+    await button(page, "Save").click();
+    await expect(main(page)).not.toContainText(conflict);
+    await expect(alert(page)).toBeVisible();
+    await expect(field(page, "Name")).toHaveValue("Everybody");
   });
 
   test("isn't approved while a form hides what it sends", async ({ page }) => {

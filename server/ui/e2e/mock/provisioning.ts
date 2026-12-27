@@ -183,6 +183,8 @@ export class MockProvisioning {
   /** Whether this server has a list of destinations. */
   administration: { view: boolean; create: boolean } | undefined;
   destinations: MockDestination[] = [];
+  /** The active accounts of a rule, if they are not those of the people that it covers. */
+  stillActive: Record<string, number> = {};
   /** The server that answers. Several can be behind one address. */
   server = THIS_SERVER;
   /** What the user can do once editing is unlocked. */
@@ -325,7 +327,10 @@ export class MockProvisioning {
       active_accounts: this.hasHidden
         ? null
         : Object.fromEntries(
-            accounts.map(([uuid, people]) => [uuid, hasAccounts ? people.length : 0]),
+            accounts.map(([uuid, people]) => [
+              uuid,
+              this.stillActive[uuid] ?? (hasAccounts ? people.length : 0),
+            ]),
           ),
       ...(access.designate && { local_replica: this.server }),
       last_credential_test: tested,

@@ -3,7 +3,7 @@ import { useState, type SubmitEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { findEntry } from "@/api/administration";
 import type { Entry } from "@/api/entry";
-import { explain, operate, type Explanation, type Source } from "@/api/scimOutbound";
+import { WriterError, explain, operate, type Explanation, type Source } from "@/api/scimOutbound";
 import { NameField } from "@/administration/NameField";
 import { PageDialog } from "@/components/PageDialog";
 import { Button } from "@/components/ui/button";
@@ -114,13 +114,25 @@ function Accounts({
     state,
     status.access.retry,
     async (rules: string[]) => {
+      let held: WriterError | null = null;
       for (const rule of rules) {
         // The writer does one thing at a time.
-        await operate(status, "retry", {
-          revision: status.revision,
-          person: person.uuid,
-          rule,
-        });
+        try {
+          await operate(status, "retry", {
+            revision: status.revision,
+            person: person.uuid,
+            rule,
+          });
+        } catch (error) {
+          // This is only about one account, and the others can still be updated.
+          if (!(error instanceof WriterError && error.reason === "held")) {
+            throw error;
+          }
+          held = error;
+        }
+      }
+      if (held) {
+        throw held;
       }
     },
     () => t("provisioning.checked", { name }),

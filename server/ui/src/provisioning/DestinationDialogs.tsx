@@ -255,6 +255,8 @@ function ResumeDialog({ state: { status, details, app }, hasChanged, onClose }: 
       (suspensions === 1 && person
         ? t("provisioning.resumeSuspendsOne", { name: entryTitle(person) })
         : t("provisioning.resumeSuspends", { count: suspensions })),
+    // The server only finds these once it goes on.
+    suspensions === 0 && canHaveAccounts(status) && t("provisioning.turnOnSuspends"),
   ];
   return (
     <CommandDialog

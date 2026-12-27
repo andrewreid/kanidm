@@ -58,8 +58,8 @@ export function LinksCard({
   const [text, setText] = useState<string | null>(null);
   const searched = (text ?? "").trim().toLowerCase();
   const matches = links
-    .filter(({ entry, reference }) =>
-      [reference.value, entry?.texts.displayname, entry && subtitle(entry)].some((value) =>
+    .filter((link) =>
+      [link.reference.value, linkTitle(link), link.entry && subtitle(link.entry)].some((value) =>
         value?.toLowerCase().includes(searched),
       ),
     )

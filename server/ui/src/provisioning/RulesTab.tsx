@@ -36,6 +36,14 @@ export function RulesTab({
     const more = sources.length - LISTED;
     return more > 0 ? t("provisioning.andMore", { names, count: more }) : names;
   };
+  const retiredText = (count: number | undefined) => {
+    if (count === undefined) {
+      return t("provisioning.retiredText");
+    }
+    return count > 0
+      ? t("provisioning.retiredActive", { count })
+      : t("provisioning.retiredSuspended");
+  };
   const badgeOf = (uuid: string, { retired }: Rule) => {
     const count = active?.[uuid];
     return retired
@@ -76,7 +84,7 @@ export function RulesTab({
           }
           text={
             rule.retired ? (
-              t("provisioning.retiredText")
+              retiredText(active?.[uuid])
             ) : (
               <>
                 <p>{namesOf(rule.sources.map(uuidOf)) || t("provisioning.nobodyYet")}</p>
