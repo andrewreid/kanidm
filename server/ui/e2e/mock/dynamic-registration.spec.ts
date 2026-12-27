@@ -1000,7 +1000,9 @@ for (const canRevoke of [false, undefined]) {
     mock.canRevoke = canRevoke;
     mock.answerGrants = (_query, grants) => json({ grants: { ...grants, partial: true } });
     const panel = await visit(page);
-    await expect(panel).toContainText("You can't see everybody's apps");
+    await expect(panel).toContainText(
+      "other people may still use one that is shown as blocked or ended",
+    );
     await appLink(panel).click();
     await expect(page.getByRole("main")).toContainText("You can't disconnect this app");
     await expect(page.getByRole("main")).toContainText("other people may use it too");
@@ -1390,8 +1392,14 @@ test("locking discards who loses access, and unlocking reads it again without se
   expect(mock.commands).toEqual([]);
 });
 
-for (const result of ["confirmed", "unknown"] as const) {
-  test(`shows the ${result} result if editing locks while the server works on it`, async ({
+for (const [result, isUnlocked] of [
+  ["confirmed", false],
+  ["confirmed", true],
+  ["unknown", false],
+  ["unknown", true],
+] as const) {
+  const then = isUnlocked ? "locks and unlocks" : "locks";
+  test(`shows the ${result} result if editing ${then} while the server works on it`, async ({
     page,
     api,
   }) => {
@@ -1420,12 +1428,14 @@ for (const result of ["confirmed", "unknown"] as const) {
       await expect(confirm(page)).toHaveCount(0);
       await page.keyboard.press("Escape");
       await expect(form).toBeVisible();
-      // Another tab can unlock editing again.
-      api.unlock();
-      await page.evaluate(returnToPage);
-      await expect(page.getByText("Editing unlocked").first()).toBeAttached();
-      await expect(form).toContainText("Waiting for the server to confirm this.");
-      await expect(form.getByRole("listitem")).toHaveCount(0);
+      if (isUnlocked) {
+        // Another tab can do that.
+        api.unlock();
+        await page.evaluate(returnToPage);
+        await expect(page.getByText("Editing unlocked").first()).toBeAttached();
+        await expect(form).toContainText("Waiting for the server to confirm this.");
+        await expect(form.getByRole("listitem")).toHaveCount(0);
+      }
     } finally {
       pending.resolve();
     }

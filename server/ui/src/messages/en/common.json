@@ -392,7 +392,7 @@
     "others_one": "{{count}} other",
     "others_other": "{{count}} others",
     "otherScopesHint": "Names that {{name}} itself defines, separated by commas.",
-    "partial": "You can't see everybody's apps, so there may be others.",
+    "partial": "You can't see everybody. There may be more apps, and other people may still use one that is shown as blocked or ended.",
     "partialPeople": "You can't see everybody, so other people may use it too.",
     "partlyDone": "Only some of this was confirmed. Close this and check before you try again.",
     "pending": "Waiting for the app",
