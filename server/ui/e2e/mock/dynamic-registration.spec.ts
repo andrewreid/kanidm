@@ -1244,6 +1244,45 @@ test("asks for another look if the page can't tell who approved the app", async 
   expect(mock.commands).toEqual([]);
 });
 
+test("the page doesn't show more people than the look at who loses access", async ({
+  page,
+  api,
+}) => {
+  const mock = await mockRegistration(page, api.directory);
+  mock.grants = [makeGrant(100), makeGrant(101, "active", DAVE)];
+  await visitApp(page);
+  const main = page.getByRole("main");
+  await expect(main).toContainText(DAVE.name);
+  mock.grants = [makeGrant(100)];
+  await disconnect(page).click();
+  const form = disconnectDialog(page);
+  await expect(form).toContainText("1 person");
+  await expect(confirm(page)).toBeEnabled();
+  await button(form, "Cancel").click();
+  await expect(main).toContainText(CAROL.name);
+  await expect(main).not.toContainText(DAVE.name);
+});
+
+test("a form hides the settings if the check before a change is refused", async ({ page, api }) => {
+  const mock = await mockRegistration(page, api.directory);
+  const panel = await visit(page);
+  await button(panel, "Change what apps can ask for").click();
+  const form = page.getByRole("dialog");
+  await expect(form.getByRole("checkbox", { name: "openid" })).toBeVisible();
+  let isRefused = false;
+  mock.answerStatus = (route) => {
+    const answer = isRefused ? unreachable : json("accessdenied", 403);
+    isRefused = true;
+    return answer(route);
+  };
+  await button(form, "Save").click();
+  await expect(form.getByRole("checkbox")).toHaveCount(0);
+  await expectOver(form);
+  await button(form, "Close").click();
+  await expect(panel.getByText("openid")).toHaveCount(0);
+  expect(mock.commands).toEqual([]);
+});
+
 test("a refused look at who loses access hides what the page had", async ({ page, api }) => {
   const mock = await mockRegistration(page, api.directory);
   mock.grants = [makeGrant(100)];

@@ -994,11 +994,10 @@ closed at first, because only the command line tool asks for it.
 
 The list of apps is an observation from one replica and excludes unused anonymous registrations. The default shows
 active and pending grants. **Show blocked and ended** includes retained blocked, expired and revoked grants. The server
-filters by one person or registration. Counts reflect the whole filtered result visible to the caller. If
-these differ between pages, the browser asks to load the list again. Each app has a
-page at `/ui/oauth2-clients/{id}/apps/{registration}` with everybody who approved it, as far as the
-caller can see them. The replica that answered is under
-**Technical details**.
+filters by one person or registration. Counts reflect the whole filtered result visible to the caller. If these differ
+between pages, the browser asks to load the list again. Each app has a page at
+`/ui/oauth2-clients/{id}/apps/{registration}` with everybody who approved it, as far as the caller can see them. The
+replica that answered is under **Technical details**.
 
 `can_revoke` reflects the current write scope and complete authority over the registration's open grants, regardless of
 paging and person or state filters. A missing `can_revoke` is false. Authority is checked again in the write transaction.

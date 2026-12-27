@@ -17,9 +17,8 @@ import { ErrorNote, Note } from "@/layout/Note";
 import { usePageView } from "@/layout/usePageView";
 import { useSession } from "@/session/SessionGate";
 import { appsIn, isConsistent, type ConnectedApp } from "./registeredApps";
-import { isHidden } from "./registrationAccess";
 import { isEntryName } from "./registrationEligibility";
-import { grantsQuery } from "./registrationQueries";
+import { grantsQuery, isHidden } from "./registrationQueries";
 import { useStateBadge } from "./useStateBadge";
 
 /** What the text in the field stands for. */

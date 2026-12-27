@@ -18,6 +18,7 @@ import { listQuery } from "@/entry/queries";
 import { Note } from "@/layout/Note";
 import { ScopeFields, USUAL_SCOPES, useScopes } from "./ScopeFields";
 import {
+  AccessLostError,
   RegistrationCheckError,
   changedMeanwhile,
   isChanged,
@@ -115,7 +116,7 @@ function useApply(client: string) {
  */
 function CommandDialog({
   client,
-  hidden,
+  hidden: hiddenNow,
   isGone = false,
   change,
   unconfirmed,
@@ -130,6 +131,11 @@ function CommandDialog({
   const { t } = useTranslation();
   const queries = useQueryClient();
   const [failure, setFailure] = useState<Error | null>(null);
+  // What was hidden once stays so, even if the page fails to load afterwards.
+  const [hidden, setHidden] = useState(hiddenNow);
+  if (hiddenNow !== null && hiddenNow !== hidden) {
+    setHidden(hiddenNow);
+  }
   const [isSending, setIsSending] = useState(false);
   // It can come back, from another server. By then the user has to look again.
   const [isRetired, setRetired] = useState(false);
@@ -168,7 +174,10 @@ function CommandDialog({
           const isUnknown =
             error instanceof PartlyDoneError || (error instanceof Error && isUnconfirmed(error));
           // Nobody should decide with settings that this can have changed.
-          void (isUnknown ? forgetRegistration : refreshRegistration)(queries, client);
+          // The page knows already if the user can't see the settings any more.
+          if (!(error instanceof AccessLostError)) {
+            void (isUnknown ? forgetRegistration : refreshRegistration)(queries, client);
+          }
           throw error;
         }
       }}

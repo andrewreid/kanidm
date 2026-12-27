@@ -1,11 +1,12 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef } from "react";
-import { getRegistrationStatus, type RegistrationStatus } from "@/api/dynamicRegistration";
+import type { RegistrationStatus } from "@/api/dynamicRegistration";
 import { getEntry } from "@/api/entry";
 import { ApiError, InvalidResponseError, ServerUnreachableError } from "@/api/request";
 import type { Session } from "@/api/session";
 import { refreshSession } from "@/session/queries";
 import { useSession } from "@/session/SessionGate";
+import { isHidden, registrationStatusQuery } from "./registrationQueries";
 
 /** The change was not sent, because the access that it needs could not be confirmed. */
 export class RegistrationCheckError extends Error {
@@ -15,6 +16,9 @@ export class RegistrationCheckError extends Error {
     super("Could not confirm the current access before the change", { cause });
   }
 }
+
+/** The change was not sent, because the user can't even see any more what it is about. */
+export class AccessLostError extends ApiError {}
 
 /** The change was not sent, because the user decided about something else. */
 export const changedMeanwhile = (): ApiError => new ApiError(409, null);
@@ -28,10 +32,6 @@ export const isUnconfirmed = (error: Error): boolean =>
 /** Whether the server says that what the change is about is not there, or is different now. */
 export const isChanged = (error: Error): boolean =>
   error instanceof ApiError && (error.status === 404 || error.status === 409);
-
-/** Whether the server says that the user must not see this, or that it is not there. */
-export const isHidden = (error: Error | null): error is ApiError =>
-  error instanceof ApiError && (error.status === 403 || error.status === 404);
 
 /**
  * Returns a function to call just before a change. It makes sure that the session and access are
@@ -66,10 +66,18 @@ export function useConfirmAccess(resource: string): () => Promise<RegistrationSt
   return async () => {
     try {
       check(await refreshSession(client));
+      // The page shows this answer too, or that there is none for the user any more. An earlier
+      // request could have the answer from before that.
+      const settings = registrationStatusQuery(session, resource);
+      await client.cancelQueries({ queryKey: settings.queryKey });
       const [entry, status] = await Promise.all([
         getEntry("oauth2_client", resource),
-        getRegistrationStatus(resource),
-      ]);
+        client.fetchQuery({ ...settings, staleTime: 0 }),
+      ]).catch((error: Error) => {
+        throw isHidden(error)
+          ? new AccessLostError(error.status, error.operationId, error.code, error.details)
+          : error;
+      });
       // Somebody else can have signed in with another tab while these were loading.
       check(await refreshSession(client));
       if (entry.uuid !== resource || !entry.canChange("oauth2_rs_scope_map")) {

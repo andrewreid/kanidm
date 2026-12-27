@@ -12,9 +12,9 @@ import {
   type GrantFilters,
   type RegistrationCursor,
 } from "@/api/dynamicRegistration";
+import { ApiError } from "@/api/request";
 import type { AuthenticatedSession } from "@/api/session";
 import { refresh } from "@/entry/queries";
-import { isHidden } from "./registrationAccess";
 import {
   GRANT_PAGE_SIZE,
   RegistrationReviewChanged,
@@ -33,6 +33,10 @@ const resourceKey = (resource: string) => ["dynamicRegistration", resource] as c
 const registrationQueryKey = (session: AuthenticatedSession, resource: string) =>
   [...resourceKey(resource), ...viewer(session)] as const;
 
+/** Whether the server says that the user must not see this, or that it is not there. */
+export const isHidden = (error: Error | null): error is ApiError =>
+  error instanceof ApiError && (error.status === 403 || error.status === 404);
+
 /**
  * If the server refuses one of these answers, the user must not see the others from earlier either.
  * Those that are shown are loaded again.
@@ -50,6 +54,11 @@ async function read<Data>(
         query.queryHash !== hashKey(queryKey) && query.state.status === "success";
       const isStatus = (query: Query) => query.queryKey.at(-1) === "status";
       const all = { queryKey: resourceKey(resource) };
+      // Otherwise this would be there again if the next request fails for another reason.
+      client
+        .getQueryCache()
+        .find({ queryKey })
+        ?.setState({ data: undefined, dataUpdatedAt: 0, status: "pending" });
       client.removeQueries({ ...all, type: "inactive", predicate: isEarlier });
       // The page has the settings around the list of apps. Without them, the list would be loaded
       // from the start once they are back, which would not end while the server refuses it.
@@ -132,7 +141,12 @@ export const reviewQuery = (
   queryOptions({
     // The key is not one of those that are loaded again.
     queryKey: ["dynamicRegistrationReview", resource, ...viewer(session), app, attempt],
-    queryFn: (context) => readApp(context, resource, app),
+    queryFn: async (context) => {
+      const review = await readApp(context, resource, app);
+      // The page must not know less, or show somebody that this doesn't.
+      context.client.setQueryData(appQuery(session, resource, app).queryKey, review);
+      return review;
+    },
     staleTime: "static",
     gcTime: 0,
     retry: false,

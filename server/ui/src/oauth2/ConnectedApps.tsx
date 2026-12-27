@@ -18,8 +18,7 @@ import { useSession } from "@/session/SessionGate";
 import { ConnectedAppsCard } from "./ConnectedAppsCard";
 import { NobodyNote } from "./NobodyNote";
 import { PolicyDialogs, type Policy, type PolicyDialog } from "./PolicyDialogs";
-import { isHidden } from "./registrationAccess";
-import { grantsQuery, registrationStatusQuery } from "./registrationQueries";
+import { grantsQuery, isHidden, registrationStatusQuery } from "./registrationQueries";
 import { listOf } from "./values";
 
 /** All apps that ever connected themselves, as far as the server still knows them. */

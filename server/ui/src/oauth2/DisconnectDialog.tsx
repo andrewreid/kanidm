@@ -11,14 +11,19 @@ import { ErrorNote, Note } from "@/layout/Note";
 import { useSession } from "@/session/SessionGate";
 import { personName } from "./registeredApps";
 import {
+  AccessLostError,
   RegistrationCheckError,
   changedMeanwhile,
   isChanged,
-  isHidden,
   isUnconfirmed,
   useConfirmAccess,
 } from "./registrationAccess";
-import { forgetRegistration, refreshRegistration, reviewQuery } from "./registrationQueries";
+import {
+  forgetRegistration,
+  isHidden,
+  refreshRegistration,
+  reviewQuery,
+} from "./registrationQueries";
 import { RegistrationReviewChanged, type RegistrationReview } from "./registrationReview";
 import { useStateBadge } from "./useStateBadge";
 
@@ -108,12 +113,10 @@ export function DisconnectDialog({
     if (!review || !isListed || sent) {
       throw new RegistrationCheckError();
     }
-    let isConfirmed = false;
     setSent({ review, at: dataUpdatedAt });
     try {
       isOtherNow.current = false;
       await confirm();
-      isConfirmed = true;
       if (isOtherNow.current) {
         throw changedMeanwhile();
       }
@@ -126,7 +129,7 @@ export function DisconnectDialog({
     } catch (reason) {
       if (reason instanceof Error) {
         setFailure(reason);
-        if (!isConfirmed && isHidden(reason)) {
+        if (reason instanceof AccessLostError) {
           setConcealed(true);
         }
       }
