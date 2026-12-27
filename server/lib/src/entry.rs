@@ -1404,6 +1404,11 @@ impl Entry<EntrySealed, EntryCommitted> {
         }
     }
 
+    /// Incremental replication uses an attribute-free pre-image for an absent entry.
+    pub(crate) fn is_repl_stub(&self) -> bool {
+        self.attrs.is_empty()
+    }
+
     /// Insert a claim to this entry. This claim can NOT be persisted to disk, this is only
     /// used during a single Event session.
     pub fn insert_claim(&mut self, value: &str) {

@@ -13,6 +13,7 @@ use crate::{
 use crypto_glue::{traits::DecodePem, x509::Certificate};
 use kanidm_lib_crypto::CryptoPolicy;
 use kanidm_proto::backup::BackupCompression;
+use kanidm_proto::internal::Filter as ProtoFilter;
 use kanidm_proto::scim_v1::client::ScimEntryPutGeneric;
 use std::collections::BTreeMap;
 use time::OffsetDateTime;
@@ -3901,6 +3902,278 @@ async fn test_repl_increment_memberof_basic(server_a: &QueryServer, server_b: &Q
 
     server_b_txn.commit().expect("Failed to commit");
     drop(server_a_txn);
+}
+
+fn dynamic_group_filter(member_display_name: &str) -> Value {
+    Value::JsonFilt(ProtoFilter::Eq(
+        Attribute::DisplayName.to_string(),
+        member_display_name.to_string(),
+    ))
+}
+
+fn dynamic_group_entry(group: Uuid, name: &str, filter: Value) -> Entry<EntryInit, EntryNew> {
+    let mut entry = entry_init!(
+        (Attribute::Class, EntryClass::Object.to_value()),
+        (Attribute::Class, EntryClass::Group.to_value()),
+        (Attribute::Class, EntryClass::DynGroup.to_value()),
+        (Attribute::Name, Value::new_iname(name)),
+        (Attribute::Uuid, Value::Uuid(group))
+    );
+    entry.add_ava(Attribute::DynGroupFilter, filter);
+    entry
+}
+
+fn dynamic_group_person_entry(person: Uuid, name: &str) -> Entry<EntryInit, EntryNew> {
+    entry_init!(
+        (Attribute::Uuid, Value::Uuid(person)),
+        (Attribute::Class, EntryClass::Person.to_value()),
+        (Attribute::Class, EntryClass::Account.to_value()),
+        (Attribute::Name, Value::new_iname(name)),
+        (Attribute::DisplayName, Value::new_utf8s(name))
+    )
+}
+
+fn assert_dynamic_group_membership(
+    txn: &mut QueryServerReadTransaction<'_>,
+    group: Uuid,
+    member_uuid: Uuid,
+    member: bool,
+) {
+    let group_entry = txn.internal_search_uuid(group).unwrap();
+    assert_eq!(
+        group_entry.attribute_equality(Attribute::DynMember, &PartialValue::Refer(member_uuid)),
+        member,
+        "dynamic group {group} forward membership for {member_uuid}"
+    );
+    let member_entry = txn.internal_search_uuid(member_uuid).unwrap();
+    for attribute in [Attribute::DirectMemberOf, Attribute::MemberOf] {
+        assert_eq!(
+            member_entry.attribute_equality(attribute.clone(), &PartialValue::Refer(group)),
+            member,
+            "dynamic group {group} reverse membership for {member_uuid} via {attribute}"
+        );
+    }
+}
+
+#[qs_pair_test(domain_level = DOMAIN_LEVEL_1_13)]
+async fn test_repl_increment_dyngroup_create(supplier: &QueryServer, consumer: &QueryServer) {
+    let existing_group = Uuid::new_v4();
+    let new_group = Uuid::new_v4();
+    let edited_person = Uuid::new_v4();
+    let unchanged_person = Uuid::new_v4();
+    let mut writer = supplier.write(duration_from_epoch_now()).await.unwrap();
+    writer
+        .internal_create(vec![
+            dynamic_group_person_entry(edited_person, "repl-old-name"),
+            dynamic_group_person_entry(unchanged_person, "repl-new-name"),
+            dynamic_group_entry(
+                existing_group,
+                "repl-existing-group",
+                dynamic_group_filter("repl-old-name"),
+            ),
+        ])
+        .unwrap();
+    writer.commit().unwrap();
+
+    let mut replica = consumer.write(duration_from_epoch_now()).await.unwrap();
+    repl_initialise(&mut supplier.read().await.unwrap(), &mut replica).unwrap();
+    replica.commit().unwrap();
+    assert_dynamic_group_membership(
+        &mut consumer.read().await.unwrap(),
+        existing_group,
+        edited_person,
+        true,
+    );
+
+    // The display name edit affects both the new and existing definitions.
+    let mut writer = supplier.write(duration_from_epoch_now()).await.unwrap();
+    writer
+        .internal_create(vec![dynamic_group_entry(
+            new_group,
+            "repl-new-group",
+            dynamic_group_filter("repl-new-name"),
+        )])
+        .unwrap();
+    writer
+        .internal_modify_uuid(
+            edited_person,
+            &ModifyList::new_purge_and_set(
+                Attribute::DisplayName,
+                Value::new_utf8s("repl-new-name"),
+            ),
+        )
+        .unwrap();
+    writer.commit().unwrap();
+
+    let mut reader = supplier.read().await.unwrap();
+    assert_dynamic_group_membership(&mut reader, new_group, edited_person, true);
+    assert_dynamic_group_membership(&mut reader, new_group, unchanged_person, true);
+    assert_dynamic_group_membership(&mut reader, existing_group, edited_person, false);
+
+    let mut replica = consumer.write(duration_from_epoch_now()).await.unwrap();
+    let changes = reader
+        .supplier_provide_changes(replica.consumer_get_state().unwrap())
+        .unwrap();
+    let ReplIncrementalContext::V1(mut data) = changes else {
+        panic!("expected incremental entries");
+    };
+    // Place the new definition first so that mismatched pre and post pairs
+    // would hide the person's old display name from the cached group.
+    data.entries.sort_by_key(|entry| entry.uuid != new_group);
+    let supplied_uuids: Vec<_> = data.entries.iter().map(|entry| entry.uuid).collect();
+    assert_eq!(supplied_uuids, [new_group, edited_person]);
+    let state = replica
+        .consumer_apply_changes(ReplIncrementalContext::V1(data))
+        .expect("Unable to apply changes to consumer");
+    assert!(matches!(state, ConsumerState::Ok));
+    replica.commit().unwrap();
+    drop(reader);
+
+    let mut replica_reader = consumer.read().await.unwrap();
+    assert_dynamic_group_membership(&mut replica_reader, new_group, edited_person, true);
+    assert_dynamic_group_membership(&mut replica_reader, new_group, unchanged_person, true);
+    assert_dynamic_group_membership(&mut replica_reader, existing_group, edited_person, false);
+    drop(replica_reader);
+
+    // A subsequent person-only update must use the newly cached filter.
+    let mut writer = supplier.write(duration_from_epoch_now()).await.unwrap();
+    writer
+        .internal_modify_uuid(
+            edited_person,
+            &ModifyList::new_purge_and_set(
+                Attribute::DisplayName,
+                Value::new_utf8s("repl-old-name"),
+            ),
+        )
+        .unwrap();
+    writer.commit().unwrap();
+
+    let mut replica = consumer.write(duration_from_epoch_now()).await.unwrap();
+    repl_incremental(&mut supplier.read().await.unwrap(), &mut replica);
+    replica.commit().unwrap();
+
+    let mut replica_reader = consumer.read().await.unwrap();
+    assert_dynamic_group_membership(&mut replica_reader, new_group, edited_person, false);
+    assert_dynamic_group_membership(&mut replica_reader, new_group, unchanged_person, true);
+    assert_dynamic_group_membership(&mut replica_reader, existing_group, edited_person, true);
+}
+
+#[qs_pair_test(domain_level = DOMAIN_LEVEL_1_13)]
+async fn test_repl_increment_dyngroup_create_after_refint(
+    supplier: &QueryServer,
+    consumer: &QueryServer,
+) {
+    let person = Uuid::new_v4();
+    let static_group = Uuid::new_v4();
+    let dynamic_group = Uuid::new_v4();
+    let static_group_name = "repl-refint-static";
+    let mut writer = supplier.write(duration_from_epoch_now()).await.unwrap();
+    writer
+        .internal_create(vec![
+            dynamic_group_person_entry(person, "repl-refint-person"),
+            entry_init!(
+                (Attribute::Class, EntryClass::Object.to_value()),
+                (Attribute::Class, EntryClass::Group.to_value()),
+                (Attribute::Name, Value::new_iname(static_group_name)),
+                (Attribute::Uuid, Value::Uuid(static_group))
+            ),
+        ])
+        .unwrap();
+    writer.commit().unwrap();
+
+    let mut replica = consumer.write(duration_from_epoch_now()).await.unwrap();
+    repl_initialise(&mut supplier.read().await.unwrap(), &mut replica).unwrap();
+    replica.commit().unwrap();
+
+    let mut replica = consumer.write(duration_from_epoch_now()).await.unwrap();
+    replica.internal_delete_uuid(person).unwrap();
+    replica.commit().unwrap();
+
+    // The supplier still sees the person, but the consumer must remove the new reference.
+    let mut writer = supplier.write(duration_from_epoch_now()).await.unwrap();
+    writer
+        .internal_modify_uuid(
+            static_group,
+            &ModifyList::new_purge_and_set(Attribute::Member, Value::ReferN(person)),
+        )
+        .unwrap();
+    writer
+        .internal_create(vec![dynamic_group_entry(
+            dynamic_group,
+            "repl-refint-dynamic",
+            Value::JsonFilt(ProtoFilter::And(vec![
+                ProtoFilter::Eq(Attribute::Name.to_string(), static_group_name.to_string()),
+                ProtoFilter::Pres(Attribute::Member.to_string()),
+            ])),
+        )])
+        .unwrap();
+    writer.commit().unwrap();
+
+    let mut reader = supplier.read().await.unwrap();
+    assert_dynamic_group_membership(&mut reader, dynamic_group, static_group, true);
+    let mut replica = consumer.write(duration_from_epoch_now()).await.unwrap();
+    repl_incremental(&mut reader, &mut replica);
+    replica.commit().unwrap();
+
+    let mut replica_reader = consumer.read().await.unwrap();
+    let entry = replica_reader.internal_search_uuid(static_group).unwrap();
+    assert!(entry.get_ava_set(Attribute::Member).is_none());
+    assert_dynamic_group_membership(&mut replica_reader, dynamic_group, static_group, false);
+}
+
+#[qs_pair_test(domain_level = DOMAIN_LEVEL_1_13)]
+async fn test_repl_increment_dyngroup_filter_update(
+    supplier: &QueryServer,
+    consumer: &QueryServer,
+) {
+    let group = Uuid::new_v4();
+    let former_member = Uuid::new_v4();
+    let new_member = Uuid::new_v4();
+    let mut writer = supplier.write(duration_from_epoch_now()).await.unwrap();
+    writer
+        .internal_create(vec![
+            dynamic_group_person_entry(former_member, "repl-former-member"),
+            dynamic_group_person_entry(new_member, "repl-new-member"),
+            dynamic_group_entry(
+                group,
+                "repl-dynamic-group",
+                dynamic_group_filter("repl-former-member"),
+            ),
+        ])
+        .unwrap();
+    writer.commit().unwrap();
+
+    let mut replica = consumer.write(duration_from_epoch_now()).await.unwrap();
+    repl_initialise(&mut supplier.read().await.unwrap(), &mut replica).unwrap();
+    replica.commit().unwrap();
+    let mut replica_reader = consumer.read().await.unwrap();
+    assert_dynamic_group_membership(&mut replica_reader, group, former_member, true);
+    assert_dynamic_group_membership(&mut replica_reader, group, new_member, false);
+    drop(replica_reader);
+
+    // Change the existing definition so one person leaves and another joins.
+    let mut writer = supplier.write(duration_from_epoch_now()).await.unwrap();
+    writer
+        .internal_modify_uuid(
+            group,
+            &ModifyList::new_purge_and_set(
+                Attribute::DynGroupFilter,
+                dynamic_group_filter("repl-new-member"),
+            ),
+        )
+        .unwrap();
+    writer.commit().unwrap();
+
+    let mut reader = supplier.read().await.unwrap();
+    assert_dynamic_group_membership(&mut reader, group, former_member, false);
+    assert_dynamic_group_membership(&mut reader, group, new_member, true);
+    let mut replica = consumer.write(duration_from_epoch_now()).await.unwrap();
+    repl_incremental(&mut reader, &mut replica);
+    replica.commit().unwrap();
+
+    let mut replica_reader = consumer.read().await.unwrap();
+    assert_dynamic_group_membership(&mut replica_reader, group, former_member, false);
+    assert_dynamic_group_membership(&mut replica_reader, group, new_member, true);
 }
 
 // Test when a group has a member A, and then the group is conflicted, that when
