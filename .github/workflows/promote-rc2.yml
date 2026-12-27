@@ -1,0 +1,59 @@
+name: Promote RC2 images to GHCR
+on:
+  push:
+    branches: ['release/1.14.0-rc.2-promote']
+permissions: {}
+jobs:
+  promote:
+    if: github.repository == 'andrewreid/kanidm' && github.actor == 'andrewreid'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      actions: read
+      contents: read
+      packages: write
+    env:
+      VERSION: 1.14.0-rc.2
+      SOURCE: fb29c13000ddd7f313bc24410b2396cb78da5c71
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          github-token: ${{ github.token }}
+          run-id: '52097520029'
+          pattern: rc2-linux-*
+          merge-multiple: true
+          path: images
+      - name: Check the four reviewed archives before using registry credentials
+        working-directory: images
+        run: |
+          sha256sum -c - <<'SUMS'
+          feb2a1a5f47d3b13f549aec3da550f1e16bd2948a792585e5f95b73cf6e6eb4d  kanidm-1.14.0-rc.2-linux-amd64.docker.tar.gz
+          e9942c312f4d8b209051b22492fabea621d2cffde8865ba56a91639dfcbfe1d8  kanidm-1.14.0-rc.2-linux-arm64.docker.tar.gz
+          f6c774c73d9851398307e2f3c5789443c554888cdb67d356bfa602fa57fbbdc8  kanidmd-1.14.0-rc.2-linux-amd64.docker.tar.gz
+          a8e3e53a4d8f34069e8fae4785bab2ec6d7c9d3df1ac59e2ee79be7f050db62f  kanidmd-1.14.0-rc.2-linux-arm64.docker.tar.gz
+          SUMS
+      - name: Upload the exact images without executing them
+        working-directory: images
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          echo "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          unset GH_TOKEN
+          trap 'docker logout ghcr.io' EXIT
+          for name in kanidmd kanidm; do
+            repo="ghcr.io/andrewreid/$name"
+            for arch in amd64 arm64; do
+              docker load --input "$name-$VERSION-linux-$arch.docker.tar.gz"
+              ref="$repo:$VERSION"
+              test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$ref")" = "linux/$arch"
+              test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$ref")" = "$SOURCE"
+              docker tag "$ref" "$ref-$arch"
+              docker push "$ref-$arch"
+              docker image rm "$ref" >/dev/null
+            done
+            docker buildx imagetools create --tag "$repo:$VERSION" "$repo:$VERSION-amd64" "$repo:$VERSION-arm64"
+            docker buildx imagetools inspect "$repo:$VERSION"
+            docker buildx imagetools inspect --raw "$repo:$VERSION" | jq -e '
+              [.manifests[].platform | .os + "/" + .architecture] | sort == ["linux/amd64","linux/arm64"]'
+          done
