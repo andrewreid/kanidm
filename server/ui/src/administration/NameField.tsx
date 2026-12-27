@@ -17,18 +17,25 @@ const REQUESTED = 25;
 const range = { start: 0, count: REQUESTED };
 
 /** The entries that a text could mean. Only entries whose attributes the user can read match. */
-const suggestionsQuery = (type: "group" | "any", text: string) =>
+const suggestionsQuery = (type: Type, text: string) =>
   queryOptions({
     queryKey: [...ENTRIES_KEY, "suggestions", type, text],
     queryFn: async ({ signal }) => {
       const byName = contains(["name"], text);
-      const lists: Promise<List>[] =
-        type === "group"
-          ? [listEntries("group", { filter: byName, range }, signal)]
-          : [
-              listEntries("any", { filter: `${byName} and ${KINDS}`, range }, signal),
-              listEntries("person", { filter: contains(["displayname"], text), range }, signal),
-            ];
+      const people = () =>
+        listEntries("person", { filter: contains(["displayname"], text), range }, signal);
+      const lists: Promise<List>[] = {
+        group: () => [listEntries("group", { filter: byName, range }, signal)],
+        person: () => [listEntries("person", { filter: byName, range }, signal), people()],
+        personOrGroup: () => [
+          listEntries("any", { filter: `${byName} and ${PERSON_OR_GROUP}`, range }, signal),
+          people(),
+        ],
+        any: () => [
+          listEntries("any", { filter: `${byName} and ${KINDS}`, range }, signal),
+          people(),
+        ],
+      }[type]();
       const found = new Map<string, Entry>();
       for (const list of await Promise.allSettled(lists)) {
         // These only help. The user can enter any name without them.
@@ -42,6 +49,10 @@ const suggestionsQuery = (type: "group" | "any", text: string) =>
     retry: false,
   });
 
+/** What to suggest. */
+type Type = "group" | "person" | "personOrGroup" | "any";
+
+const PERSON_OR_GROUP = '(class eq "person" or class eq "group")';
 const KINDS = '(class eq "person" or class eq "group" or class eq "service_account")';
 
 /** A field for the name of an entry, which suggests those that the user can see. */
@@ -55,7 +66,7 @@ export function NameField({
   onValueChange,
   ...props
 }: InputProps & {
-  type: "group" | "any";
+  type: Type;
   /** Entries that it makes no sense to choose. */
   exclude?: Pick<Reference, "uuid">[];
   /** Whether to suggest groups whose members only the server can change. */
@@ -63,6 +74,7 @@ export function NameField({
 }) {
   const { t } = useTranslation();
   const kindOf = useKind();
+  const hasKinds = type === "any" || type === "personOrGroup";
   const [isOpen, setIsOpen] = useState(false);
   const text = useDebounced(props.value.trim());
   const { data = [] } = useQuery(suggestionsQuery(type, text));
@@ -108,7 +120,7 @@ export function NameField({
                 >
                   {titleOf(entry)}
                   <span className="font-normal text-muted-foreground">
-                    {entry.texts.displayname ? entry.texts.name : type === "any" && kindOf(entry)}
+                    {entry.texts.displayname ? entry.texts.name : hasKinds && kindOf(entry)}
                   </span>
                 </Autocomplete.Item>
               )}

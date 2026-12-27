@@ -245,7 +245,7 @@ proceed when the writer independently verifies the linked User's identity. In `c
 Enable the existing alias editors only when `status.policy?.email_mode === "managed_aliases"` and the active editing
 session, effective rule and routing rights, source permissions and retirement checks permit the operation. The server
 verifies the same decisions on mutation. The browser reads policy through status and preserves `null` when it is
-hidden. Create destinations through the HTTP API with a policy that remains fixed after creation.
+hidden. The browser asks for the policy when it creates a destination, and shows it as fixed afterwards.
 
 The server reads legacy forms in creation requests and stored destination records. `"Generic"` maps to
 `unrestricted`, `[]`, `contacts` and `false`. `{"Stalwart":{"domains":[...]}}` maps to `email`, those
@@ -393,7 +393,8 @@ loss of authority between preview and commit. Verify unchanged state and no outb
 built-in transformations. Use group membership to decide which rules apply. Templates have no conditionals, arbitrary
 expressions or scripts.
 
-Select the Staff group as an assignment source. Under **Login mapping**, choose **Template** and enter the following.
+On the page of a rule under **Provisioning**, add the Staff group to **Who gets an account**. Under **Account**, choose
+**Own pattern** for the username and enter the following.
 
 ```text
 {ext_firstname|remove_whitespace|lowercase}.{ext_lastname|remove_whitespace|lowercase}@example.org
