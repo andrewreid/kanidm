@@ -14,11 +14,14 @@ import { listCustomFields } from "@/api/customFields";
 import { getEntry, type EntryType } from "@/api/entry";
 import type { AuthenticatedSession } from "@/api/session";
 
-/** The key of everything about people, groups, OAuth2 clients, service accounts and custom fields, which one change can affect in several places. */
+/**
+ * The key of everything about people, groups, OAuth2 clients, service accounts, custom fields and
+ * provisioning, which one change can affect in several places.
+ */
 export const ENTRIES_KEY = ["entries"];
 
 /** What an answer is for: this account, since editing was last unlocked or locked. */
-const viewer = ({ uuid, privilege }: AuthenticatedSession) => ({ uuid, privilege });
+export const viewer = ({ uuid, privilege }: AuthenticatedSession) => ({ uuid, privilege });
 
 /**
  * An entry, for a component that only ever shows this one. What the user can see and change
