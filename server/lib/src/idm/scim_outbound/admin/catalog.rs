@@ -1,4 +1,6 @@
-use super::{can_view_destination, require, storage, Config, Result, STATUS};
+use super::{
+    can_view_destination, require, storage, view, Config, DestinationAccess, Result, STATUS,
+};
 use crate::{
     migration_data::scim_outbound::DESTINATION,
     prelude::*,
@@ -6,7 +8,7 @@ use crate::{
 };
 use kanidm_proto::{
     internal::EntryTypeAccess,
-    scim_outbound::{DestinationSummary, Destinations},
+    scim_outbound::{DestinationSummary, Destinations, LocalActivation},
 };
 
 fn visible_candidates<'a>(
@@ -52,7 +54,13 @@ pub fn list<'a>(
         require(permission.ident == ident.get_uuid() && permission.target == entry.get_uuid())?;
         if can_view_destination(&permission.search) {
             let config = Config::from_entry(entry)?;
+            let records = Config::assignments(tx, config.id)?;
+            let health = storage::Health::read(tx, config.id)?;
             destinations.push(DestinationSummary {
+                endpoint: DestinationAccess(permission).endpoint(&config),
+                designation: config.designation,
+                local_activation: LocalActivation::Unavailable,
+                health: view::health(&config, &health, &records),
                 destination: config.id,
                 name: config.name,
                 revision: config.revision,

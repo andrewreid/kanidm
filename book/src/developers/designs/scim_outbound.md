@@ -158,11 +158,27 @@ returns HTTP 404. An example response with one visible destination follows.
       "name": "Mail provisioning",
       "revision": "00000000-0000-4000-8000-000000000002",
       "enabled": false,
-      "paused": false
+      "paused": false,
+      "endpoint": "https://scim.example.org/scim/v2",
+      "designation": null,
+      "local_activation": "not_designated",
+      "health": {
+        "seen_at": null,
+        "completed_at": null,
+        "held": 0,
+        "unresolved": 0,
+        "suspension_due_since": null,
+        "failure": null,
+        "recovery_required": false,
+        "drained": false
+      }
     }
   ]
 }
 ```
+
+These fields have the same values and visibility as in the status, so a list needs no request for each destination.
+`endpoint` is `null` unless the caller can configure the destination or its credential in the current session.
 
 #### Creation, names and status
 
@@ -227,6 +243,14 @@ Read the returned `applied.destination` with `POST /v1/scim_outbound/{destinatio
   }
 }
 ```
+
+The status also reports these values.
+
+| Field | Meaning |
+| ----- | ------- |
+| `last_credential_test` | `null`, or `at` in Unix seconds and `verified`. `verified` is `false` if the provider refused the credential or did not answer. Each server remembers its own last test of the current revision until it restarts. Requires credential authority. |
+| `active_people` | The number of people with an active account, as last confirmed by the provider. A person with two accounts counts once. |
+| `active_accounts` | The number of active accounts for each rule UUID. `null` unless the caller can see every source and mapping, as for `rules`. |
 
 Both policy objects have the same four required fields. For an authorised create with the schema available, malformed
 JSON or an invalid policy returns HTTP 400 with `"invalidvaluestate"` and leaves the destination uncreated.
@@ -913,7 +937,9 @@ shows how it reached a decision and can change the target. Separate those action
   confirmed provider observations. Show the observation time, qualifying paths, mapping issues, managed differences,
   outstanding work and predicted actions within the caller's permissions. Distinguish incomplete evidence from a
   confirmed removal. Hide protected inputs and any derived values or reasons that would reveal them. Never contact the
-  destination, allocate a link or enqueue work.
+  destination, allocate a link or enqueue work. The action is what the last confirmed state asks for, such as
+  `PendingReinstatement` for a suspended account whose person qualifies again. Every assigned account also has the
+  issue `UnknownClaims`, because only the writer can check what else exists at the provider.
 - **Reconcile now** requires separate retry authority over the target. Ask the designated writer to re-evaluate the
   assignment using current data and permissions. Honour quarantine, writer authority and uncertain outcomes. Report
   queued, blocked or completed status. Never replay a preview or previously failed request.

@@ -8,7 +8,8 @@ use crate::{
     server::scim_outbound::Snapshot,
 };
 use kanidm_proto::scim_outbound::{
-    DestinationSummary, Details, HeldAssignment, PendingSuspension, UnlinkedAccount,
+    DestinationSummary, Details, HeldAssignment, LocalActivation, PendingSuspension,
+    UnlinkedAccount,
 };
 
 fn create_named(tx: &mut QueryServerWriteTransaction, actor: &Identity, name: &str) -> Config {
@@ -259,7 +260,8 @@ async fn catalog_is_scoped_to_each_destination_status(server: &QueryServer) {
         None,
     );
     assert!(catalog::access(&mut tx, &limited).view);
-    for actor in [&actor, &limited] {
+    // Like the status, the list has the address only for a session that can change it.
+    for (actor, endpoint) in [(&actor, Some(named.endpoint.clone())), (&limited, None)] {
         assert_eq!(
             catalog::list(&mut tx, actor).unwrap().destinations,
             vec![DestinationSummary {
@@ -268,9 +270,18 @@ async fn catalog_is_scoped_to_each_destination_status(server: &QueryServer) {
                 revision: named.revision,
                 enabled: false,
                 paused: false,
+                endpoint,
+                designation: None,
+                local_activation: LocalActivation::Unavailable,
+                health: Default::default(),
             }]
         );
     }
+    // Neither does the right to see the status show where the accounts are sent.
+    tx.accesscontrols.update_modify(vec![]).unwrap();
+    let listed = catalog::list(&mut tx, &actor).unwrap().destinations;
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].endpoint, None);
     assert!(matches!(
         catalog::list(&mut tx, &actor.project_with_scope(AccessScope::Synchronise)),
         Err(OperationError::AccessDenied)
@@ -649,6 +660,12 @@ async fn assignment_details_match_status_and_redact_protected_inputs(server: &Qu
         unreachable!()
     };
     assert_eq!(status.outstanding, shown.outstanding.len());
+    // Robin keeps the account until it is suspended. Sam's isn't confirmed.
+    assert_eq!(status.active_people, 1);
+    assert_eq!(
+        status.active_accounts,
+        Some([(STAFF, 0), (CONSULTING, 1)].into())
+    );
     assert_eq!(status.pending_suspensions, shown.pending_suspensions.len());
     assert_eq!(status.health.suspension_due_since, Some(due_since));
     assert_eq!(status.health.held, held.len());

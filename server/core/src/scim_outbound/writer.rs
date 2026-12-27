@@ -15,7 +15,7 @@ use super::{
     evidence, ConfigError, CreateOutcome, Credential, EmailChanges, EntityTag, NewUser, ProviderId,
     Query, ReadError, ScimClient, TrustedCas, UpdateOutcome,
 };
-use kanidm_proto::scim_outbound::UnlinkedAccount;
+use kanidm_proto::scim_outbound::{CredentialTest, UnlinkedAccount};
 use kanidmd_lib::{
     idm::scim_outbound::{
         storage::{
@@ -280,7 +280,7 @@ pub struct Writer {
     activation: ActivationStore,
     /// The only CAs to trust, instead of those of the system.
     trusted_cas: Option<Vec<u8>>,
-    probes: std::sync::Mutex<BTreeMap<Uuid, (Uuid, u64)>>,
+    probes: std::sync::Mutex<BTreeMap<Uuid, (Uuid, CredentialTest)>>,
     /// Two passes for one destination would misread each other's requests as uncertain.
     passes: Mutex<BTreeMap<Uuid, Arc<tokio::sync::Mutex<()>>>>,
     shutting_down: AtomicBool,

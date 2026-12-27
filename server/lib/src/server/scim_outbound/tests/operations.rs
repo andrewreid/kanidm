@@ -597,7 +597,8 @@ async fn probes_and_retries_obey_pause_and_disable(server: &QueryServer) {
         Ok(Reply::CredentialVerified)
     ));
     assert_eq!(lab.forwarded("GET"), 1);
-    assert!(lab.status(&actor).await.last_credential_test.is_some());
+    let tested = lab.status(&actor).await.last_credential_test.unwrap();
+    assert!(tested.verified);
     let Reply::Applied { revision, .. } = lab
         .administer(
             &actor,
@@ -617,6 +618,8 @@ async fn probes_and_retries_obey_pause_and_disable(server: &QueryServer) {
             .await,
         Ok(Reply::WriterBlocked(WriterBlock::CredentialRejected))
     ));
+    let tested = lab.status(&actor).await.last_credential_test.unwrap();
+    assert!(!tested.verified);
     let requests = lab.proxy.events().len();
     assert!(matches!(
         lab.administer(&actor, retry(revision)).await,
@@ -937,4 +940,48 @@ async fn drain_survives_a_failed_local_write(server: &QueryServer) {
     ));
     assert_eq!(lab.activation().get(DEST), Ok(None));
     assert!(lab.proxy.events().is_empty());
+}
+
+#[qs_test]
+async fn explanation_says_what_a_linked_account_needs(server: &QueryServer) {
+    use kanidm_proto::scim_outbound::{Action, Issue};
+
+    let lab = Lab::start(server, Behaviour::default()).await;
+    let actor = lab.operator().await;
+    let check = async |action: Action, active: usize| {
+        let mut tx = lab.server.read().await.unwrap();
+        let query = Query::Explain { person: SAM };
+        let Reply::Explanation(Some(rows)) =
+            admin::query(&mut tx, &actor, DEST, query, duration_from_epoch_now()).unwrap()
+        else {
+            panic!("Expected an assignment explanation")
+        };
+        drop(tx);
+        let staff = rows.iter().find(|row| row.assignment == STAFF_ID).unwrap();
+        assert_eq!(staff.action, action);
+        // Only the writer compares the account with the rest of the provider.
+        assert_eq!(
+            staff.issues.contains(&Issue::UnknownClaims),
+            staff.eligibility == Eligibility::Assigned
+        );
+        let status = lab.status(&actor).await;
+        assert_eq!(status.active_people, active);
+        assert_eq!(status.active_accounts.unwrap()[&STAFF], active);
+    };
+    lab.only_staff().await;
+    check(Action::Hold, 0).await;
+    assert_eq!(lab.pass().await[&STAFF_ID], Status::Settled);
+    check(Action::NoChange, 1).await;
+    lab.leave_staff().await;
+    check(Action::Suspend, 1).await;
+    assert_eq!(lab.pass().await[&STAFF_ID], Status::Settled);
+    check(Action::NoChange, 0).await;
+    lab.modify(STAFF_GROUP, m_pres(Attribute::Member, &Value::ReferN(SAM)))
+        .await;
+    check(Action::PendingReinstatement, 0).await;
+    assert_eq!(
+        lab.pass().await[&STAFF_ID],
+        Status::Held(Hold::PendingReinstatement)
+    );
+    check(Action::PendingReinstatement, 0).await;
 }

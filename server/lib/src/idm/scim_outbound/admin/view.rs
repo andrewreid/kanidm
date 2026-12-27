@@ -1,9 +1,13 @@
 use super::storage::{Assignment, Handover, Health, Outcome};
 use super::*;
-use kanidm_proto::scim_outbound as proto;
+use kanidm_proto::scim_outbound::{self as proto, Issue};
 
 /// This has no names, logins or provider identifiers, so it needs no more than status access.
-fn health(config: &Config, health: &Health, records: &BTreeMap<Uuid, Assignment>) -> proto::Health {
+pub(super) fn health(
+    config: &Config,
+    health: &Health,
+    records: &BTreeMap<Uuid, Assignment>,
+) -> proto::Health {
     let handover = health.handover(config, !records.is_empty());
     proto::Health {
         seen_at: health.seen_at,
@@ -143,8 +147,7 @@ impl Target {
             local_activation: kanidm_proto::scim_outbound::LocalActivation::Unavailable,
             last_credential_test: None,
             configured: self.config.configured(),
-            endpoint: (self.can(CONFIGURE) || self.can(CREDENTIAL))
-                .then(|| self.config.endpoint.clone()),
+            endpoint: self.permissions.endpoint(&self.config),
             policy: reviewable.then(|| self.config.policy.clone()),
             designation: self.config.designation,
             loss_threshold: self.config.loss_threshold,
@@ -156,6 +159,22 @@ impl Target {
                 .values()
                 .filter(|row| row.completed_revision != Some(row.revision))
                 .count(),
+            active_people: records
+                .values()
+                .filter(|row| row.is_active())
+                .map(|row| row.person)
+                .collect::<BTreeSet<_>>()
+                .len(),
+            active_accounts: visible.then(|| {
+                self.config
+                    .rules
+                    .keys()
+                    .map(|rule| {
+                        let active = |row: &&Assignment| row.rule == *rule && row.is_active();
+                        (*rule, records.values().filter(active).count())
+                    })
+                    .collect()
+            }),
             health: health(&self.config, &Health::read(tx, self.config.id)?, &records),
             access,
             rules: reviewable.then(|| self.config.rules.clone()),
@@ -193,8 +212,9 @@ impl Target {
                 .iter()
                 .map(|(id, row)| (*id, observation(row)))
                 .collect(),
-            // Local history is not a complete provider inventory.
-            claims: None,
+            // Local history is not a complete provider inventory, which would hold every
+            // account. Report that below, so that the rest still says what each one needs.
+            claims: Some(&[]),
         };
         let mut policy = Revalidation::new(&self.config, now);
         let inputs: Vec<_> = self
@@ -213,7 +233,10 @@ impl Target {
         let results = dest.evaluate(now, rules.iter().map(|r| (Person::Committed(&person), r)));
         let rows = results
             .into_iter()
-            .map(|(id, result)| {
+            .map(|(id, mut result)| {
+                if result.eligibility == Eligibility::Assigned {
+                    result.issues.push(Issue::UnknownClaims);
+                }
                 let record = records.get(&id);
                 let observed_at = record.and_then(|row| {
                     row.inactive_observed_at.or_else(|| {

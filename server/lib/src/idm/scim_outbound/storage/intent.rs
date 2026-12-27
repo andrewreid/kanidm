@@ -222,6 +222,11 @@ impl Assignment {
             })
     }
 
+    /// The provider last confirmed that the linked User is active.
+    pub(crate) fn is_active(&self) -> bool {
+        self.link().is_some() && self.confirmed.as_ref().and_then(|user| user.active) == Some(true)
+    }
+
     pub fn pending_suspension(&self) -> bool {
         self.desired == Desired::Suspended && self.completed_revision != Some(self.revision)
     }
