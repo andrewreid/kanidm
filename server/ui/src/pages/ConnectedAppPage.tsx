@@ -58,8 +58,8 @@ export function ConnectedAppPage({ id, app }: { id: string; app: string }) {
   );
 }
 
-/** What the user can see of an app that is not there, whatever they saw before. */
-const GONE = { review: { grants: [], open: [], canRevoke: false }, at: Infinity };
+/** What a review that nobody can confirm has. */
+const NOTHING = { open: [], canRevoke: false };
 
 function AppGate({ state, id }: { state: EntryState; id: string }) {
   const { t } = useTranslation();
@@ -70,7 +70,7 @@ function AppGate({ state, id }: { state: EntryState; id: string }) {
     ...appQuery(session, client.uuid, app ?? ""),
     enabled: app !== undefined,
   });
-  const { data, error, isPlaceholderData, dataUpdatedAt } = query;
+  const { data, error, isPlaceholderData, dataUpdatedAt, errorUpdatedAt } = query;
   const isMissing = !app || isHidden(error) || data?.grants.length === 0;
   const hasChanged = error instanceof RegistrationReviewChanged;
   const review = isMissing || hasChanged ? undefined : data;
@@ -83,6 +83,16 @@ function AppGate({ state, id }: { state: EntryState; id: string }) {
     canDisconnect,
     t("connectedApps.disconnectDenied"),
   );
+  /** What the user can see by now, for the dialog. */
+  const seen = () => {
+    if (isMissing) {
+      return { review: { ...NOTHING, grants: [] }, at: Infinity };
+    }
+    if (hasChanged) {
+      return { review: { ...NOTHING, grants: null }, at: errorUpdatedAt };
+    }
+    return review ? { review, at: dataUpdatedAt } : null;
+  };
   const page = () => {
     if (isMissing) {
       return (
@@ -134,7 +144,7 @@ function AppGate({ state, id }: { state: EntryState; id: string }) {
           clientName={titleOf(client)}
           app={app}
           appName={isMissing ? null : dialog.name}
-          page={isMissing ? GONE : review ? { review, at: dataUpdatedAt } : null}
+          page={seen()}
           onClose={close}
         />
       )}
@@ -288,12 +298,12 @@ export function ConnectedAppParentLink() {
   const { t } = useTranslation();
   const session = useSession();
   const id = parseUuid(useParams({ strict: false }).id);
-  const { data: client } = useQuery({
+  const { data: client, error } = useQuery({
     ...entryQuery("oauth2_client", id ?? "", session),
     enabled: id !== null,
   });
   const style = "font-medium text-link hover:underline";
-  return client ? (
+  return client && !isHidden(error) ? (
     <Link {...listLink(client.uuid, session)} className={style}>
       {titleOf(client)}
     </Link>

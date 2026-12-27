@@ -365,6 +365,28 @@ test("does not remove or name someone who is not visible any more", async ({ pag
   expect(mock.commands).toEqual([]);
 });
 
+test("a removal is over once the page doesn't list who it is about", async ({ page, api }) => {
+  const mock = await mockRegistration(page, api.directory);
+  mock.policy = makePolicy({ eligible: [CAROL.id] });
+  const panel = await visit(page);
+  await button(panel, `Remove ${CAROL.displayname}`).click();
+  await expect(dialog(page, `Remove ${CAROL.displayname}?`)).toBeVisible();
+  mock.policy = makePolicy({ eligible: [], eligible_hidden: true });
+  await page.evaluate(returnToPage);
+  const form = page.getByRole("dialog");
+  await expect(form).toContainText(LOOK_AGAIN);
+  await expectOver(form);
+
+  // Another server can still list them.
+  mock.policy = makePolicy({ eligible: [CAROL.id] });
+  const before = mock.queries.length;
+  await page.evaluate(returnToPage);
+  await expect.poll(() => mock.queries.length).toBeGreaterThan(before);
+  await page.waitForLoadState("networkidle");
+  await expectOver(form);
+  expect(mock.commands).toEqual([]);
+});
+
 test("sends no change if another account signed in meanwhile", async ({ page, api }) => {
   const mock = await mockRegistration(page, api.directory);
   const panel = await visit(page);
@@ -1074,6 +1096,42 @@ for (const answer of [
   });
 }
 
+test("says that an app was disconnected even if the user can't see it afterwards", async ({
+  page,
+  api,
+}) => {
+  const mock = await mockRegistration(page, api.directory);
+  mock.grants = [makeGrant(100)];
+  mock.answerCommand = () => {
+    mock.answerGrants = () => json("accessdenied", 403);
+    return json({ revoked: { grants: 1, observed_at: OBSERVED_AT } });
+  };
+  await visitApp(page);
+  await disconnect(page).click();
+  await confirm(page).click();
+  await expect(page.locator("output").filter({ hasText: "Disconnected" })).toBeVisible();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(page.getByText("App not found", { exact: true })).toBeVisible();
+  await expect(page.getByRole("main")).not.toContainText(CAROL.name);
+  expect(mock.commands).toHaveLength(1);
+});
+
+test("does not show again what a later search shows as lost", async ({ page, api }) => {
+  const mock = await mockRegistration(page, api.directory);
+  mock.grants = [makeGrant(100)];
+  const panel = await visit(page);
+  await expect(appLink(panel)).toBeVisible();
+  mock.grants = [];
+  const search = panel.getByRole("combobox", { name: "Person or app ID" });
+  await search.fill(CAROL.name);
+  await expect(panel).toContainText(`No connected apps to show for ${CAROL.displayname}.`);
+  mock.answerGrants = () => json("backend", 500);
+  await search.fill("");
+  await search.press("Escape");
+  await expect(alert(panel)).toBeVisible();
+  await expect(appLink(panel)).toHaveCount(0);
+});
+
 test("keeps an unknown result if the app is gone by then", async ({ page, api }) => {
   const mock = await mockRegistration(page, api.directory);
   const existing = makeGrant(100);
@@ -1139,16 +1197,37 @@ test("asks for another look if somebody else approved the app meanwhile", async 
   expect(mock.commands).toEqual([]);
 });
 
+test("asks for another look if the page can't tell who approved the app", async ({ page, api }) => {
+  const mock = await mockRegistration(page, api.directory);
+  mock.grants = Array.from({ length: 101 }, (_, index) => makeGrant(100 + index));
+  await visitApp(page);
+  await disconnect(page).click();
+  await expect(confirm(page)).toBeEnabled();
+  mock.answerGrants = (query, grants) =>
+    json({ grants: query.after ? { ...grants, replica: OTHER_REPLICA } : grants });
+  await page.evaluate(returnToPage);
+  const form = page.getByRole("dialog");
+  // The page tries this three times.
+  await expect(form).toContainText(LOOK_AGAIN, { timeout: 15_000 });
+  await expectOver(form);
+  expect(mock.commands).toEqual([]);
+});
+
 test("a refused look at who loses access hides what the page had", async ({ page, api }) => {
   const mock = await mockRegistration(page, api.directory);
   mock.grants = [makeGrant(100)];
   await visitApp(page);
   await expect(page.getByRole("main")).toContainText(CAROL.name);
-  mock.answerGrants = () => json("accessdenied", 403);
+  let isRefused = false;
+  mock.answerGrants = () => {
+    // The page doesn't get an answer afterwards.
+    const answer = isRefused ? unreachable : json("accessdenied", 403);
+    isRefused = true;
+    return answer;
+  };
   await disconnect(page).click();
   const form = page.getByRole("dialog");
   await expectOver(form);
-  await expect(page.getByText("App not found", { exact: true })).toBeAttached();
   await expect(form).not.toContainText("<Example client>");
   await button(form, "Close").click();
   await expect(page.getByRole("main")).not.toContainText(CAROL.name);
@@ -1243,6 +1322,12 @@ for (const result of ["confirmed", "unknown"] as const) {
       await expect(confirm(page)).toHaveCount(0);
       await page.keyboard.press("Escape");
       await expect(form).toBeVisible();
+      // Another tab can unlock editing again.
+      api.unlock();
+      await page.evaluate(returnToPage);
+      await expect(page.getByText("Editing unlocked").first()).toBeAttached();
+      await expect(form).toContainText("Waiting for the server to confirm this.");
+      await expect(form.getByRole("listitem")).toHaveCount(0);
     } finally {
       pending.resolve();
     }

@@ -116,18 +116,26 @@ function useApply(client: string) {
 function CommandDialog({
   client,
   hidden,
+  isGone = false,
   change,
   unconfirmed,
   onClose,
   children,
   ...dialog
-}: Pick<Props, "client" | "hidden" | "onClose"> & { unconfirmed: string } & Omit<
-    ComponentProps<typeof ActionDialog<void>>,
-    "refused" | "explain" | "isReady" | "onDone"
-  >) {
+}: Pick<Props, "client" | "hidden" | "onClose"> & {
+  unconfirmed: string;
+  /** Whether what this is about is not in the settings by now. */
+  isGone?: boolean;
+} & Omit<ComponentProps<typeof ActionDialog<void>>, "refused" | "explain" | "isReady" | "onDone">) {
   const { t } = useTranslation();
   const queries = useQueryClient();
   const [failure, setFailure] = useState<Error | null>(null);
+  const [isSending, setIsSending] = useState(false);
+  // It can come back, from another server. By then the user has to look again.
+  const [isRetired, setRetired] = useState(false);
+  if (isGone && !isSending && !isRetired) {
+    setRetired(true);
+  }
   const isOver =
     failure !== null &&
     (failure instanceof PartlyDoneError || isUnconfirmed(failure) || isChanged(failure));
@@ -136,7 +144,7 @@ function CommandDialog({
       {...dialog}
       // The result of what was sent stays, but not the settings that it was about.
       {...(hidden !== null && { title: t("connectedApps.cardTitle"), description: hidden })}
-      isReady={isOver || hidden !== null ? "never" : true}
+      isReady={isOver || isRetired || hidden !== null ? "never" : true}
       refused={t("clients.refused")}
       unconfirmed={unconfirmed}
       explain={(error) => {
@@ -149,9 +157,11 @@ function CommandDialog({
         return isChanged(error) ? t("connectedApps.changed") : null;
       }}
       change={async () => {
+        setIsSending(true);
         try {
           await change();
         } catch (error) {
+          setIsSending(false);
           if (error instanceof Error) {
             setFailure(error);
           }
@@ -172,6 +182,7 @@ function CommandDialog({
         <>
           {/* `ActionDialog` says this itself if there was no answer. */}
           {failure instanceof ApiError && isUnconfirmed(failure) && <Note>{unconfirmed}</Note>}
+          {isRetired && !failure && hidden === null && <Note>{t("connectedApps.changed")}</Note>}
           {hidden === null && children?.({ problems, isPending: isPending || isOver })}
         </>
       )}
@@ -358,7 +369,7 @@ function RemoveDialog({
   const entry = data?.entries[0];
   const isGroup = Boolean(entry && kindOf(entry));
   // Who it is can be hidden from the user by now.
-  const isShown = !eligible || eligible.includes(uuid);
+  const isGone = eligible !== undefined && !eligible.includes(uuid);
   const apply = useApply(client);
   const { generation } = policy;
   return (
@@ -366,15 +377,16 @@ function RemoveDialog({
       client={client}
       hidden={hidden}
       title={
-        isShown
-          ? t("clients.removeTitle", { name: entry ? titleOf(entry) : uuid })
-          : t("connectedApps.removeUnnamed")
+        isGone
+          ? t("connectedApps.removeUnnamed")
+          : t("clients.removeTitle", { name: entry ? titleOf(entry) : uuid })
       }
       description={
         isGroup
           ? t("connectedApps.removeGroupText", { name })
           : t("connectedApps.removePersonText", { name })
       }
+      isGone={isGone}
       action={t("actions.remove")}
       isDestructive
       change={() =>

@@ -35,7 +35,7 @@ const registrationQueryKey = (session: AuthenticatedSession, resource: string) =
 
 /**
  * If the server refuses one of these answers, the user must not see the others from earlier either.
- * Those that are shown are loaded again, and so refused too.
+ * Those that are shown are loaded again.
  */
 async function read<Data>(
   { client, queryKey }: Pick<QueryFunctionContext, "client" | "queryKey">,
@@ -46,14 +46,22 @@ async function read<Data>(
     return await request();
   } catch (error) {
     if (error instanceof Error && isHidden(error)) {
-      const earlier = {
-        queryKey: resourceKey(resource),
-        predicate: (query: Query) =>
-          query.queryHash !== hashKey(queryKey) && query.state.status === "success",
-      };
-      client.removeQueries({ ...earlier, type: "inactive" });
-      // Without clearing them first: a page that then loads this again would never end.
-      void client.invalidateQueries({ ...earlier, refetchType: "active" });
+      const isEarlier = (query: Query) =>
+        query.queryHash !== hashKey(queryKey) && query.state.status === "success";
+      const isStatus = (query: Query) => query.queryKey.at(-1) === "status";
+      const all = { queryKey: resourceKey(resource) };
+      client.removeQueries({ ...all, type: "inactive", predicate: isEarlier });
+      // The page has the settings around the list of apps. Without them, the list would be loaded
+      // from the start once they are back, which would not end while the server refuses it.
+      void client.invalidateQueries({
+        ...all,
+        predicate: (query) => isStatus(query) && isEarlier(query),
+      });
+      void client.resetQueries({
+        ...all,
+        type: "active",
+        predicate: (query) => !isStatus(query) && isEarlier(query),
+      });
     }
     throw error;
   }
@@ -92,6 +100,8 @@ export const grantsQuery = (
           signal,
         ),
       ),
+    // A later answer for another filter can show that the user has lost access to some of this.
+    gcTime: 0,
     initialPageParam: null as RegistrationCursor | null,
     getNextPageParam: ({ next }) => next,
     // Not an answer about something else.
@@ -134,6 +144,7 @@ export const appQuery = (session: AuthenticatedSession, resource: string, app: s
     queryKey: [...registrationQueryKey(session, resource), "app", app],
     queryFn: (context) => readApp(context, resource, app),
     placeholderData: keepAllowed,
+    gcTime: 0,
     retry: (failures, error) => error instanceof RegistrationReviewChanged && failures < 2,
   });
 

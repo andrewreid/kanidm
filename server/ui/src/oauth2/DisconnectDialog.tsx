@@ -47,7 +47,13 @@ export function DisconnectDialog({
   /** Null if it has none. */
   appName: string | null;
   /** What the page behind this shows, and when the browser got it. Null if that isn't known. */
-  page: { review: Pick<RegistrationReview, "grants" | "open" | "canRevoke">; at: number } | null;
+  page: {
+    review: Pick<RegistrationReview, "open" | "canRevoke"> & {
+      /** Null if the server gave different answers. */
+      grants: Grant[] | null;
+    };
+    at: number;
+  } | null;
   onClose: () => void;
 }) {
   const { t } = useTranslation();
@@ -87,10 +93,15 @@ export function DisconnectDialog({
     isOtherNow.current ||= isOther;
   }, [isOther]);
   // What was sent changes the approvals, but not who they are of.
-  const isGone = review !== undefined && now !== null && !includes(now.grants, review.open);
+  const isGone = review !== undefined && !!now?.grants && !includes(now.grants, review.open);
+  // Nor is it shown again if the user unlocks editing or gets the access back.
+  const [isConcealed, setConcealed] = useState(false);
+  if (sent && (isLocked || isGone) && !isConcealed) {
+    setConcealed(true);
+  }
   const isStale = isGone || isRetired || (isOther && !sent);
   // What was sent goes on, but it's not for the user to see any more.
-  const isListed = canConfirm && !isLocked && !isStale;
+  const isListed = canConfirm && !isLocked && !isStale && !isConcealed;
 
   const disconnect = async () => {
     // This is for the types: until then there is no button.
