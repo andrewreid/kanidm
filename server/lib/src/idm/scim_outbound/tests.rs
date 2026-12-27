@@ -894,7 +894,7 @@ fn uuid_placeholder_is_alias_only() {
 }
 
 #[test]
-fn uuid_alias_validation_counts_the_canonical_uuid_length() {
+fn uuid_alias_validation_requires_managed_aliases_and_counts_canonical_length() {
     let mut rule = RuleConfig {
         name: None,
         sources: BTreeSet::new(),
@@ -908,7 +908,13 @@ fn uuid_alias_validation_counts_the_canonical_uuid_length() {
         )]),
         retired: false,
     };
-    let dest = destination();
+    let mut dest = destination();
+    dest.policy.email_mode = EmailMode::Contacts;
+    assert_eq!(
+        mapping::validate(&rule, &dest.policy),
+        Err(Issue::InvalidAlias)
+    );
+    dest.policy.email_mode = EmailMode::ManagedAliases;
     assert_eq!(mapping::validate(&rule, &dest.policy), Ok(()));
     rule.aliases.get_mut(&STAFF_GROUP).unwrap().value =
         Mapping::Template(format!("{}{{uuid}}@example.org", "x".repeat(29)));
