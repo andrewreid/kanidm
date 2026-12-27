@@ -16,6 +16,13 @@ pub struct User {
     pub etag: Option<String>,
 }
 
+impl User {
+    /// Whether the same User is known to have been suspended, activated or renamed since this.
+    pub fn is_changed(&self, now: &User) -> bool {
+        now.active.is_some() && (now.active != self.active || now.login != self.login)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Lookup {
     pub complete: bool,
@@ -171,9 +178,9 @@ pub struct Assignment {
     /// satisfies removal but does not attribute the suspension to this writer.
     #[serde(default)]
     pub inactive_observed_at: Option<u64>,
-    /// When a linked read showed that somebody else suspended or activated the User.
+    /// When a linked read showed that somebody else suspended, activated or renamed the User.
     #[serde(default)]
-    pub activation_observed_at: Option<u64>,
+    pub change_observed_at: Option<u64>,
     /// Only values actually provisioned. A matching observed alias is not proof.
     #[serde(deserialize_with = "managed_aliases")]
     pub managed_aliases: BTreeMap<Uuid, String>,
@@ -239,7 +246,7 @@ impl Assignment {
             .find(|attempt| matches!(attempt.outcome, Outcome::Confirmed(_)))
             .and_then(|attempt| attempt.observed_at);
         self.inactive_observed_at
-            .max(self.activation_observed_at)
+            .max(self.change_observed_at)
             .max(confirmed)
     }
 
@@ -985,11 +992,11 @@ impl Config {
         next.save(tx)
     }
 
-    /// Somebody else suspended or activated the User. Record only that, because nothing here may
-    /// activate it. The attempts stay as they are, so this also counts if a change is held or if
+    /// Somebody else suspended, activated or renamed the User. Record only that, because nothing
+    /// here may activate it or give up its login. The attempts stay as they are, so this also counts if a change is held or if
     /// the provider got another address since. A suspension that somebody undid is due again.
     /// Returns the assignment as it was if the read doesn't prove it.
-    pub fn observe_activation(
+    pub fn observe_change(
         &self,
         tx: &mut QueryServerWriteTransaction,
         row: &Assignment,
@@ -1000,10 +1007,10 @@ impl Config {
         self.check_current(tx)?;
         row.check_current(tx)?;
         let mut next = row.clone();
-        let (Some(confirmed), Some(active)) = (&mut next.confirmed, read.user.active) else {
+        let (Some(confirmed), Some(active)) = (&row.confirmed, read.user.active) else {
             return Ok(next);
         };
-        if confirmed.active == Some(active)
+        if !confirmed.is_changed(&read.user)
             || row.destination != self.id
             || evaluation.destination != self.id
             || evaluation.person != row.person
@@ -1014,8 +1021,8 @@ impl Config {
         {
             return Ok(next);
         }
-        confirmed.active = Some(active);
-        next.activation_observed_at = Some(read.observed_at);
+        next.confirmed = Some(read.user.clone());
+        next.change_observed_at = Some(read.observed_at);
         if active {
             next.inactive_observed_at = None;
             if row.desired == Desired::Suspended
@@ -1266,7 +1273,7 @@ impl Config {
                 attempts: Vec::new(),
                 confirmed: None,
                 inactive_observed_at: None,
-                activation_observed_at: None,
+                change_observed_at: None,
                 managed_aliases: BTreeMap::new(),
             },
         };

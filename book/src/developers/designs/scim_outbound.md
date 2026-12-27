@@ -134,7 +134,8 @@ routing or disclosure of directory data to that destination.
 At domain level 1.14, `system_admins` and `idm_admins` hold every destination permission, as they do for OAuth2
 clients. The permissions make no person or group visible. A rule still accepts only sources that the caller can see, so
 the default `admin` account can configure a destination but cannot add a person. `idm_admin` can do both. To separate
-these duties, change the receivers of the outbound SCIM access control profiles.
+these duties, change the receivers of the outbound SCIM access control profiles. As with other built-in profiles, a
+migration that sets them again also restores these defaults, so check them after an upgrade.
 
 ### Destination policy API handoff
 

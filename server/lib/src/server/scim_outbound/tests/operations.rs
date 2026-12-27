@@ -989,6 +989,17 @@ async fn activation_in_the_application_is_always_counted(server: &QueryServer) {
     };
     assert!(issues.contains(&Issue::DisputedLogin));
     check(0, 0).await;
+    // Nobody is told to turn the account back on before that is resolved.
+    let mut tx = lab.server.read().await.unwrap();
+    let query = Query::Explain { person: SAM };
+    let now = duration_from_epoch_now();
+    let Ok(Reply::Explanation(Some(rows))) = admin::query(&mut tx, &actor, DEST, query, now) else {
+        panic!("Expected an assignment explanation")
+    };
+    drop(tx);
+    let staff = rows.iter().find(|row| row.assignment == STAFF_ID).unwrap();
+    assert_eq!(staff.action, kanidm_proto::scim_outbound::Action::Hold);
+    assert!(staff.issues.contains(&Issue::DisputedLogin));
     let seen = lab.row(STAFF_ID).await;
     lab.pass().await;
     assert_eq!(lab.row(STAFF_ID).await, seen);

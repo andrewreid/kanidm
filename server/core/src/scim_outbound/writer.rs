@@ -717,16 +717,28 @@ impl Writer {
                 .collect::<Vec<_>>()
         });
         found.sort_by_key(|(_, _, action, _)| *action != Action::Suspend);
-        let activation: BTreeMap<_, _> = inventory
+        let users: BTreeMap<_, _> = inventory
             .iter()
             .flatten()
-            .filter_map(|user| user.active.map(|active| (user.id.as_str(), active)))
+            .map(|user| (user.id.as_str(), user))
             .collect();
         for (id, eligibility, action, issues) in found {
+            let row = snapshot.assignments.get(&id);
+            // Somebody suspended, activated or renamed the User. Read it to record that, even if
+            // it is held.
+            let is_changed = row.is_some_and(|row| {
+                row.link()
+                    .and_then(|link| users.get(link.provider_id))
+                    .zip(row.confirmed.as_ref())
+                    .is_some_and(|(user, confirmed)| confirmed.is_changed(user))
+            });
             if report.assignments.contains_key(&id) {
+                // Its approval ended, so nothing else is done.
+                if is_changed && action == Action::Hold {
+                    local(self.settle(session, id, inventory.as_deref()).await)?;
+                }
                 continue;
             }
-            let row = snapshot.assignments.get(&id);
             // Inventory alone cannot resolve an interrupted PATCH or complete
             // a create recovered after redesignation. Read the linked User.
             let intent_matches = row.is_none_or(|row| {
@@ -735,16 +747,10 @@ impl Writer {
                         && (row.desired == Desired::Suspended)
                             == (eligibility == Eligibility::ConfirmedRemoval))
             });
-            // Somebody suspended or activated the User. Read it to record that, even if it is held.
-            let is_toggled = row.and_then(Assignment::link).is_some_and(|link| {
-                activation
-                    .get(link.provider_id)
-                    .is_some_and(|active| *active == row.is_some_and(Assignment::is_suspended))
-            });
             let status = match action {
-                Action::NoChange if intent_matches && !is_toggled => Status::Settled,
-                Action::Hold if !is_toggled => Status::Held(Hold::Issues(issues)),
-                Action::PendingReinstatement if !is_toggled => {
+                Action::NoChange if intent_matches && !is_changed => Status::Settled,
+                Action::Hold if !is_changed => Status::Held(Hold::Issues(issues)),
+                Action::PendingReinstatement if !is_changed => {
                     Status::Held(Hold::PendingReinstatement)
                 }
                 _ => local(self.settle(session, id, inventory.as_deref()).await)?,
@@ -1105,7 +1111,7 @@ impl Writer {
                 ) if row.link().is_some() => {
                     // Whatever keeps other changes from being made, this is known.
                     let row = &match &user {
-                        Observed::User(user) => snapshot.config.observe_activation(
+                        Observed::User(user) => snapshot.config.observe_change(
                             &mut tx,
                             row,
                             &found,

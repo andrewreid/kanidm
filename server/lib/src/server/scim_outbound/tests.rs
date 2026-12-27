@@ -1109,7 +1109,7 @@ async fn suspension_without_etag_keeps_display_changes_conditional(server: &Quer
     let after = lab.row(STAFF_ID).await.unwrap();
     assert!(after.is_active());
     assert!(after.last_observed_at() >= suspended.unwrap().last_observed_at());
-    assert_eq!(after.last_observed_at(), after.activation_observed_at);
+    assert_eq!(after.last_observed_at(), after.change_observed_at);
     assert_eq!(after.attempts, before.attempts);
     assert_eq!(after.completed_revision, before.completed_revision);
     assert_eq!(lab.forwarded("PATCH"), 0);
@@ -1784,6 +1784,34 @@ async fn revalidate_after_intent_before_dispatch(server: &QueryServer) {
     assert_eq!(row.attempts.len(), 1);
     assert_eq!(row.attempts[0].outcome, Outcome::NotSent);
     assert_eq!((lab.forwarded("POST"), lab.count(STAFF_ID)), (0, 0));
+}
+
+/// An account whose approval ended is only read, as long as another one needs an inventory.
+#[qs_test]
+async fn account_without_approval_is_counted_but_not_changed(server: &QueryServer) {
+    let lab = Lab::start(server, Behaviour::default()).await;
+    lab.pass().await;
+    let before = lab.row(CONSULTING_ID).await.unwrap();
+    let id = before.link().unwrap().provider_id.to_owned();
+    let mut tx = write(server).await;
+    grant(&mut tx, &READ.replace("scimoutboundgroup", ""), WRITE);
+    tx.commit().unwrap();
+    let held = Status::Held(Hold::Issues(vec![Issue::UnknownScope]));
+    for is_active in [false, true] {
+        if is_active {
+            lab.fixture.reactivate(&id);
+        } else {
+            lab.fixture.hold(&id);
+        }
+        let result = lab.pass().await;
+        assert_eq!(result[&STAFF_ID], Status::Settled);
+        assert_eq!(result[&CONSULTING_ID], held);
+        let row = lab.row(CONSULTING_ID).await.unwrap();
+        assert_eq!(row.is_active(), is_active);
+        assert_eq!(row.attempts, before.attempts);
+        assert_eq!(row.completed_revision, before.completed_revision);
+    }
+    assert_eq!(lab.forwarded("PATCH"), 0);
 }
 
 #[qs_test]
