@@ -1,5 +1,5 @@
 import { useNavigate } from "@tanstack/react-router";
-import { useQuery } from "@tanstack/react-query";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { CheckIcon } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -377,7 +377,8 @@ function HeldCard({ state, count }: { state: DestinationState; count: number }) 
           <HeldRow
             key={assignment}
             destination={status.destination}
-            revision={status.revision}
+            // The reason can change with each report of the server that sends the changes.
+            report={`${status.revision} ${status.health?.seen_at}`}
             app={app}
             person={person}
             rule={rule}
@@ -407,7 +408,7 @@ function HeldCard({ state, count }: { state: DestinationState; count: number }) 
 
 function HeldRow({
   destination,
-  revision,
+  report,
   app,
   person,
   rule,
@@ -416,7 +417,7 @@ function HeldRow({
   onRetry,
 }: {
   destination: string;
-  revision: string;
+  report: string;
   app: string;
   person: string;
   rule: string | null;
@@ -430,8 +431,9 @@ function HeldRow({
   const entry = useEntries([person]).get(person);
   const name = entry ? entryTitle(entry) : person;
   const { data, isPending: isLoading } = useQuery({
-    queryKey: [...ENTRIES_KEY, "provisioningReason", destination, revision, person],
+    queryKey: [...ENTRIES_KEY, "provisioningReason", destination, report, person],
     queryFn: () => explain(destination, person),
+    placeholderData: keepPreviousData,
     retry: false,
   });
   const found = data?.find((other) => other.rule === rule);

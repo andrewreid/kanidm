@@ -1030,7 +1030,7 @@
     "becauseGroup": "Because of the group {{group}}.",
     "blockedBusy": "The server is busy with this destination. Try again in a moment.",
     "blockedElsewhere": "Another server sends the changes. Open this page there.",
-    "blockedHeld": "It still needs attention. The reason is in the overview.",
+    "blockedHeld": "It still needs attention. The reason is in the overview, or under Check a person.",
     "blockedNotRunning": "This server doesn't send changes at all. Whoever runs it has to turn that on first.",
     "blockedOff": "{{app}} is turned off.",
     "blockedPaused": "{{app}} is paused.",

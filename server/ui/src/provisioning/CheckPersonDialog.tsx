@@ -172,8 +172,12 @@ function Accounts({
           const { primary_difference: renamed } = account;
           return {
             key: account.assignment,
-            // An account keeps the username that it got.
-            title: (renamed === null ? accountName(rule, person) : undefined) ?? name,
+            // An account keeps the username that it got, and the answer only says whether that is
+            // still the one of the rule for somebody who qualifies.
+            title:
+              (renamed === null && account.eligibility === "Assigned"
+                ? accountName(rule, person)
+                : undefined) ?? name,
             text: [
               t("provisioning.byRule", { rule: titleOf({ ...rule, uuid: account.rule }) }),
               reason(account.paths),

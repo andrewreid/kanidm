@@ -477,6 +477,30 @@ test.describe("overview", () => {
     ]);
   });
 
+  test("follows the reason, and names nobody's account from a later rule", async ({
+    page,
+    api,
+  }) => {
+    const mail = api.directory.provisioning.get("Mail");
+    mail.held = [{ person: DAVE.id, rule: STAFF_RULE, issues: [], action: "PendingReinstatement" }];
+    mail.health!.held = 1;
+    await page.goto(pathOf(MAIL));
+    await expect(main(page)).toContainText("Find out why first.");
+    mail.held[0] = { person: DAVE.id, rule: STAFF_RULE, issues: ["DisputedLogin"], action: "Hold" };
+    mail.health!.seen_at! += 60;
+    await reload(page);
+    await expect(main(page)).not.toContainText("Find out why first.");
+    // The account can have a username from before the rule changed.
+    mail.held = [{ person: DAVE.id, rule: STAFF_RULE, issues: [], action: "Suspend" }];
+    mail.health!.held = 0;
+    mail.rules[STAFF_RULE]!.sources = [];
+    await reload(page);
+    await button(page, "Check a person").click();
+    await field(page, "Person").fill("dave");
+    await inDialog(page, "Check").click();
+    await expect(dialog(page).getByRole("listitem")).toContainText(/^Dave SmithRule Staff\./);
+  });
+
   test("asks about a few of them at a time", async ({ page, api }) => {
     const mail = api.directory.provisioning.get("Mail");
     const people = Array.from({ length: 25 }, (_, number) =>
