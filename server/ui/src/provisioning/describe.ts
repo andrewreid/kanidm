@@ -142,6 +142,9 @@ const TRANSFORMS: Record<string, (value: string) => string> = {
   remove_whitespace: (value) => value.replaceAll(/\s/g, ""),
 };
 
+const applyAll = (value: string, transforms: string[]): string =>
+  transforms.reduce((result, key) => TRANSFORMS[key]?.(result) ?? result, value);
+
 /** What a pattern makes of these values, or null if it needs one that isn't there. */
 export function fill(
   pattern: string,
@@ -152,7 +155,7 @@ export function fill(
     const [name, ...transforms] = expression.split("|");
     const value = name === "name" ? values.name : name === "displayname" && values.displayname;
     isComplete &&= Boolean(value);
-    return transforms.reduce((result, key) => TRANSFORMS[key]?.(result) ?? result, value || "");
+    return applyAll(value || "", transforms);
   });
   return isComplete ? text : null;
 }
@@ -163,6 +166,7 @@ export type PatternProblem =
         | "empty"
         | "braces"
         | "email"
+        | "long"
         | "domain"
         | "noDomain"
         | "control"
@@ -174,14 +178,18 @@ export type PatternProblem =
 const isAllowed = (address: string, domains: string[]) =>
   domains.some((domain) => address.toLowerCase().endsWith(`@${domain.toLowerCase()}`));
 
+/** The same with the values that the server checks a pattern with, which are nobody's. */
 const patternSample = (pattern: string): string =>
-  pattern.replaceAll(VALUE, (value) => (value === UUID_TOKEN ? SAMPLE_UUID : "sample"));
+  pattern.replaceAll(VALUE, (value, expression: string) =>
+    applyAll(value === UUID_TOKEN ? SAMPLE_UUID : "sample", expression.split("|").slice(1)),
+  );
 
-/** A valid UUID alias with synthetic values for every field. */
+/** Whether an address tells everybody who sees it a person's UUID. */
+export const hasUuid = (pattern: string): boolean => pattern.includes(UUID_TOKEN);
+
+/** An example of an address with a UUID, or null if there is no UUID or the address isn't valid. */
 export const uuidAddressExample = (pattern: string, policy: AddressPolicy): string | null =>
-  pattern.includes(UUID_TOKEN) && !patternProblem(pattern, "address", policy)
-    ? patternSample(pattern)
-    : null;
+  hasUuid(pattern) && !patternProblem(pattern, "address", policy) ? patternSample(pattern) : null;
 
 /** Why the server would not accept a pattern, or null if it would. */
 export function patternProblem(
@@ -223,7 +231,13 @@ export function patternProblem(
   }
   const local = sample.slice(0, sample.lastIndexOf("@"));
   const hasOddDots = local.startsWith(".") || local.endsWith(".") || local.includes("..");
-  if (!EMAIL.test(sample) || hasOddDots || local.length > 64 || sample.length > 254) {
+  if (!EMAIL.test(sample) || hasOddDots) {
+    return { problem: "email" };
+  }
+  if (local.length > 64) {
+    return { problem: "long" };
+  }
+  if (sample.length > 254) {
     return { problem: "email" };
   }
   if (allowsNoDomain(policy)) {
