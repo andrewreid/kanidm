@@ -932,7 +932,8 @@ impl Config {
     /// An earlier writer's confirmed create can establish a link, but it
     /// cannot complete the new configuration. Require a current evaluation
     /// and a fresh read by opaque ID before marking the present intent done.
-    /// Never turn a still-outstanding operation into a success here.
+    /// Never turn a still-outstanding operation into a success here. A settled one
+    /// may be from before an endpoint change, because the read alone is the evidence.
     pub fn observe_present(
         &self,
         tx: &mut QueryServerWriteTransaction,
@@ -961,7 +962,6 @@ impl Config {
             || evaluation.eligibility != Eligibility::Assigned
             || evaluation.action != Action::NoChange
             || !evaluation.issues.is_empty()
-            || last.endpoint != self.endpoint
             || last.outcome.outstanding()
             || evaluation.login.as_ref() != Some(login)
             || evaluation.create_display_name() != *display_name
@@ -985,10 +985,10 @@ impl Config {
         next.save(tx)
     }
 
-    /// Somebody else suspended the User of a person who still qualifies, or activated it again.
-    /// Record only that, because nothing here may activate the User. The intent and its attempts
-    /// stay as they are, so this also counts if another change is held or if the provider got
-    /// another address since. Returns the assignment as it was if the read doesn't prove it.
+    /// Somebody else suspended or activated the User. Record only that, because nothing here may
+    /// activate it. The attempts stay as they are, so this also counts if a change is held or if
+    /// the provider got another address since. A suspension that somebody undid is due again.
+    /// Returns the assignment as it was if the read doesn't prove it.
     pub fn observe_activation(
         &self,
         tx: &mut QueryServerWriteTransaction,
@@ -1008,7 +1008,6 @@ impl Config {
             || evaluation.destination != self.id
             || evaluation.person != row.person
             || evaluation.rule != row.rule
-            || evaluation.eligibility != Eligibility::Assigned
             || row
                 .check_linked_read(read.observed_at, &read.user, active, now)
                 .is_err()
@@ -1019,6 +1018,12 @@ impl Config {
         next.activation_observed_at = Some(read.observed_at);
         if active {
             next.inactive_observed_at = None;
+            if row.desired == Desired::Suspended
+                && evaluation.eligibility == Eligibility::ConfirmedRemoval
+            {
+                next.completed_revision = None;
+                next.suspension_due_at.get_or_insert(now);
+            }
         }
         next.save(tx)?;
         Ok(next)

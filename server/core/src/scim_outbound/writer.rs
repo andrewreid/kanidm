@@ -717,6 +717,11 @@ impl Writer {
                 .collect::<Vec<_>>()
         });
         found.sort_by_key(|(_, _, action, _)| *action != Action::Suspend);
+        let activation: BTreeMap<_, _> = inventory
+            .iter()
+            .flatten()
+            .filter_map(|user| user.active.map(|active| (user.id.as_str(), active)))
+            .collect();
         for (id, eligibility, action, issues) in found {
             if report.assignments.contains_key(&id) {
                 continue;
@@ -728,14 +733,18 @@ impl Writer {
                 row.link().is_none()
                     || (row.completed_revision == Some(row.revision)
                         && (row.desired == Desired::Suspended)
-                            == (eligibility == Eligibility::ConfirmedRemoval)
-                        // Somebody activated the User again.
-                        && !(eligibility == Eligibility::Assigned && row.is_suspended()))
+                            == (eligibility == Eligibility::ConfirmedRemoval))
+            });
+            // Somebody suspended or activated the User. Read it to record that, even if it is held.
+            let is_toggled = row.and_then(Assignment::link).is_some_and(|link| {
+                activation
+                    .get(link.provider_id)
+                    .is_some_and(|active| *active == row.is_some_and(Assignment::is_suspended))
             });
             let status = match action {
-                Action::NoChange if intent_matches => Status::Settled,
-                Action::Hold => Status::Held(Hold::Issues(issues)),
-                Action::PendingReinstatement if row.is_some_and(Assignment::is_suspended) => {
+                Action::NoChange if intent_matches && !is_toggled => Status::Settled,
+                Action::Hold if !is_toggled => Status::Held(Hold::Issues(issues)),
+                Action::PendingReinstatement if !is_toggled => {
                     Status::Held(Hold::PendingReinstatement)
                 }
                 _ => local(self.settle(session, id, inventory.as_deref()).await)?,
@@ -1094,6 +1103,20 @@ impl Writer {
                     },
                     Some(row),
                 ) if row.link().is_some() => {
+                    // Whatever keeps other changes from being made, this is known.
+                    let row = &match &user {
+                        Observed::User(user) => snapshot.config.observe_activation(
+                            &mut tx,
+                            row,
+                            &found,
+                            &LinkedRead {
+                                observed_at: at,
+                                user: user.clone(),
+                            },
+                            now.as_secs(),
+                        )?,
+                        _ => row.clone(),
+                    };
                     if !aliases_compatible && found.eligibility == Eligibility::Assigned {
                         return Ok(held(Hold::Issues(vec![Issue::IncompleteProvider])));
                     }
@@ -1436,14 +1459,6 @@ fn prepare_change(
             let outcome = Outcome::Confirmed(user.clone());
             row = row.record(tx, last.correlation_id, read_at, outcome)?;
         }
-    }
-
-    if let (Eligibility::Assigned, Some(user)) = (&found.eligibility, user) {
-        let read = LinkedRead {
-            observed_at: read_at,
-            user: user.clone(),
-        };
-        row = config.observe_activation(tx, &row, &found, &read, now_seconds())?;
     }
 
     // Persist what is wanted, even if it can't be sent.

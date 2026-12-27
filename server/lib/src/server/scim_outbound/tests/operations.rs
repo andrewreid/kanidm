@@ -942,6 +942,91 @@ async fn drain_survives_a_failed_local_write(server: &QueryServer) {
     assert!(lab.proxy.events().is_empty());
 }
 
+/// The same application gets another address.
+async fn move_endpoint(lab: &Lab) -> FaultProxy {
+    lab.writer.drain(DEST).await.unwrap();
+    let certificate = lab.ca.certificate_path();
+    let moved = FaultProxy::start(&lab.ca, lab.fixture.credential(), Some(&certificate)).await;
+    let credential = moved.credential();
+    let mut tx = write(&lab.server).await;
+    change(&mut tx, Change::Endpoint(credential.endpoint().clone()));
+    let token = credential.expose().to_string();
+    change(&mut tx, Change::Credential(Some(token)));
+    tx.commit().unwrap();
+    lab.designate_and_activate().await;
+    moved
+}
+
+/// The numbers of the status follow what somebody does in the application, no matter what the
+/// writer can do about it.
+#[qs_test]
+async fn activation_in_the_application_is_always_counted(server: &QueryServer) {
+    use kanidm_proto::scim_outbound::Issue;
+
+    let lab = Lab::start(server, Behaviour::default()).await;
+    let actor = lab.operator().await;
+    let check = async |active: usize, pending: usize| {
+        let status = lab.status(&actor).await;
+        assert_eq!(
+            (status.active_people, status.pending_suspensions),
+            (active, pending)
+        );
+    };
+    lab.only_staff().await;
+    assert_eq!(lab.pass().await[&STAFF_ID], Status::Settled);
+    check(1, 0).await;
+    let created = lab.row(STAFF_ID).await.unwrap();
+    let id = created.link().unwrap().provider_id.to_owned();
+    let login = created.link().unwrap().confirmed_login.to_owned();
+
+    // The account waits for somebody, because its username changed too.
+    let assignment = STAFF_ID.to_string();
+    lab.fixture
+        .rename(&id, "other@example.org", Some(&assignment));
+    lab.fixture.hold(&id);
+    let Status::Held(Hold::Issues(issues)) = &lab.pass().await[&STAFF_ID] else {
+        panic!("Expected a disputed login")
+    };
+    assert!(issues.contains(&Issue::DisputedLogin));
+    check(0, 0).await;
+    let seen = lab.row(STAFF_ID).await;
+    lab.pass().await;
+    assert_eq!(lab.row(STAFF_ID).await, seen);
+    lab.fixture.reactivate(&id);
+    lab.pass().await;
+    check(1, 0).await;
+    lab.fixture.rename(&id, &login, Some(&assignment));
+    assert_eq!(lab.pass().await[&STAFF_ID], Status::Settled);
+    assert_eq!(lab.forwarded("PATCH"), 0);
+
+    // Somebody undoes a suspension, and it can't be repeated at once.
+    lab.leave_staff().await;
+    assert_eq!(lab.pass().await[&STAFF_ID], Status::Settled);
+    check(0, 0).await;
+    lab.fixture.reactivate(&id);
+    lab.proxy.inject(Fault::FailUpdate);
+    assert_eq!(lab.pass().await[&STAFF_ID], OUTSTANDING);
+    check(1, 1).await;
+    assert_eq!(lab.pass().await[&STAFF_ID], Status::Settled);
+    check(0, 0).await;
+
+    // The application gets another address, and the person an account again.
+    let moved = move_endpoint(&lab).await;
+    lab.modify(STAFF_GROUP, m_pres(Attribute::Member, &Value::ReferN(SAM)))
+        .await;
+    assert_eq!(
+        lab.pass().await[&STAFF_ID],
+        Status::Held(Hold::PendingReinstatement)
+    );
+    lab.fixture.reactivate(&id);
+    assert_eq!(lab.pass().await[&STAFF_ID], Status::Settled);
+    check(1, 0).await;
+    let done = lab.row(STAFF_ID).await.unwrap();
+    assert_eq!(done.completed_revision, Some(done.revision));
+    let reads = |event: &proxy::Event| event.method.as_deref() == Some("GET");
+    assert!(moved.events().iter().all(reads));
+}
+
 #[qs_test]
 async fn explanation_says_what_a_linked_account_needs(server: &QueryServer) {
     use kanidm_proto::scim_outbound::{Action, Issue};
@@ -1013,16 +1098,7 @@ async fn explanation_says_what_a_linked_account_needs(server: &QueryServer) {
     // The same application gets another address while the account is suspended there.
     lab.fixture.hold(&id);
     assert_eq!(lab.pass().await[&STAFF_ID], held);
-    lab.writer.drain(DEST).await.unwrap();
-    let certificate = lab.ca.certificate_path();
-    let moved = FaultProxy::start(&lab.ca, lab.fixture.credential(), Some(&certificate)).await;
-    let credential = moved.credential();
-    let mut tx = write(server).await;
-    change(&mut tx, Change::Endpoint(credential.endpoint().clone()));
-    let token = credential.expose().to_string();
-    change(&mut tx, Change::Credential(Some(token)));
-    tx.commit().unwrap();
-    lab.designate_and_activate().await;
+    let moved = move_endpoint(&lab).await;
     assert_eq!(lab.pass().await[&STAFF_ID], held);
     check(Action::PendingReinstatement, 0).await;
     lab.fixture.reactivate(&id);
