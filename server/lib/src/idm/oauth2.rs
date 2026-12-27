@@ -9020,17 +9020,27 @@ mod tests {
         account: Uuid,
         api_token: JwsCompact,
         api_token_id: Uuid,
-        /// Access tokens are encrypted with the openid scope, and signed without it.
+        /// Access tokens are encrypted with the openid scope. Without it they are signed, because
+        /// the client has RFC 9068 tokens enabled.
         scope: &'static str,
     }
 
     impl ExchangeAccount {
         async fn setup(idms: &IdmServer, expiry: Option<Duration>, ct: Duration) -> Self {
-            let (secret, _uat, _ident, _) =
+            let (secret, _uat, _ident, rs_uuid) =
                 setup_oauth2_resource_server_basic(idms, ct, true, false).await;
             let account = Uuid::new_v4();
 
             let mut txn = idms.proxy_write(ct).await.unwrap();
+            txn.qs_write
+                .internal_modify_uuid(
+                    rs_uuid,
+                    &ModifyList::new_purge_and_set(
+                        Attribute::OAuth2RFC9068Tokens,
+                        Value::new_bool(true),
+                    ),
+                )
+                .unwrap();
             txn.qs_write
                 .internal_create(vec![entry_init!(
                     (Attribute::Class, EntryClass::Object.to_value()),
@@ -9376,6 +9386,7 @@ mod tests {
                         nonce: None,
                         account_uuid: sa.account,
                         dynamic: None,
+                        resource: None,
                     },
                 )
                 .unwrap();
