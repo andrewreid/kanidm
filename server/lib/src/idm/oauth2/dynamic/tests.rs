@@ -307,6 +307,7 @@ fn manual_sessions_keep_their_stored_format() {
     };
     let dynamic = OAuth2Session {
         dynamic: Some(Box::new(OAuth2DynamicGrant {
+            resource: None,
             profile: None,
             binding: None,
             eligibility: Some(BTreeMap::from([(SAM, Cid::new(SAM, HOUR))])),
@@ -377,9 +378,8 @@ fn manual_sessions_keep_their_stored_format() {
     );
 }
 
-/// This is the state of every release.
-#[idm_test(oauth2_dcr_test_fixture = true)]
-async fn unavailable_without_the_schema(idms: &IdmServer, _delayed: &mut IdmServerDelayed) {
+#[idm_test(domain_level = crate::constants::DOMAIN_LEVEL_1_13)]
+async fn unavailable_on_domain_level_1_13(idms: &IdmServer, _delayed: &mut IdmServerDelayed) {
     let ct = duration_from_epoch_now();
     let mut tx = idms.proxy_write(ct).await.unwrap();
     tx.qs_write
@@ -663,30 +663,43 @@ async fn resource_indicators_are_denied_without_spending_grants(
             .active
     );
 
-    // A manually configured client continues ignoring the same extra fields.
+    // Manually configured clients also reject an ungranted target, while the
+    // original no-resource exchange and refresh retain the legacy audience.
     let mut manual = manual_code(idms, &logins.sam, ct).await;
     let GrantTypeReq::AuthorizationCode { resource, .. } = &mut manual else {
         unreachable!()
     };
     *resource = vec![String::new(), "not a URI#fragment".to_string()];
+    reject_target_and_commit(idms, "service", manual, ct).await;
+    let manual = manual_code(idms, &logins.sam, ct).await;
     let first = token(idms, "service", manual, ct).await.unwrap();
+    let refresh_token = first.refresh_token.unwrap();
+    reject_target_and_commit(
+        idms,
+        "service",
+        GrantTypeReq::RefreshToken {
+            resource: vec!["imaps://mail.example.com".to_string()],
+            refresh_token: refresh_token.clone(),
+            scope: None,
+        },
+        ct,
+    )
+    .await;
     let next = token(
         idms,
         "service",
         GrantTypeReq::RefreshToken {
-            resource: vec![String::new(), "not a URI#fragment".to_string()],
-            refresh_token: first.refresh_token.unwrap(),
+            resource: Vec::new(),
+            refresh_token,
             scope: None,
         },
         ct + Duration::from_secs(2),
     )
     .await
     .unwrap();
-    assert!(
-        introspect(idms, &next, ct + Duration::from_secs(2))
-            .await
-            .active
-    );
+    let introspection = introspect(idms, &next, ct + Duration::from_secs(2)).await;
+    assert!(introspection.active);
+    assert_eq!(introspection.aud.as_deref(), Some("service"));
 }
 
 #[idm_test(oauth2_dcr_test_fixture = true)]
@@ -1113,7 +1126,7 @@ async fn browser_dynamic_consent(idms: &IdmServer, _delayed: &mut IdmServerDelay
             "unverified_label": "Mail app", "registration": registration_of(&client),
             "account": {"uuid": SAM, "spn": "sam@example.com"}, "scopes": ["email", "openid", "read"],
             "pii_scopes": ["email", "email_verified"], "background_access": true,
-            "consent_token": consent_token,
+            "resource": null, "consent_token": consent_token,
         })
     );
 
@@ -1173,6 +1186,94 @@ async fn browser_dynamic_consent(idms: &IdmServer, _delayed: &mut IdmServerDelay
             .len(),
         1
     );
+}
+
+/// The name stays what the administrator chose, so that a view can present the resource itself.
+#[idm_test(oauth2_dcr_test_fixture = true)]
+async fn browser_consent_has_the_resource(idms: &IdmServer, _delayed: &mut IdmServerDelayed) {
+    const RESOURCE: &str = "https://api.example.com/v1";
+    let ct = duration_from_epoch_now();
+    let logins = setup(idms, ct).await;
+    modify(
+        idms,
+        SERVICE,
+        Modify::Present(
+            Attribute::OAuth2RsResourceIndicators,
+            Value::ResourceIndicator(RESOURCE.to_string()),
+        ),
+        ct,
+    )
+    .await;
+    enable(idms, &logins, SERVICE, [SAM], ct).await;
+    let sam = browser(idms, &logins.sam, ct).await;
+    let client = register(idms, ct).await;
+    let pkce = PkceS256Secret::default();
+    let manual = AuthorisationRequest {
+        redirect_uri: Url::parse("https://service.example.com/cb").unwrap(),
+        ..authorisation("service", "read", &pkce)
+    };
+    for requested in [None, Some(RESOURCE)] {
+        for request in [&manual, &authorisation(&client, "read", &pkce)] {
+            let mut request = request.clone();
+            if let Some(uri) = requested {
+                request
+                    .unknown_keys
+                    .insert("resource".to_string(), uri.into());
+            }
+            let tx = AuthoriseTransaction::new(request, ct);
+            let (name, resource) = match browser_step(idms, &sam, &tx, ct).await {
+                AuthoriseStep::Consent {
+                    client_name,
+                    resource,
+                    ..
+                } => (client_name, resource),
+                AuthoriseStep::DynamicConsent {
+                    service_name,
+                    resource,
+                    ..
+                } => (service_name, resource),
+                _ => panic!("expected consent"),
+            };
+            assert_eq!(name, "service");
+            assert_eq!(resource.as_deref(), requested);
+        }
+    }
+
+    // If the resource is removed meanwhile, the next step tells the application.
+    let mut pending = Vec::new();
+    for mut request in [manual, authorisation(&client, "read", &pkce)] {
+        request
+            .unknown_keys
+            .insert("resource".to_string(), RESOURCE.into());
+        let tx = AuthoriseTransaction::new(request, ct);
+        let consent_token = match browser_step(idms, &sam, &tx, ct).await {
+            AuthoriseStep::Consent { consent_token, .. }
+            | AuthoriseStep::DynamicConsent { consent_token, .. } => consent_token,
+            _ => panic!("expected consent"),
+        };
+        pending.push((tx, consent_token));
+    }
+    modify(
+        idms,
+        SERVICE,
+        Modify::Purged(Attribute::OAuth2RsResourceIndicators),
+        ct,
+    )
+    .await;
+    for (tx, consent_token) in pending {
+        assert!(matches!(
+            browser_permit(idms, &sam, &tx, &consent_token, ct).await,
+            Err(OperationError::InvalidSessionState)
+        ));
+        let AuthoriseStep::Redirect { location } = browser_step(idms, &sam, &tx, ct).await else {
+            panic!("expected a redirect")
+        };
+        assert!(location
+            .query_pairs()
+            .any(|(name, value)| name == "error" && value == "invalid_target"));
+    }
+    let grants = list(idms, &logins.admin, None, true, None, 10, ct).await;
+    assert!(grants.grants.is_empty());
 }
 
 #[idm_test(oauth2_dcr_test_fixture = true)]
@@ -1359,6 +1460,14 @@ async fn browser_dynamic_start_window(idms: &IdmServer, _delayed: &mut IdmServer
 async fn clients_are_isolated_and_identified(idms: &IdmServer, _delayed: &mut IdmServerDelayed) {
     let ct = duration_from_epoch_now();
     let logins = setup(idms, ct).await;
+    // Exercise signed OAuth2 access tokens alongside encrypted OpenID access tokens.
+    modify(
+        idms,
+        SERVICE,
+        Modify::Present(Attribute::OAuth2RFC9068Tokens, Value::Bool(true)),
+        ct,
+    )
+    .await;
     enable(idms, &logins, SERVICE, [SAM], ct).await;
     let manual = connect_manually(idms, &logins.sam, ct).await;
     let consent_of = |entry: &EntrySealedCommitted| {
@@ -1600,7 +1709,10 @@ async fn authorisation_enforces_the_registration(
     }
 
     // The other grant types aren't available.
-    let credentials = GrantTypeReq::ClientCredentials { scope: None };
+    let credentials = GrantTypeReq::ClientCredentials {
+        resource: Vec::new(),
+        scope: None,
+    };
     assert!(matches!(
         token(idms, &client_id, credentials, ct).await,
         Err(Oauth2Error::UnauthorizedClient)
@@ -2221,6 +2333,16 @@ async fn administration_needs_authority(idms: &IdmServer, _delayed: &mut IdmServ
             .guard_oauth2_policies(&admin, std::iter::once(policy.as_ref())),
         Err(OperationError::AccessDenied)
     ));
+    let mut manual = resource_server(OTHER, "other");
+    manual.add_ava(
+        Attribute::from(oauth2_dcr::KEY_ACTION_RETAIN),
+        Value::Bool(true),
+    );
+    assert!(matches!(
+        tx.qs_write
+            .guard_oauth2_policies(&admin, std::iter::once(&manual)),
+        Err(OperationError::AccessDenied)
+    ));
     drop(tx);
 
     // Fewer scopes block a grant that has more, without ending it.
@@ -2749,7 +2871,7 @@ async fn replicate(from: &IdmServer, to: &IdmServer, ct: Duration) {
     tx.commit().unwrap();
 }
 
-/// Two replicas with the draft schema. It is only in memory, so it has to follow the refresh.
+/// Two replicas with the production schema and an explicitly reconciled synthetic import.
 async fn replicas(
     server_a: &QueryServer,
     server_b: &QueryServer,
@@ -2759,9 +2881,6 @@ async fn replicas(
     let logins = setup(&a, ct).await;
     copy_all(&a, &b, ct).await;
     recover_synthetic_fixture(&b, ct).await;
-    let mut tx = b.proxy_write(ct).await.unwrap();
-    install(&mut tx.qs_write);
-    tx.commit().unwrap();
     (a, b, logins)
 }
 
@@ -3167,8 +3286,7 @@ async fn eligibility_loss_before_grant_arrives(server_a: &QueryServer, server_b:
         assert!(is_active(server, &fresh, regained).await);
     }
 
-    // DL1.13 deliberately discards custom schema on refresh. The explicit test-only flag
-    // reinstalls this isolated fixture during reload; it never changes a production migration.
+    // Full refresh reloads the release schema and preserves the loss records.
     let refresh = b
         .proxy_read()
         .await
@@ -3177,7 +3295,6 @@ async fn eligibility_loss_before_grant_arrives(server_a: &QueryServer, server_b:
         .supplier_provide_refresh()
         .unwrap();
     let mut tx = a.proxy_write(regained).await.unwrap();
-    tx.qs_write.test_oauth2_dcr_schema = true;
     tx.qs_write.consumer_apply_refresh(refresh).unwrap();
     tx.commit().unwrap();
     recover_synthetic_fixture(&a, regained).await;
@@ -3597,9 +3714,6 @@ async fn echoed_eligibility_loss_requires_converged_consent(
     let c = replica(&server_c).await;
     copy_all(&a, &c, ct).await;
     recover_synthetic_fixture(&c, ct).await;
-    let mut tx = c.proxy_write(ct).await.unwrap();
-    install(&mut tx.qs_write);
-    tx.commit().unwrap();
     modify(&a, STAFF, join(SAM), ct).await;
     let generation = enable(&a, &logins, SERVICE, [STAFF], ct).await;
     let client = register(&a, ct).await;
@@ -3735,9 +3849,6 @@ async fn eligibility_joins_forward_indirectly_under_clock_skew(
     let c = replica(&server_c).await;
     copy_all(&a, &c, ct).await;
     recover_synthetic_fixture(&c, ct).await;
-    let mut tx = c.proxy_write(ct).await.unwrap();
-    install(&mut tx.qs_write);
-    tx.commit().unwrap();
     modify(&a, STAFF, join(SAM), ct).await;
     let generation = enable(&a, &logins, SERVICE, [STAFF], ct).await;
     let client = register(&a, ct).await;
@@ -3842,9 +3953,6 @@ async fn higher_cid_subset_cannot_hide_existing_eligibility_loss(
     let c = replica(&server_c).await;
     copy_all(&a, &c, ct).await;
     recover_synthetic_fixture(&c, ct).await;
-    let mut tx = c.proxy_write(ct).await.unwrap();
-    install(&mut tx.qs_write);
-    tx.commit().unwrap();
     modify(&a, STAFF, join(SAM), ct).await;
     let generation = enable(&a, &logins, SERVICE, [STAFF], ct).await;
     let client = register(&a, ct).await;

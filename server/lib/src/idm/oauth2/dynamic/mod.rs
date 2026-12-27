@@ -88,39 +88,54 @@ fn digest(value: &str) -> Vec<u8> {
     hasher.finalize().to_vec()
 }
 
-/// Never infer support from the domain version alone. No release installs this schema, so the
-/// feature is unavailable outside of tests. Replace this with the reviewed migration level.
+/// The domain level and the code-owned schema establish feature availability. Each parent
+/// still needs an explicit policy, and serving dynamic grants also checks the local hold.
 pub(crate) fn installed<'a>(tx: &impl QueryServerTransaction<'a>) -> bool {
+    static ATTRIBUTES: LazyLock<[SchemaAttribute; 7]> = LazyLock::new(oauth2_dcr::attributes);
+    static CLASSES: LazyLock<[SchemaClass; 2]> = LazyLock::new(oauth2_dcr::classes);
+    static ELIGIBILITY_STATE: LazyLock<Attribute> =
+        LazyLock::new(|| Attribute::from(oauth2_dcr::ELIGIBILITY_STATE));
+
+    if tx.get_domain_version() != DOMAIN_LEVEL_1_14 {
+        return false;
+    }
+
     let schema = tx.get_schema();
-    tx.oauth2_dcr_test_fixture()
-        && tx.get_domain_version() == DOMAIN_LEVEL_1_13
-        && oauth2_dcr::attributes().iter().all(|attr| {
-            schema
-                .get_attributes()
-                .get(&attr.name)
-                .is_some_and(|current| {
-                    current.uuid == attr.uuid
-                        && current.syntax == attr.syntax
-                        && current.multivalue == attr.multivalue
-                })
-        })
-        && schema
-            .get_classes()
-            .get(EntryClass::Person.as_str())
-            .is_some_and(|person| {
-                person
-                    .systemmay
-                    .contains(&Attribute::from(oauth2_dcr::ELIGIBILITY_STATE))
+    ATTRIBUTES.iter().all(|attr| {
+        schema
+            .get_attributes()
+            .get(&attr.name)
+            .is_some_and(|current| {
+                current.uuid == attr.uuid
+                    && current.syntax == attr.syntax
+                    && current.multivalue == attr.multivalue
+                    && current.unique == attr.unique
+                    && current.phantom == attr.phantom
+                    && current.sync_allowed == attr.sync_allowed
+                    && bool::from(current.replicated) == bool::from(attr.replicated)
+                    && current.indexed == attr.indexed
             })
-        && oauth2_dcr::classes().iter().all(|class| {
+    }) && schema
+        .get_classes()
+        .get(EntryClass::Person.as_str())
+        .is_some_and(|person| {
+            person.uuid == UUID_SCHEMA_CLASS_PERSON && person.systemmay.contains(&ELIGIBILITY_STATE)
+        })
+        && CLASSES.iter().all(|class| {
             schema
                 .get_classes()
                 .get(&class.name)
                 .is_some_and(|current| {
                     current.uuid == class.uuid
+                        && current.sync_allowed == class.sync_allowed
                         && current.systemmust == class.systemmust
                         && current.systemmay == class.systemmay
                         && current.systemsupplements == class.systemsupplements
+                        && current.systemexcludes == class.systemexcludes
+                        && current.must == class.must
+                        && current.may == class.may
+                        && current.supplements == class.supplements
+                        && current.excludes == class.excludes
                 })
         })
 }
@@ -594,6 +609,8 @@ impl Client {
 #[derive(Serialize, Deserialize)]
 struct Consent {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    resource: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     profile: Option<OAuth2DynamicProfile>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     code_proof: Option<CodeProof>,
@@ -669,6 +686,8 @@ impl Consent {
 #[derive(Serialize, Deserialize)]
 struct Code {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    resource: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     profile: Option<OAuth2DynamicProfile>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     code_proof: Option<CodeProof>,
@@ -692,6 +711,8 @@ struct Code {
 /// An access token for a dynamic client. The exact client ID can't be recovered from the grant.
 #[derive(Serialize, Deserialize, Debug)]
 pub(crate) struct DynamicAccess {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) resource: Option<String>,
     pub client_id: String,
     pub scopes: BTreeSet<String>,
     pub session_id: Uuid,
@@ -706,6 +727,8 @@ pub(crate) struct DynamicAccess {
 
 #[derive(Serialize, Deserialize, Debug)]
 pub(crate) struct DynamicRefresh {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) resource: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) profile: Option<OAuth2DynamicProfile>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1120,7 +1143,13 @@ impl IdmServerProxyReadTransaction<'_> {
             &token.client_id,
             ct,
         )
-        .map(|live| live.filter(|live| !live.grant.pending))
+        .map(|live| {
+            live.filter(|live| {
+                !live.grant.pending
+                    && live.grant.resource == token.resource
+                    && o2rs.permits_resource(token.resource.as_deref())
+            })
+        })
         .map_err(serving_oauth_error)
     }
 
@@ -1150,7 +1179,7 @@ impl IdmServerProxyReadTransaction<'_> {
             exp: Some(token.exp),
             nbf: Some(token.nbf),
             sub: Some(token.uuid.to_string()),
-            aud: Some(o2rs.name.clone()),
+            aud: Some(token.resource.unwrap_or_else(|| o2rs.name.clone())),
             iss: Some(o2rs.iss.to_string()),
             jti: token.session_id,
         })
@@ -1165,6 +1194,9 @@ impl IdmServerProxyReadTransaction<'_> {
         let live = self
             .live_access(o2rs, &token, ct)?
             .ok_or(Oauth2Error::InvalidToken)?;
+        if !o2rs.accepts_userinfo_audience(token.resource.as_deref()) {
+            return Err(Oauth2Error::InvalidToken);
+        }
         if !token.scopes.contains(OAUTH2_SCOPE_OPENID) {
             return Err(Oauth2Error::InsufficientScope);
         }
@@ -1361,6 +1393,7 @@ impl DynamicClient {
         ident: &Identity,
         auth_req: &AuthorisationRequest,
         code_challenge: Option<Vec<u8>>,
+        resource: Option<&str>,
         response_mode: SupportedResponseMode,
         consent_key: &JweA256KWEncipher,
         transaction: Option<Uuid>,
@@ -1403,6 +1436,7 @@ impl DynamicClient {
         }
 
         let consent = Consent {
+            resource: resource.map(str::to_owned),
             profile: client.profile(),
             code_proof: client.code_proof,
             issuer: o2rs.iss.clone(),
@@ -1433,6 +1467,7 @@ impl DynamicClient {
         Ok(AuthoriseResponse::DynamicConsentRequested {
             background_access: client.registration.profile != Some(DynamicProfile::Interactive),
             service_name: o2rs.displayname.clone(),
+            resource: resource.map(str::to_string),
             unverified_label: client.registration.label.clone(),
             registration: client.registration.registration,
             account,
@@ -1487,6 +1522,14 @@ impl IdmServerProxyWriteTransaction<'_> {
             .filter(|o2rs| o2rs.iss == consent.issuer)
             .cloned()
             .ok_or(OperationError::InvalidRequestState)?;
+        if !o2rs.permits_resource(consent.resource.as_deref()) {
+            // The next step of a browser transaction tells the application.
+            return Err(if transaction.is_some() {
+                OperationError::InvalidSessionState
+            } else {
+                OperationError::InvalidRequestState
+            });
+        }
         let person = ident.get_user_entry().ok_or(OperationError::AccessDenied)?;
         client
             .check_scopes(&o2rs, &person, &consent.scopes)
@@ -1537,6 +1580,7 @@ impl IdmServerProxyWriteTransaction<'_> {
             return Err(OperationError::InvalidRequestState);
         }
         let code = JweBuilder::into_json(&Code {
+            resource: consent.resource.clone(),
             profile: consent.profile,
             code_proof: consent.code_proof,
             approval_process: self.oauth2_approval_process,
@@ -1565,6 +1609,7 @@ impl IdmServerProxyWriteTransaction<'_> {
             issued_at: now,
             rs_uuid: o2rs.uuid,
             dynamic: Some(Box::new(OAuth2DynamicGrant {
+                resource: consent.resource,
                 profile: client.profile(),
                 eligibility: Some(eligibility),
                 binding,
@@ -1700,11 +1745,6 @@ impl Client {
         request: &'r GrantTypeReq,
         ct: Duration,
     ) -> Result<(GrantRoute, LiveGrant, TokenProof<'r>), Oauth2Error> {
-        // Also covers internal proof-bound entry points: until audience policy
-        // is explicit, no target can be selected by a code or refresh request.
-        if !request.resource_indicators().is_empty() {
-            return Err(Oauth2Error::InvalidTarget);
-        }
         if self.registration.profile == Some(DynamicProfile::Interactive)
             && matches!(request, GrantTypeReq::RefreshToken { .. })
         {
@@ -1749,12 +1789,15 @@ impl Client {
                 TokenProof::Code(code) => {
                     self.evidence_matches(code.profile)
                         && code.binding == live.grant.binding
+                        && code.resource == live.grant.resource
                         && code_proof_valid(code.profile, code.code_proof, code.binding, true)
                         && (self.registration.dpop_bound_access_tokens != Some(true)
                             || code.code_proof != Some(CodeProof::None))
                 }
                 TokenProof::Refresh(token, _) => {
-                    self.evidence_matches(token.profile) && token.binding == live.grant.binding
+                    self.evidence_matches(token.profile)
+                        && token.binding == live.grant.binding
+                        && token.resource == live.grant.resource
                 }
             };
         if !evidence_valid
@@ -1763,6 +1806,10 @@ impl Client {
         {
             return Err(Oauth2Error::InvalidGrant);
         }
+        o2rs.check_granted_resource(
+            request.resource_indicators(),
+            live.grant.resource.as_deref(),
+        )?;
         let writer = live.grant.writer.ok_or(Oauth2Error::InvalidGrant)?;
         Ok((GrantRoute { writer, grant }, live, proof))
     }
@@ -1855,6 +1902,7 @@ impl IdmServerProxyWriteTransaction<'_> {
             auth_time: code.auth_time,
             nonce: code.nonce,
             account_uuid: code.person,
+            resource: code.resource,
             dynamic: Some(DynamicContext {
                 client_id: client.id.clone(),
                 stable_refresh: None,
@@ -1897,6 +1945,7 @@ impl IdmServerProxyWriteTransaction<'_> {
             auth_time: token.auth_time,
             nonce: token.nonce,
             account_uuid: token.uuid,
+            resource: token.resource,
             dynamic: Some(DynamicContext {
                 client_id: client.id.clone(),
                 stable_refresh: None,

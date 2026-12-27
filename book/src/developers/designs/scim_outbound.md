@@ -1,6 +1,8 @@
 # Outbound SCIM provisioning
 
-> This SCIM-only extraction is dormant in 1.13. It retains the agreed 1.14 target; activation requires a separate schema and security review. DCR and private-profile runtime changes remain separate work. Evidence recorded below describes the source integration tree and its historical disposable rehearsals; current extraction validation is recorded in its PR. See [extraction provenance](scim_outbound_provenance.md).
+> The 1.14 candidate installs outbound SCIM and OAuth2 dynamic registration at domain level 18.
+> Each requires its own administrator opt-in. The proposed person-profile workflow remains separate.
+> Earlier rehearsals describe the [original extraction](scim_outbound_provenance.md).
 
 Kanidm exports SCIM Users and reconciles them as directory assignments change. Each destination has an address policy
 and requires verified provider compatibility. Stalwart is the first mail pilot. Its mail and sign-in results apply to
@@ -8,14 +10,12 @@ the tested configuration. A provider limitation can block that deployment withou
 
 **Design status.** Decisions describe agreed behaviour for the downstream fork. Proposed implementation details and
 pilot criteria still need verification. Code references use `andrewreid/kanidm` at `616dea99` (1.13.0-dev). The
-[DCR design](https://github.com/andrewreid/kanidm/blob/60a8f5af773c21c74870a78dae4627ce6ebd3f3f/book/src/developers/designs/oauth2_dynamic_registration.md) owns registration, client identity and grant lifecycle. This document owns
+[DCR design](oauth2_dynamic_registration.md) owns registration, client identity and grant lifecycle. This document owns
 provisioning and mailbox selection. The [implementation plan](scim_outbound_implementation.md) covers both designs.
 
-**Release target.** Domain level 1.14 is the agreed target for generic outbound SCIM and private profile storage. The
-running 1.13 release keeps these features disabled. Review the migration, identifiers, access controls and mixed-version
-safeguards before raising the target. Installing private records does not enable group admissions. Dynamic registration
-has its own schema review. Each capability must work in a multi-master deployment from its first release. They can ship
-independently.
+**Release target.** Level 18 accepts replication only from level 18. Upgrade every replica to a build with the
+same schema before enabling either capability. This includes replacing any earlier level-18 test builds.
+SCIM works independently of registration and profile assignment.
 
 - **Plan** — [MVP](#stalwart-mvp), [delivery phases](#implementation-plan) and
   [open decisions](#remaining-decisions-and-verification)
@@ -336,9 +336,12 @@ The experimental API remains dormant at domain level 1.13.
 
 #### Assignment review and details
 
-Send `application/json` to `POST /v1/scim_outbound/{destination}/_query`. The following example previews a named
-rule with an existing group source and keeps the current loss threshold. Supply the latest revision and full
-replacement rule objects.
+Send `application/json` to `POST /v1/scim_outbound/{destination}/_query`. This
+example previews a named rule with an existing group source and a
+[managed alias](#managed-aliases-based-on-a-person-uuid) for every account
+holder. It keeps the current loss threshold. Supply the latest revision and
+full replacement rule objects. The destination must allow both domains in
+`managed_aliases` mode.
 
 ```json
 {
@@ -350,6 +353,13 @@ replacement rule objects.
         "sources": [{"Group": "00000000-0000-4000-8000-000000000005"}],
         "primary": {"Template": "{name|lowercase}@example.org"},
         "display_name": true,
+        "aliases": {
+          "00000000-0000-4000-8000-000000000006": {
+            "value": {"Template": "{uuid}@aliases.example.org"},
+            "required": false,
+            "sources": null
+          }
+        },
         "retired": false
       }
     },
@@ -502,6 +512,30 @@ For a destination in `managed_aliases` mode, the same template can instead suppl
 template to `{name|lowercase}@example.org`. The provider derives the primary from `userName`. Send only additional
 addresses in `emails`. The required flag belongs to Kanidm's mapping and stays out of the SCIM payload.
 
+### Managed aliases based on a person UUID
+
+In 1.14, open the rule under **Provisioning** for a destination that manages
+routing aliases. Under **Extra addresses**, choose **Add address** and enter
+`{uuid}@aliases.example.org`. Choose an eligible group if only some account
+holders should receive the alias. Use a literal domain from the destination's
+allowlist. To save, use an active editing session with rule and routing
+authority and access to the people and sources used by the rule. Kanidm
+rechecks the approval before exporting the address.
+
+`{uuid}` renders the person's built-in UUID in lowercase, hyphenated form. One
+example address is `74338d4f-821a-4765-93f1-fc4f510bc6c6@aliases.example.org`.
+Use the placeholder only in a managed alias template and write it without
+transformations. SCIM carries the alias in `emails`, the primary login in
+`userName`, and the [assignment UUID](#assignment-and-identity) in `externalId`.
+
+The address exposes the person's stable directory UUID to the provider and
+anyone who sees the address. They can correlate the same person across
+destinations that use this pattern. Each address can route to only one account.
+If a person qualifies for several accounts at a destination, grant the address
+to one account or use distinct patterns for those accounts. Kanidm holds
+competing claims. The provider controls later address reuse, including through
+direct administrative changes. See [address reuse](#address-reuse).
+
 ### Required and optional mappings
 
 **Decision.** The primary address of every mailbox is always required. Operators can mark each alias as required or
@@ -556,9 +590,12 @@ requirements for particular people without changing the directory schema.
 - Validate the mapping on the server when saving it. Reject malformed placeholders, unknown transformations, disallowed
   source attributes and incompatible target types. Reserve `id`, `externalId` and `active` for the provisioning
   lifecycle. A mapping cannot change assignment or authorisation.
-- At reconciliation, read only permitted attributes. Require a single string for each placeholder. Apply Rust's Unicode
-  case conversion and whitespace rules. Build typed SCIM values and serialise once. Never interpret attribute contents
-  as template syntax or insert them into raw JSON.
+- At reconciliation, read only permitted attributes. Require a single string
+  for each text attribute in a template. Render `{uuid}` from the person entry
+  UUID in managed alias templates. Apply Rust's Unicode case conversion and
+  whitespace rules to text attributes. Build typed SCIM values and serialise
+  once. Never interpret attribute contents as template syntax or insert them
+  into raw JSON.
 - Validate the rendered values against the destination policy before sending them. Check login uniqueness for every
   mode and address syntax and domain constraints for email logins and managed aliases. For example, `Sam Lee` and
   `SamLee` can generate the same alias. Report conflicts for review without changing ownership.
@@ -1337,11 +1374,15 @@ must keep the same assignment and provider ID and recover safely after a lost re
 
 #### Address reuse
 
-**Pilot decision.** Reserve current and former login addresses against reassignment, including as aliases, even after
-suspension or manual deletion. Preserve reservations independently of the person and rule. Stalwart administrators must
-enforce the same restriction on direct changes, including group and domain aliases. Kanidm cannot prevent out-of-band
-edits. Verify which names Stalwart accepts for login and require a way to enforce this restriction before relying on
-address-based access. Treat uncertain addresses as reserved.
+**Exporter boundary.** [RFC 7643](https://www.rfc-editor.org/rfc/rfc7643.html#section-3.1) defines a stable,
+non-reassignable resource `id` and requires unique current [user names](https://www.rfc-editor.org/rfc/rfc7643.html#section-4.1.1).
+The receiver controls how it reuses former addresses. Kanidm retains its own links and conflicting or uncertain
+claims independently of the person and rule. It never transfers an existing link based on an address match.
+Keep provider-specific reuse checks separate from generic SCIM acceptance.
+
+**Mail sign-in boundary.** If access tokens identify mailboxes by address, the receiver must prevent an old grant
+from resolving to a new owner, including through aliases, renames, suspension or deletion. Verify all administrative
+paths before enabling this sign-in mode. Provisioning can run while address-based access stays disabled.
 
 A stable provider ID protects a SCIM update. It cannot prevent an old introspection result from opening a new owner's
 inbox when Stalwart looks up the returned address. Defer transfers and configurable immediate or delayed reuse. Removing

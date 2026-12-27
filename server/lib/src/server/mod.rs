@@ -265,14 +265,10 @@ pub struct QueryServerWriteTransaction<'a> {
     key_providers: KeyProvidersWriteTransaction<'a>,
     schema_manifest_publisher: Option<&'a url::Url>,
     can_publish_schema_manifest: bool,
-    #[cfg(test)]
-    pub(crate) test_oauth2_dcr_schema: bool,
     scim_outbound_wake: &'a Notify,
     scim_outbound_invalidate: Option<&'a scim_outbound::Invalidate>,
     // The outbound SCIM writer only recorded its own progress, so it needs no wake-up.
     scim_outbound_status_only: bool,
-    #[cfg(test)]
-    pub(crate) test_replication_1_14: bool,
     // We store a set of flags that indicate we need a reload of
     // schema or acp, which is tested by checking the classes of the
     // changing content.
@@ -336,7 +332,8 @@ pub trait QueryServerTransactionPublic<'a> {
 
     fn domain_info(&self) -> &DomainInfo;
 
-    /// Dormant synthetic DCR capability; never inferred from stored schema.
+    /// Authority to use synthetic fixtures, independent of the production DCR schema.
+    #[cfg(any(test, feature = "test"))]
     fn oauth2_dcr_test_fixture(&self) -> bool {
         false
     }
@@ -878,6 +875,7 @@ pub(crate) mod sealed {
                         DomainSchemaManifest::normalise_edit(value).map(Value::new_utf8)
                     }
                     SyntaxType::Utf8String => Ok(Value::new_utf8(value.to_string())),
+                    SyntaxType::ResourceIndicator => Ok(Value::ResourceIndicator(value.to_string())),
                     SyntaxType::Utf8StringInsensitiveN => Ok(Value::new_iutf8n(value)),
                     SyntaxType::Utf8StringInsensitive => Ok(Value::new_iutf8(value)),
                     SyntaxType::Utf8StringInameN => Ok(Value::new_inamen(value)),
@@ -994,7 +992,9 @@ pub(crate) mod sealed {
             match schema.get_attributes().get(attr) {
                 Some(schema_a) => {
                     match schema_a.syntax {
-                        SyntaxType::Utf8String | SyntaxType::TotpSecret => {
+                        SyntaxType::Utf8String
+                        | SyntaxType::TotpSecret
+                        | SyntaxType::ResourceIndicator => {
                             Ok(PartialValue::new_utf8(value.to_string()))
                         }
                         SyntaxType::Utf8StringInsensitive
@@ -1257,7 +1257,7 @@ pub(crate) mod sealed {
             debug!(schema_syntax = ?schema_a.syntax, ?value);
 
             match schema_a.syntax {
-                SyntaxType::Utf8String => {
+                SyntaxType::Utf8String | SyntaxType::ResourceIndicator => {
                     let JsonValue::String(value) = value else {
                         return Err(OperationError::InvalidAttribute(attr.to_string()));
                     };
@@ -2100,8 +2100,8 @@ impl QueryServer {
         Self::new_inner(be, schema, domain_name, curtime, false)
     }
 
-    /// Construct an isolated synthetic instance. Normal constructors stay closed,
-    /// even when opening this instance's database or when Cargo unifies features.
+    /// Construct an isolated synthetic instance. Normal constructors never grant
+    /// authority to reset restore holds or create synthetic sessions.
     #[cfg(any(test, feature = "test"))]
     pub fn new_oauth2_dcr_test_fixture(
         be: Backend,
@@ -2439,13 +2439,9 @@ impl QueryServer {
             key_providers: self.key_providers.write(),
             schema_manifest_publisher: self.schema_manifest_publisher.as_ref(),
             can_publish_schema_manifest: self.can_publish_schema_manifest,
-            #[cfg(test)]
-            test_oauth2_dcr_schema: false,
             scim_outbound_wake: &self.scim_outbound_wake,
             scim_outbound_invalidate: self.scim_outbound_invalidate.as_deref(),
             scim_outbound_status_only: false,
-            #[cfg(test)]
-            test_replication_1_14: false,
             txn_name_to_uuid: Default::default(),
         };
         txn.be_txn.check_ready()?;
@@ -2581,7 +2577,14 @@ impl<'a> QueryServerWriteTransaction<'a> {
             return Err(OperationError::MG0002RaiseDomainLevelExceedsMaximum);
         }
 
-        let modl = ModifyList::new_purge_and_set(Attribute::Version, Value::Uint32(level));
+        let mut modl = ModifyList::new_purge_and_set(Attribute::Version, Value::Uint32(level));
+        if level >= DOMAIN_LEVEL_1_14 && self.get_domain_patch_level() < PATCH_LEVEL_4 {
+            modl.push_mod(Modify::Purged(Attribute::PatchLevel));
+            modl.push_mod(Modify::Present(
+                Attribute::PatchLevel,
+                Value::Uint32(PATCH_LEVEL_4),
+            ));
+        }
         let udi = PVUUID_DOMAIN_INFO.clone();
         let filt = filter_all!(f_eq(Attribute::Uuid, udi));
         self.internal_modify(&filt, &modl)
@@ -2693,23 +2696,6 @@ impl<'a> QueryServerWriteTransaction<'a> {
                 debug_assert!(false, "domain level was not configured in reload_schema");
                 return Err(OperationError::MG0001InvalidReMigrationLevel);
             }
-        }
-
-        // The draft DCR schema has no production migration. A single isolated refresh test
-        // explicitly opts into reloading its in-memory fixture after the normal schema reset.
-        #[cfg(test)]
-        if self.test_oauth2_dcr_schema && self.get_domain_version() == DOMAIN_LEVEL_1_13 {
-            let attributes: Vec<_> = self.schema.get_attributes().values().cloned().collect();
-            let classes: Vec<_> = self.schema.get_classes().values().cloned().collect();
-            self.schema.update_attributes(
-                attributes
-                    .into_iter()
-                    .chain(crate::migration_data::oauth2_dcr::attributes()),
-            )?;
-            self.schema
-                .update_classes(crate::migration_data::oauth2_dcr::classes_with_person(
-                    classes,
-                ))?;
         }
 
         if self.get_domain_version() >= DOMAIN_SCHEMA_MANIFEST_LEVEL {
@@ -3088,6 +3074,14 @@ impl<'a> QueryServerWriteTransaction<'a> {
         if previous_version <= DOMAIN_LEVEL_1_13 && domain_info_version >= DOMAIN_LEVEL_1_14 {
             // 1.13 -> 1.14
             self.migrate_domain_1_13_to_1_14()?;
+        }
+
+        // Reapplying the 1.13 built-in profiles replaces their attribute lists.
+        if domain_info_version >= DOMAIN_LEVEL_1_14
+            && domain_info_patch_level >= PATCH_LEVEL_4
+            && (previous_patch_level < PATCH_LEVEL_4 || previous_version <= DOMAIN_LEVEL_1_12)
+        {
+            self.migrate_domain_patch_level_4()?;
         }
 
         // This is here to catch when we increase domain levels but didn't create the migration
@@ -3503,13 +3497,9 @@ impl<'a> PreparedQueryServerWriteTransaction<'a> {
             txn_name_to_uuid: _,
             schema_manifest_publisher: _,
             can_publish_schema_manifest: _,
-            #[cfg(test)]
-                test_oauth2_dcr_schema: _,
             scim_outbound_wake,
             scim_outbound_invalidate: _,
             scim_outbound_status_only,
-            #[cfg(test)]
-                test_replication_1_14: _,
         } = self.0;
         debug_assert!(!committed);
 
@@ -3589,10 +3579,17 @@ mod tests {
             ..Default::default()
         })
         .await;
-        let mut tx = fixture.write(ct).await.unwrap();
-        fixtures::install_schema(&mut tx);
-        assert!(installed(&tx));
-        tx.commit().unwrap();
+        let held = {
+            let mut tx = fixture.write(ct).await.unwrap();
+            tx.be_txn.hold_dcr_restore_for_synthetic_fixture().unwrap();
+            let held = tx.dcr_restore_status().unwrap();
+            assert!(matches!(
+                held,
+                crate::be::dcr_restore::DcrRestoreStatus::Held { .. }
+            ));
+            tx.commit().unwrap();
+            held
+        };
         // Same fixture-created backing database; constructor capability is not persistent.
         let normal = QueryServer::new(
             fixture.be.clone(),
@@ -3602,21 +3599,23 @@ mod tests {
         )
         .unwrap();
         normal
-            .initialise_helper(ct, DOMAIN_LEVEL_1_13)
+            .initialise_helper(ct, DOMAIN_LEVEL_1_14)
             .await
             .unwrap();
+        {
+            let tx = normal.read().await.unwrap();
+            assert!(!tx.oauth2_dcr_test_fixture());
+            assert!(installed(&tx));
+        }
         let mut tx = normal.write(ct).await.unwrap();
-        fixtures::install_schema(&mut tx);
         assert!(!tx.oauth2_dcr_test_fixture());
-        assert!(!installed(&tx));
+        assert!(installed(&tx));
+        assert_eq!(tx.dcr_restore_status().unwrap(), held);
         assert!(matches!(
             fixtures::reset_after_import(&mut tx),
             Err(OperationError::AccessDenied)
         ));
-        tx.commit().unwrap();
-        let tx = normal.read().await.unwrap();
-        assert!(!tx.oauth2_dcr_test_fixture());
-        assert!(!installed(&tx));
+        assert_eq!(tx.dcr_restore_status().unwrap(), held);
     }
     use crate::prelude::*;
     use kanidm_proto::scim_v1::{

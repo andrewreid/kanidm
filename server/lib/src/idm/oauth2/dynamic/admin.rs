@@ -63,7 +63,7 @@ struct Target {
 }
 
 impl Target {
-    /// Without the draft schema there is nothing to administer.
+    /// Without the DCR schema there is nothing to administer.
     fn load<'a>(
         tx: &mut impl QueryServerTransaction<'a>,
         ident: &Identity,
@@ -315,10 +315,11 @@ impl Row {
             SessionState::RevokedAt(_) => GrantState::Revoked,
             SessionState::ExpiresAt(expires) if *expires <= now => GrantState::Expired,
             SessionState::ExpiresAt(_) | SessionState::NeverExpires => {
-                let is_permitted = match policy {
-                    Some(policy) => policy.permits(tx, o2rs, &self.person, &self.grant)?,
-                    None => false,
-                };
+                let is_permitted = o2rs.permits_resource(self.grant.resource.as_deref())
+                    && match policy {
+                        Some(policy) => policy.permits(tx, o2rs, &self.person, &self.grant)?,
+                        None => false,
+                    };
                 if !is_permitted {
                     GrantState::Blocked
                 } else if self.grant.pending {
@@ -448,6 +449,7 @@ impl IdmServerProxyReadTransaction<'_> {
                             person_name: person_name.clone(),
                             unverified_label: row.grant.label.clone(),
                             scopes: row.grant.scopes.clone(),
+                            resource: row.grant.resource.clone(),
                             state,
                             authorised_at: row.grant.authorised_at.unix_timestamp(),
                             issued_at: row.session.issued_at.unix_timestamp(),
@@ -956,23 +958,26 @@ fn revoke_grant(
 }
 
 impl QueryServerWriteTransaction<'_> {
-    /// Not even an access profile for the raw attributes can replace the checks above. Look at
-    /// both sides of a change, so that removing the class first doesn't help.
+    /// Reserve DCR policy entries and the transient key action for typed administration.
+    /// Check both sides so that removing a policy's class cannot evade the check.
     pub(crate) fn guard_oauth2_policies<'e, V: 'e, S: 'e>(
         &self,
         ident: &Identity,
         mut entries: impl Iterator<Item = &'e Entry<V, S>>,
     ) -> Result<()> {
-        if !ident.is_internal()
-            && installed(self)
-            && entries.any(|entry| {
-                entry
+        if ident.is_internal() {
+            return Ok(());
+        }
+
+        let retain = Attribute::from(KEY_ACTION_RETAIN);
+        if entries.any(|entry| {
+            entry.attribute_pres(&retain)
+                || entry
                     .get_ava_as_iutf8(Attribute::Class)
                     .is_some_and(|classes| {
                         classes.contains(REGISTRATION) || classes.contains(INTROSPECTION)
                     })
-            })
-        {
+        }) {
             return Err(OperationError::AccessDenied);
         }
         Ok(())

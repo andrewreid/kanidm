@@ -15,8 +15,9 @@ actors directly and return HTML. This design moves to:
 `kanidmd` serves the built client as static files from its own origin. There is no second service, and Node.js is needed
 only at build time.
 
-The new client replaces the current UI completely. They are never released together. The fork has no connected
-applications or outstanding links to preserve, so addresses are chosen for clarity and not for compatibility.
+The new client replaces the current UI completely, in a single cutover. Until then, `kanidmd` serves only the
+[pages of the client](#pages-served-before-cutover) that OAuth2 clients with dynamic registration need. The fork has no
+connected applications or outstanding links to preserve, so addresses are chosen for clarity and not for compatibility.
 
 The browser security rules and the first three server slices are specified in detail. Slice 4 is an outline. Slice 5
 specifies each part of administration when that part is built.
@@ -82,6 +83,30 @@ Their tests move to the new flow.
 
 At cutover, discovery documents, `/.well-known/change-password`, `/.well-known/passkey-endpoints` and the integration
 documentation are updated to match. Old addresses are not redirected.
+
+### Pages served before cutover
+
+The current UI refuses an OAuth2 client that [registered itself](oauth2_dynamic_registration.md), because it can't ask
+for the consent that such a client needs. The new client can. Until cutover, a server with the `WriteReplica` or
+`ReadOnlyReplica` role therefore serves this part of it, and the current UI at every other address under `/ui`:
+
+| Address                                                              | Response                         |
+| -------------------------------------------------------------------- | -------------------------------- |
+| `/ui/authorise`, `/ui/authorise/failed`, `/ui/login/external-failed` | `index.html` of the client       |
+| `/ui/assets/*`                                                       | An asset of the client, or `404` |
+
+Discovery documents do not change before cutover, so every OAuth2 client begins at `/ui/oauth2`. The client ID decides
+what happens there:
+
+- An OAuth2 client that an administrator created continues to use the pages of the current UI.
+- A dynamic client ID, which begins with `dcr~`, begins a transaction as
+  [`GET /oauth2/authorise`](#get-oauth2authorise) does for a browser, with the same responses. The server does this
+  itself and does not redirect to that address. The checks, consent, `state` and
+  [`iss`](oauth2_dynamic_registration.md#shared-issuer-callbacks) are the same as there.
+
+A link from one of these pages to any other address loads a new document, because the current UI answers it.
+
+With the `WriteReplicaNoUI` role nothing changes. The server has none of these pages, and `/ui/oauth2` does not exist.
 
 ### Which API to use
 
@@ -190,7 +215,8 @@ form-action 'self'; frame-ancestors 'none'
 ```
 
 It must not include `unsafe-inline` or `unsafe-eval`. A component that needs either must be configured, replaced or
-omitted. The current policy exceptions are deleted at cutover.
+omitted. Until cutover, this policy applies to the [pages of the client](#pages-served-before-cutover) and their assets,
+and the current UI keeps its own. The current policy exceptions are deleted at cutover.
 
 ### Dependencies
 
@@ -411,8 +437,10 @@ same one. The address is therefore chosen when a login begins and kept with it:
 | JSON API, in cookie mode  | `/oauth2/callback`         |
 | Current UI, until cutover | `/ui/login/oauth2_landing` |
 
-Until cutover, a provider that is used with both needs both addresses registered. The operator documentation changes at
-cutover, when the second address is removed.
+Until cutover, a provider that is used with both needs both addresses registered. The
+[pages served before cutover](#pages-served-before-cutover) use the first one, so this applies to every provider that
+people use to sign in to an OAuth2 client with dynamic registration. The operator documentation changes at cutover, when
+the second address is removed.
 
 ### Return destinations
 
@@ -441,7 +469,7 @@ This is the highest-risk slice, because it issues authorisation codes.
 ### Flow
 
 1. An OAuth2 client sends the browser to `/oauth2/authorise`. Discovery documents contain this address from cutover, and
-   `/ui/oauth2` before then.
+   `/ui/oauth2` before then, which [begins the same flow](#pages-served-before-cutover) for a dynamic client ID.
 2. The server validates the request. If it can complete or reject it immediately, it redirects to the OAuth2 client.
 3. Otherwise, the server stores the validated request in a signed transaction and redirects to `/ui/authorise?tx=<id>`.
    No OAuth2 parameters are placed in this URL.
@@ -538,8 +566,13 @@ asks for the next step.
 
 `consent`: the user decides whether the OAuth2 client may have access. `scopes` has every scope that would be granted,
 including those that the server adds. `pii_scopes` names the personal data that these give access to. `email` is the
-address that the client will receive, or `null` if it receives none. The consent token is valid for 5 minutes, and only
-for this transaction, user, session and OAuth2 client. Each `consent` step has a new token.
+address that the client will receive, or `null` if it receives none. `resource` is the audience of the access
+token, if the client asked for one with [RFC 8707](../../integrations/oauth2.md#resource-indicators), or else `null`. An
+ID token is still for the client itself. The page shows the resource on its own, apart from the name of the application.
+A `dynamic_consent` step has the same field. The older consent page and API show it after the name instead. The consent
+token is valid for 5 minutes, and only for this transaction, user, session and OAuth2 client. Each `consent` step has a
+new token. If the resource is removed meanwhile, `_permit` refuses the consent token, and the next step returns to the
+application with `invalid_target`.
 
 ```json
 {
@@ -549,6 +582,7 @@ for this transaction, user, session and OAuth2 client. Each `consent` step has a
   "scopes": ["email", "openid"],
   "pii_scopes": ["email", "email_verified"],
   "email": "alice@example.com",
+  "resource": null,
   "consent_token": "..."
 }
 ```
@@ -931,6 +965,7 @@ A date with a time zone other than UTC is now stored in UTC, as dates from other
 | `PUT /scim/v1/Entry`                                                | Change the details and settings                  |     |
 | `DELETE /scim/v1/Entry/{id}`                                        | Move a client to the recycle bin                 |     |
 | `POST`, `DELETE /v1/oauth2/{id}/_attr/oauth2_rs_origin`             | Add or remove redirect addresses                 |     |
+| `POST`, `DELETE /v1/oauth2/{id}/_attr/oauth2_rs_resource_indicators` | Add or remove resources (RFC 8707)              |     |
 | `GET /v1/oauth2/{id}/_basic_secret`                                 | Show the client secret                           |     |
 | `DELETE /v1/oauth2/{id}/_attr/oauth2_rs_basic_secret`               | Replace the client secret                        |     |
 | `GET`, `POST`, `DELETE /v1/oauth2/{id}/_image`                      | Show, set or remove the image                    |     |
@@ -975,6 +1010,11 @@ A date with a time zone other than UTC is now stored in UTC, as dates from other
   server now refuses. It does not add addresses with a fragment either, because the server ignores that part. The home
   page can have either, because people also open it from their applications page. The list shows addresses without their
   fragment.
+- The resources that an application can ask for are under **Advanced**, because most applications don't use them. The
+  server compares them character by character, so the client doesn't treat two addresses as equal, and shows them as
+  they are. It does not add `mail.example.com:993`, which the server accepts, but takes the host for a scheme. The command
+  line tool can add such an address. A server below domain level 1.14 has no such setting. That looks the same as not
+  having permission to see it, so the page leaves the card out in both cases.
 - A user can open the page of a client that they can sign in to. It says which parts they don't have permission to see.
 - A user who can't see groups can still give access to one by its exact name. The server names the groups that a client
   already has.
@@ -994,7 +1034,8 @@ A date with a time zone other than UTC is now stored in UTC, as dates from other
 
 The OAuth2 client page has a **Connected apps** tab when the authenticated `GET /v1/self/_administration`
 response has `dynamic_registration_available: true`. This reports whether the installation exposes the
-administration API. A missing field is false. Ordinary constructors leave the capability dormant.
+administration API. A missing field is false. At level 18 the compiled schema makes this API available.
+Each resource server still needs explicit enablement.
 
 The tab uses the resource UUID and the typed [dynamic registration API](oauth2_dynamic_registration.md). It says
 "apps" for registrations, "approved" for grants and "who can connect apps" for eligibility, and only names the
@@ -1019,6 +1060,10 @@ filters by one person or registration. Counts reflect the whole filtered result 
 between pages, the browser asks to load the list again. Each app has a page at
 `/ui/oauth2-clients/{id}/apps/{registration}` with everybody who approved it, as far as the caller can see them. The
 replica that answered is under **Technical details**.
+
+An approval can be for one resource, which the page of the app shows. If the approval is blocked and the client no
+longer lists the resource, the page says so, and where to add it again. It only does so if the caller can see the
+resources of the client. Other things can block an approval too, and the server does not say which one did.
 
 `can_revoke` reflects the current write scope and complete authority over the registration's open grants, regardless of
 paging and person or state filters. A missing `can_revoke` is false. Authority is checked again in the write transaction.
@@ -1255,15 +1300,33 @@ are improved with each area, and generation can be reconsidered later.
 
 ### Serving and builds
 
-- The client lives under `/ui`. Unknown paths there return `index.html`, but missing assets return `404`.
+- The client lives under `/ui`. From cutover, unknown paths there return `index.html`. Before then, only the
+  [pages that are served already](#pages-served-before-cutover) do. Missing assets always return `404`.
 - `index.html` uses `no-store`. Assets have content-hashed names and can be cached as immutable.
-- Built files replace the contents of the existing UI package path.
-- `cargo build` does not run Node.js. A separate build target produces the client, and packaging and CI run it
-  explicitly.
-- If the built client is missing, a server with the UI enabled refuses to start, as it does today.
-- With the `WriteReplicaNoUI` role, the client, `/oauth2/authorise`, `/v1/authorise` and `/oauth2/callback` are not
-  served. Until cutover, `/oauth2/authorise` continues to return JSON there. On a read-only replica the client must
-  explain that changes are unavailable.
+- `cargo build` does not run Node.js. `make build/web-client` produces the client, and packaging and CI run it
+  explicitly. It installs the packages from the frozen lockfile and runs `pnpm run build:server` in `server/ui`.
+- The built client is the directory `web-client` in the existing UI package path, and is never committed. It has
+  `index.html`, the directory `assets`, and the directory `licenses` with the notices that must accompany it. At
+  cutover, it replaces the contents of the package path.
+
+  | Installation | Built client                           |
+  | ------------ | -------------------------------------- |
+  | Source tree  | `server/core/static/web-client`        |
+  | Container    | `/hpkg/web-client`                     |
+  | Debian       | `/usr/share/kanidmd/static/web-client` |
+
+  Until cutover, `/pkg` serves only the named files and directories of the current UI from the package path. The client is
+  never available there, because those responses have the weaker content security policy and caching of the current UI. A
+  new file for the current UI outside of `external`, `img` and `modules` must be added to `server/core/src/https/pkg.rs`.
+
+- If `index.html` or `assets` is missing, a server with the UI enabled refuses to start, as it does for a file of the
+  current UI. The error has the missing path and the build target. The container build and the default
+  `scripts/run_insecure_dev_server.sh` launch check both paths early. With a custom configuration or build
+  options, the script leaves the check to the daemon. The tests in `server/testkit` use a small synthetic
+  client, so `cargo test` needs no Node.js.
+- With the `WriteReplicaNoUI` role, the client, `/v1/authorise` and `/oauth2/callback` are not served. Until cutover,
+  `/oauth2/authorise` continues to return JSON there. From cutover, it is not served there either. On a read-only replica
+  the client must explain that changes are unavailable.
 
 ### Quality requirements
 
@@ -1283,13 +1346,15 @@ are improved with each area, and generation can be reconsidered later.
 | 3     | Slice 3, after detailed review                       | OAuth2 sign-in and consent                  |
 | 4     | Slice 4                                              | Self-service and public pages               |
 | 5     | Types and errors for each area, adding custom fields | People, groups, OAuth2 clients and accounts |
-| 6     | Cutover: new addresses, serve client, delete old UI  | Full test pass against the server           |
+| 6     | Cutover: new addresses, all pages, delete old UI     | Full test pass against the server           |
 
 Stages 3 to 5 can overlap. Stage 1 also proves that the chosen components work under the strict content security policy.
 
-Each stage merges to the main branch in reviewable pieces. Until cutover, the client runs only in development and CI,
-through a Vite server that proxies API requests to a disposable `kanidmd` configured with that server's origin. The
-server neither packages nor serves the client, so no hand-over between the two UIs is needed.
+Each stage merges to the main branch in reviewable pieces. Until cutover, the whole client runs only in development and
+CI, through a Vite server that proxies API requests to a disposable `kanidmd` configured with that server's origin.
+`kanidmd` is packaged with the built client, but serves only the [pages](#pages-served-before-cutover) that OAuth2
+clients with dynamic registration need. The two UIs share the session cookie, and links between them load a new
+document, so no other hand-over is needed.
 
 Routes that would collide with the current UI are registered at cutover. Before then, tests mount them in place of the
 old ones. `/oauth2/authorise` [serves both](#addresses) the browser and the JSON API until cutover, so it is available
@@ -1384,6 +1449,13 @@ Slice 3 requires tests for:
 - a request that does not fit in the cookie
 - the origin check of each endpoint, and logout during a transaction
 - the current UI and JSON API remaining unchanged
+
+The [pages served before cutover](#pages-served-before-cutover) require tests for:
+
+- `/ui/oauth2` with a dynamic client ID and with one that an administrator created, in both roles that have a UI
+- the content security policy and caching of the pages and assets, and a missing asset
+- every other address under `/ui` being the current UI, and the links to it
+- none of this being served with the `WriteReplicaNoUI` role
 
 Slice 5 requires tests for:
 

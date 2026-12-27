@@ -69,7 +69,7 @@ use kanidmd_lib::{
 use regex::Regex;
 use sketching::LoggerType;
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fmt::{Display, Formatter},
     path::{Path, PathBuf},
     sync::{Arc, LazyLock},
@@ -216,6 +216,7 @@ async fn outbound_writer(
     activation: Option<ActivationStore>,
     config: &Configuration,
     config_test: bool,
+    trusted_cas: BTreeMap<Uuid, Vec<u8>>,
 ) -> Option<Arc<Writer>> {
     let store = activation?;
     if config_test
@@ -231,10 +232,10 @@ async fn outbound_writer(
             error!(?err, "Unable to check outbound SCIM schema");
         })
         .ok()?;
-    // Unsupported domain levels, including the current release, have no worker.
+    // Unsupported domain levels have no worker.
     kanidmd_lib::idm::scim_outbound::storage::check_schema(&tx).ok()?;
     drop(tx);
-    let writer = Arc::new(Writer::new(server, store, None));
+    let writer = Arc::new(Writer::new(server, store, trusted_cas));
     writer
         .finish_restore()
         .await
@@ -427,16 +428,30 @@ mod scim_outbound_activation_tests {
     }
 
     #[tokio::test]
-    async fn inactive_release_never_starts_a_writer() {
+    async fn only_serving_writable_replicas_start_a_writer() {
         let dir = tempfile::tempdir().unwrap();
         let mut config = Configuration::new_for_test();
         config.db_path = Some(dir.path().join("unconfigured.db"));
         config.integration_test_config = None;
         let server = start(&config).await;
         let store = ActivationStore::for_database(config.db_path.as_ref().unwrap());
-        assert!(outbound_writer(server, Some(store), &config, false)
-            .await
-            .is_none());
+        for (role, config_test, expected) in [
+            (ServerRole::WriteReplicaNoUI, true, false),
+            (ServerRole::ReadOnlyReplica, false, false),
+            (ServerRole::WriteReplicaNoUI, false, true),
+        ] {
+            config.role = role;
+            let writer = outbound_writer(
+                server.clone(),
+                Some(store.clone()),
+                &config,
+                config_test,
+                BTreeMap::new(),
+            )
+            .await;
+            assert_eq!(writer.is_some(), expected);
+        }
+        // Starting the worker must not implicitly activate a destination.
         assert!(!dir
             .path()
             .join("unconfigured.db.scim-outbound.json")
@@ -1578,6 +1593,9 @@ async fn create_server_core_inner(
     config.validate_oauth2_relay().map_err(|reason| {
         error!(%reason, "Invalid oauth2_relay configuration");
     })?;
+    let trusted_cas = config.load_scim_outbound_ca().map_err(|err| {
+        error!(%err, "Invalid scim_outbound_ca configuration");
+    })?;
     // Until this point, we probably want to write to the log macro fns.
     let (mut broadcast_tx, _broadcast_rx) = broadcast::channel(4);
 
@@ -1595,6 +1613,9 @@ async fn create_server_core_inner(
         if config_test { "TEST " } else { "" },
         config
     );
+    for destination in trusted_cas.keys() {
+        info!(%destination, "Loaded custom outbound SCIM CA trust");
+    }
     // Setup umask, so that every we touch or create is secure.
     #[cfg(not(target_family = "windows"))]
     unsafe {
@@ -1727,7 +1748,7 @@ async fn create_server_core_inner(
     let idms_arc = Arc::new(idms);
     let ldap_arc = Arc::new(ldap);
 
-    let writer = outbound_writer(qs, activation, &config, config_test).await;
+    let writer = outbound_writer(qs, activation, &config, config_test, trusted_cas).await;
     let server_read_ref =
         QueryServerReadV1::start_static(idms_arc.clone(), ldap_arc, writer.clone());
     let server_write_ref = QueryServerWriteV1::start_static(idms_arc.clone(), writer.clone());

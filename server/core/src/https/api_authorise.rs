@@ -40,10 +40,10 @@ use std::{
 use utoipa::ToSchema;
 
 /// The page of the web client that continues a transaction.
-const AUTHORISE_PATH: &str = "/ui/authorise";
+pub(super) const AUTHORISE_PATH: &str = "/ui/authorise";
 
 /// The page of the web client for a request that can't begin.
-const AUTHORISE_FAILED_PATH: &str = "/ui/authorise/failed";
+pub(super) const AUTHORISE_FAILED_PATH: &str = "/ui/authorise/failed";
 
 /// Transactions that issued a code after consent, or were declined, and when that was. A browser
 /// could still send their cookie, for example because two requests were made at the same time.
@@ -164,15 +164,8 @@ pub(crate) async fn authorise_begin_get(
 
     let result = match auth_req {
         Ok(Query(auth_req)) => {
-            begin(
-                &state,
-                jar,
-                client_auth_info,
-                auth_req,
-                oauth2::authorisation_query_capture(raw.as_deref()),
-                eventid,
-            )
-            .await
+            let (auth_req, capture) = oauth2::capture_authorisation_query(auth_req, raw.as_deref());
+            begin(&state, jar, client_auth_info, auth_req, capture, eventid).await
         }
         Err(_) => {
             // The reason can contain the values of the parameters.

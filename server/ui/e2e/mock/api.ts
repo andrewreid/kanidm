@@ -58,6 +58,20 @@ export async function expectSignedIn(page: Page, { spn } = ALICE) {
   await expect(page.getByText(spn, { exact: true })).toBeAttached();
 }
 
+/**
+ * Until cutover, kanidmd serves another UI at the address of this link. Check that the browser loads
+ * that one, and does not show a page of this client.
+ */
+export async function expectOtherUi(page: Page, link: string, address: string) {
+  // This only answers requests for the document of exactly this address.
+  await page.route(address, (route) =>
+    route.fulfill({ contentType: "text/html", body: "<h1>Other UI</h1>" }),
+  );
+  await page.getByRole("link", { name: link, exact: true }).click();
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Other UI");
+  await expect(page).toHaveURL(address);
+}
+
 /** Synthetic credentials that the mock API accepts. */
 export const PASSWORD = "correct horse battery staple";
 export const CODE = "012345";
@@ -253,7 +267,14 @@ class MockAuthorise {
   denied = (client_name = "Forgejo") => this.#accountStep("denied", { client_name });
 
   /** Ask for consent, with a new token each time. */
-  consent(value: { client_name?: string; scopes?: string[]; email?: string | null } = {}): Handler {
+  consent(
+    value: {
+      client_name?: string;
+      scopes?: string[];
+      email?: string | null;
+      resource?: string;
+    } = {},
+  ): Handler {
     return (route) => {
       const scopes = value.scopes ?? ["email", "openid"];
       return this.#ask("consent", {
@@ -261,6 +282,7 @@ class MockAuthorise {
         scopes,
         pii_scopes: ["email", "email_verified"],
         email: scopes.includes("email") ? (EMAILS.get(this.account.uuid) ?? null) : null,
+        resource: null,
         ...value,
       })(route);
     };
@@ -272,6 +294,7 @@ class MockAuthorise {
       background_access?: boolean;
       scopes?: string[];
       pii_scopes?: string[];
+      resource?: string;
     } = {},
   ): Handler {
     return this.#ask("dynamic_consent", {
@@ -280,6 +303,7 @@ class MockAuthorise {
       scopes: ["email", "openid", "projects.read"],
       pii_scopes: ["email", "email_verified"],
       background_access: true,
+      resource: null,
       ...value,
     });
   }

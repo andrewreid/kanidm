@@ -205,19 +205,24 @@ impl QueryServer {
 
         // If we are new enough to support patches, and we are lower than the target patch level
         // then a reload will be applied after we raise the patch level.
-        if domain_patch_level < DOMAIN_TGT_PATCH_LEVEL {
+        let target_patch_level = if domain_target_level >= DOMAIN_LEVEL_1_14 {
+            DOMAIN_TGT_PATCH_LEVEL
+        } else {
+            PATCH_LEVEL_3
+        };
+        if domain_patch_level < target_patch_level {
             write_txn
                 .internal_modify_uuid(
                     UUID_DOMAIN_INFO,
                     &ModifyList::new_purge_and_set(
                         Attribute::PatchLevel,
-                        Value::new_uint32(DOMAIN_TGT_PATCH_LEVEL),
+                        Value::new_uint32(target_patch_level),
                     ),
                 )
                 .map(|()| {
                     warn!(
                         "Domain patch level has been raised to {}",
-                        DOMAIN_TGT_PATCH_LEVEL
+                        target_patch_level
                     );
                 })?;
 
@@ -1076,7 +1081,7 @@ impl QueryServerWriteTransaction<'_> {
     }
 
     pub(crate) fn migrate_schema_1_14(&mut self) -> Result<(), OperationError> {
-        use migration_data::{dl_1_13, scim_outbound};
+        use migration_data::{dl_1_13, oauth2_dcr, scim_outbound};
 
         if !scim_outbound::LEVEL_SUPPORTED {
             return Err(OperationError::MG0004DomainLevelInDevelopment);
@@ -1085,8 +1090,54 @@ impl QueryServerWriteTransaction<'_> {
         let mut attrs = dl_1_13::phase_1_schema_attrs();
         let mut classes = dl_1_13::phase_2_schema_classes();
         attrs.extend(scim_outbound::attributes());
+        attrs.extend(oauth2_dcr::attributes());
+        attrs.push(SchemaAttribute {
+            name: Attribute::OAuth2RsResourceIndicators,
+            uuid: uuid!("8310ad5e-e666-480f-89df-82809065a608"),
+            description: "Explicit resource indicator URIs allowed for OAuth2 grants".into(),
+            multivalue: true,
+            syntax: SyntaxType::ResourceIndicator,
+            ..Default::default()
+        });
         classes.extend(scim_outbound::classes());
+        oauth2_dcr::extend_classes(&mut classes)?;
+        let resource_server = classes
+            .iter_mut()
+            .find(|class| class.name == EntryClass::OAuth2ResourceServer.as_str())
+            .ok_or_else(|| {
+                OperationError::InvalidSchemaState(
+                    "compiled schema is missing the OAuth2 resource server class".into(),
+                )
+            })?;
+        resource_server
+            .systemmay
+            .push(Attribute::OAuth2RsResourceIndicators);
         self.schema.extend_in_memory(attrs, classes)
+    }
+
+    pub(crate) fn migrate_domain_patch_level_4(&mut self) -> Result<(), OperationError> {
+        let profile = match self.internal_search_uuid(UUID_IDM_ACP_OAUTH2_MANAGE_V1) {
+            Ok(profile) => profile,
+            Err(OperationError::NoMatchingEntries) => return Ok(()),
+            Err(error) => return Err(error),
+        };
+        let resource_attr = ATTR_OAUTH2_RS_RESOURCE_INDICATORS;
+        let partial = PartialValue::new_iutf8(resource_attr);
+        let mut changes = ModifyList::new();
+        for attr in [
+            Attribute::AcpSearchAttr,
+            Attribute::AcpCreateAttr,
+            Attribute::AcpModifyPresentAttr,
+            Attribute::AcpModifyRemovedAttr,
+        ] {
+            if !profile.attribute_equality(&attr, &partial) {
+                changes.push_mod(Modify::Present(attr, Value::new_iutf8n(resource_attr)));
+            }
+        }
+        if !changes.is_empty() {
+            self.internal_modify_uuid(UUID_IDM_ACP_OAUTH2_MANAGE_V1, &changes)?;
+        }
+        Ok(())
     }
 
     /// Migration domain level 1.13 to 1.14 (provisional).
@@ -1214,7 +1265,20 @@ impl QueryServerReadTransaction<'_> {
 #[cfg(test)]
 mod tests {
     // use super::{ProtoDomainUpgradeCheckItem, ProtoDomainUpgradeCheckStatus};
-    use crate::{prelude::*, value::CredentialType, valueset::ValueSetCredentialType};
+    use crate::{
+        be::{Backend, BackendConfig},
+        idm::oauth2::dynamic::{installed, is_dynamic, RegistrationError},
+        migration_data::oauth2_dcr::ELIGIBILITY_STATE,
+        prelude::*,
+        schema::{Schema, SchemaTransaction},
+        value::CredentialType,
+        valueset::ValueSetCredentialType,
+    };
+    use kanidm_proto::{
+        internal::FsType,
+        oauth2_registration::{Command, DynamicProfile, RegistrationRequest, Reply},
+    };
+    use std::{collections::BTreeSet, path::Path};
 
     #[qs_test]
     async fn test_init_idempotent_schema_core(server: &QueryServer) {
@@ -1242,11 +1306,219 @@ mod tests {
         }
     }
 
-    /// This test is for ongoing/longterm checks over the previous to current version.
-    /// This is in contrast to the specific version checks below that are often to
-    /// test a version to version migration.
-    #[qs_test(domain_level=DOMAIN_PREVIOUS_TGT_LEVEL)]
+    #[tokio::test]
+    async fn test_oauth2_schema_startup() {
+        let open = |database: &Path| {
+            let schema = Schema::new().unwrap();
+            let indexes = schema.write().reload_idxmeta();
+            let config = BackendConfig::new(Some(database), 1, FsType::Generic, Some(2048));
+            let backend = Backend::new(config, indexes, false).unwrap();
+            QueryServer::new(backend, schema, "example.com".into(), Duration::ZERO).unwrap()
+        };
+        let resource_attribute = Attribute::OAuth2RsResourceIndicators;
+        let has_resource_access = async |server: &QueryServer| {
+            let mut tx = server.read().await.unwrap();
+            let profile = tx
+                .internal_search_uuid(UUID_IDM_ACP_OAUTH2_MANAGE_V1)
+                .unwrap();
+            profile.attribute_equality(
+                Attribute::AcpModifyPresentAttr,
+                &PartialValue::new_iutf8(ATTR_OAUTH2_RS_RESOURCE_INDICATORS),
+            )
+        };
+        let remove_resource_access = ModifyList::new_remove(
+            Attribute::AcpModifyPresentAttr,
+            PartialValue::new_iutf8(ATTR_OAUTH2_RS_RESOURCE_INDICATORS),
+        );
+        let registration_request = RegistrationRequest {
+            redirect_uris: vec!["com.example.client:/callback".to_string()],
+            ..Default::default()
+        };
+        let scopes = BTreeSet::from(["read".to_string()]);
+
+        for initial_level in [DOMAIN_LEVEL_1_13, DOMAIN_LEVEL_1_14] {
+            let dir = tempfile::tempdir().unwrap();
+            let database = dir.path().join("kanidm.db");
+            let server = open(&database);
+            server
+                .initialise_helper(duration_from_epoch_now(), initial_level)
+                .await
+                .unwrap();
+            {
+                let tx = server.read().await.unwrap();
+                let expect_dcr = initial_level == DOMAIN_LEVEL_1_14;
+                assert_eq!(installed(&tx), expect_dcr);
+                assert_eq!(
+                    tx.get_schema()
+                        .get_attributes()
+                        .contains_key(&Attribute::from(ELIGIBILITY_STATE)),
+                    expect_dcr,
+                );
+                assert_eq!(
+                    tx.get_schema()
+                        .get_attributes()
+                        .contains_key(&resource_attribute),
+                    expect_dcr,
+                );
+            }
+            assert_eq!(
+                has_resource_access(&server).await,
+                initial_level == DOMAIN_LEVEL_1_14
+            );
+            let service_uuid = Uuid::new_v4();
+            {
+                let mut tx = server.write(duration_from_epoch_now()).await.unwrap();
+                tx.internal_create(vec![entry_init!(
+                    (Attribute::Class, EntryClass::Object.to_value()),
+                    (Attribute::Class, EntryClass::Account.to_value()),
+                    (
+                        Attribute::Class,
+                        EntryClass::OAuth2ResourceServer.to_value()
+                    ),
+                    (
+                        Attribute::Class,
+                        EntryClass::OAuth2ResourceServerPublic.to_value()
+                    ),
+                    (Attribute::Name, Value::new_iname("service")),
+                    (Attribute::DisplayName, Value::new_utf8s("Service")),
+                    (Attribute::Uuid, Value::Uuid(service_uuid)),
+                    (
+                        Attribute::OAuth2RsOriginLanding,
+                        Value::new_url_s("https://service.example.com/cb").unwrap()
+                    ),
+                    (
+                        Attribute::OAuth2RsScopeMap,
+                        Value::new_oauthscopemap(UUID_IDM_ALL_PERSONS, scopes.clone()).unwrap()
+                    )
+                )])
+                .unwrap();
+                if initial_level == DOMAIN_LEVEL_1_14 {
+                    // Simulate a 1.14 database from before the resource indicator patch.
+                    tx.internal_modify_uuid(UUID_IDM_ACP_OAUTH2_MANAGE_V1, &remove_resource_access)
+                        .unwrap();
+                    tx.internal_modify_uuid(
+                        UUID_DOMAIN_INFO,
+                        &ModifyList::new_purge_and_set(
+                            Attribute::PatchLevel,
+                            Value::Uint32(PATCH_LEVEL_3),
+                        ),
+                    )
+                    .unwrap();
+                }
+                tx.commit().unwrap();
+            }
+            drop(server);
+
+            // The new process must build the in-memory schema from either on-disk level.
+            let server = open(&database);
+            server
+                .initialise_helper(duration_from_epoch_now(), DOMAIN_LEVEL_1_14)
+                .await
+                .unwrap();
+            {
+                let tx = server.read().await.unwrap();
+                assert_eq!(tx.get_domain_version(), DOMAIN_LEVEL_1_14);
+                assert_eq!(tx.get_domain_patch_level(), PATCH_LEVEL_4);
+                assert!(installed(&tx));
+            }
+            assert!(has_resource_access(&server).await);
+
+            // The existing resource server can issue client IDs after administrator opt-in.
+            let ct = duration_from_epoch_now();
+            let origin = Url::parse("https://example.com").unwrap();
+            let (idms, _delayed, _audit) =
+                IdmServer::new(server, &origin, false, ct).await.unwrap();
+            assert!(matches!(
+                idms.proxy_read().await.unwrap().oauth2_register(
+                    "service",
+                    &registration_request,
+                    ct
+                ),
+                Err(RegistrationError::Unavailable)
+            ));
+            let mut tx = idms.proxy_write(ct).await.unwrap();
+            let admin = Identity::from_impersonate_entry_readwrite(
+                tx.qs_write.internal_search_uuid(UUID_IDM_ADMIN).unwrap(),
+            );
+            let reply = tx
+                .oauth2_registration_mutate(
+                    &admin,
+                    service_uuid,
+                    Command::Enable {
+                        allowed_profiles: [DynamicProfile::Interactive].into(),
+                        scopes: scopes.clone(),
+                        eligible: [UUID_IDM_ALL_PERSONS].into(),
+                    },
+                    ct,
+                )
+                .unwrap();
+            assert!(matches!(
+                reply,
+                Reply::Applied {
+                    generation: Some(_)
+                }
+            ));
+            tx.commit().unwrap();
+            let registration = idms
+                .proxy_read()
+                .await
+                .unwrap()
+                .oauth2_register("service", &registration_request, ct)
+                .unwrap();
+            assert!(is_dynamic(&registration.client_id));
+            assert_eq!(registration.scope, scopes);
+
+            // Subsequent starts preserve an operator's narrower permissions.
+            let mut tx = idms.proxy_write(duration_from_epoch_now()).await.unwrap();
+            tx.qs_write
+                .internal_modify_uuid(UUID_IDM_ACP_OAUTH2_MANAGE_V1, &remove_resource_access)
+                .unwrap();
+            tx.commit().unwrap();
+            drop(idms);
+            let server = open(&database);
+            server
+                .initialise_helper(duration_from_epoch_now(), DOMAIN_LEVEL_1_14)
+                .await
+                .unwrap();
+            assert!(!has_resource_access(&server).await);
+
+            // An explicit remigration that reapplies the built-in profiles
+            // also restores the resource indicator permissions.
+            let mut tx = server.write(duration_from_epoch_now()).await.unwrap();
+            tx.domain_remigrate(DOMAIN_LEVEL_1_12).unwrap();
+            tx.commit().unwrap();
+            assert!(has_resource_access(&server).await);
+        }
+    }
+
+    #[qs_test(domain_level = DOMAIN_LEVEL_1_12)]
+    async fn test_migrations_dl_1_12_to_1_13_restores_builtin_admin(server: &QueryServer) {
+        assert_migration_preserves_customisations(
+            server,
+            DOMAIN_LEVEL_1_12,
+            DOMAIN_LEVEL_1_13,
+            true,
+        )
+        .await;
+    }
+
+    #[qs_test(domain_level = DOMAIN_LEVEL_1_13)]
     async fn test_migrations_dl_previous_to_dl_target(server: &QueryServer) {
+        assert_migration_preserves_customisations(
+            server,
+            DOMAIN_LEVEL_1_13,
+            DOMAIN_LEVEL_1_14,
+            false,
+        )
+        .await;
+    }
+
+    async fn assert_migration_preserves_customisations(
+        server: &QueryServer,
+        previous_level: DomainVersion,
+        target_level: DomainVersion,
+        restores_builtin_admin: bool,
+    ) {
         let mut write_txn = server.write(duration_from_epoch_now()).await.unwrap();
 
         let db_domain_version = write_txn
@@ -1255,12 +1527,11 @@ mod tests {
             .get_ava_single_uint32(Attribute::Version)
             .expect("Attribute Version not present");
 
-        assert_eq!(db_domain_version, DOMAIN_PREVIOUS_TGT_LEVEL);
+        assert_eq!(db_domain_version, previous_level);
 
         // == SETUP ==
 
-        // Add a member to a group - it should not be removed.
-        // Remove a default member from a group - it should be returned.
+        // Replace the default administrator with an added member.
         let modlist = ModifyList::new_set(
             Attribute::Member,
             // This achieves both because this removes IDM_ADMIN from the group
@@ -1269,7 +1540,7 @@ mod tests {
         );
         write_txn
             .internal_modify_uuid(UUID_IDM_ADMINS, &modlist)
-            .expect("Unable to modify CredentialTypeMinimum");
+            .expect("Unable to change idm_admins membership");
 
         // Remove a group from an object that is "create once".  It should not
         // be re-added.
@@ -1293,14 +1564,13 @@ mod tests {
 
         // == Increase the version ==
         write_txn
-            .internal_apply_domain_migration(DOMAIN_TGT_LEVEL)
+            .internal_apply_domain_migration(target_level)
             .expect("Unable to set domain level");
 
         // post migration verification.
-        // Check that our group is as we left it
         let idm_admins_entry = write_txn
             .internal_search_uuid(UUID_IDM_ADMINS)
-            .expect("Unable to retrieve all persons");
+            .expect("Unable to retrieve idm_admins");
 
         debug!(?idm_admins_entry);
 
@@ -1308,10 +1578,9 @@ mod tests {
             .get_ava_refer(Attribute::Member)
             .expect("No members present");
 
-        // Still present
         assert!(members.contains(&UUID_ANONYMOUS));
-        // Was reverted
-        assert!(members.contains(&UUID_IDM_ADMIN));
+        // 1.13 refreshed the built-in group. The 1.14 upgrade leaves it alone.
+        assert_eq!(members.contains(&UUID_IDM_ADMIN), restores_builtin_admin);
 
         // Check that self-write still doesn't have all persons.
         let idm_people_self_name_write_entry = write_txn
