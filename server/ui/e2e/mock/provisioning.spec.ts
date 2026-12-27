@@ -459,6 +459,42 @@ test.describe("overview", () => {
     ]);
   });
 
+  test("asks about a few of them at a time", async ({ page, api }) => {
+    const mail = api.directory.provisioning.get("Mail");
+    const people = Array.from({ length: 25 }, (_, number) =>
+      person(100 + number, `held${number}`, `Held ${number}`),
+    );
+    api.directory.entries.push(...people);
+    mail.held = people.map(({ id }) => ({ person: id, rule: STAFF_RULE, issues: [] }));
+    mail.health!.held = people.length;
+    await page.goto(pathOf(MAIL));
+    const rows = main(page).getByRole("listitem");
+    await expect(rows).toHaveCount(20);
+    await expect(main(page)).toContainText("20 of 25");
+    const asked = () =>
+      api.directory.provisioning.queries.filter(
+        (query) => typeof query === "object" && query !== null && "explain" in query,
+      );
+    await expect.poll(() => asked().length).toBe(20);
+    await button(page, "Show more").click();
+    await expect(rows).toHaveCount(25);
+    await expect(rows.nth(20)).toBeFocused();
+    await expect(button(page, "Show more")).toHaveCount(0);
+  });
+
+  test("says that an account keeps its username", async ({ page, api }) => {
+    api.directory.provisioning.get("Mail").renamed = "david@example.com";
+    await page.goto(pathOf(MAIL));
+    await button(page, "Check a person").click();
+    await field(page, "Person").fill("dave");
+    await inDialog(page, "Check").click();
+    const account = dialog(page).getByRole("listitem");
+    await expect(account).toContainText(/^Dave SmithRule Staff\./);
+    await expect(account).toContainText(
+      "The rule now gives the username david@example.com, but the account keeps the one that it has.",
+    );
+  });
+
   test("shows only numbers if the names are hidden or unknown", async ({ page, api }) => {
     const { provisioning } = api.directory;
     provisioning.get("Mail").health!.held = 2;
@@ -659,7 +695,7 @@ test.describe("one rule", () => {
       "This person no longer gets an account in Mail. If they have one, it's suspended, not deleted.",
     );
     // Carol was also chosen herself.
-    await expect(dialog(page).getByRole("listitem")).toHaveText(["Dave Smithdave@example.com"]);
+    await expect(dialog(page).getByRole("listitem")).toHaveText(["Dave Smithdave"]);
     await checkAccessibility(page);
     await inDialog(page, "Remove").click();
     await expect(toast(page, "Removed")).toBeVisible();
@@ -778,6 +814,24 @@ test.describe("one rule", () => {
     await inDialog(page, "Approve again").click();
     await expect(toast(page, "Approved")).toBeVisible();
     expect(commandsOf(api)).toEqual([{ reapprove: { revision: OLD_RULE, rule: STAFF_RULE } }]);
+  });
+
+  test("isn't approved with what changed while editing was unlocked", async ({ page, api }) => {
+    const mail = api.directory.provisioning.get("Mail");
+    api.lock();
+    await page.goto(RULE_PATH);
+    await button(page, "Approve again").click();
+    const unlocking = dialog(page, "Unlock editing");
+    await unlocking.getByLabel("Authenticator code").fill(CODE);
+    await unlocking.getByLabel("Password").fill(PASSWORD);
+    mail.revision = OLD_RULE;
+    mail.rules[STAFF_RULE]!.primary = { Template: "{name}@example.org" };
+    await unlocking.getByRole("button", { name: "Unlock", exact: true }).click();
+    await expect(dialog(page, "Approve Staff again?")).toContainText(
+      "Somebody changed this after you opened it.",
+    );
+    await expect(inDialog(page, "Approve again")).toHaveCount(0);
+    expect(commandsOf(api)).toEqual([]);
   });
 
   for (const right of ["routing", "display", "group", "assign"] as const) {
@@ -932,13 +986,29 @@ test.describe("connection", () => {
     await openTab(page, MAIL, "Connection");
     await button(page, "Replace the access token").click();
     await field(page, "Access token").fill("synthetic-token");
-    mail.revision = OLD_RULE;
-    await reload(page);
-    await expect(inDialog(page, "Save")).toBeVisible();
     mail.revision = STAFF_RULE;
     mail.endpoint = "https://other.example.com/scim/v2";
     await reload(page);
     await expect(dialog(page)).toContainText("Somebody changed this after you opened it.");
+    await expect(inDialog(page, "Save")).toHaveCount(0);
+    expect(commandsOf(api)).toEqual([]);
+  });
+
+  test("doesn't save a token for an address that changed while editing was locked", async ({
+    page,
+    api,
+  }) => {
+    const mail = api.directory.provisioning.get("Mail");
+    await openTab(page, MAIL, "Connection");
+    await button(page, "Replace the access token").click();
+    await field(page, "Access token").fill("synthetic-token");
+    api.lock();
+    mail.revision = STAFF_RULE;
+    mail.endpoint = "https://other.example.com/scim/v2";
+    await reload(page);
+    await expect(dialog(page)).toContainText("Somebody changed this after you opened it.");
+    api.unlock();
+    await reload(page);
     await expect(inDialog(page, "Save")).toHaveCount(0);
     expect(commandsOf(api)).toEqual([]);
   });
@@ -1017,7 +1087,75 @@ test.describe("connection", () => {
   });
 });
 
+/** What each button asks about, on which tab or page. */
+const DECISIONS: [
+  name: string,
+  page: string,
+  action: string,
+  prepare?: Partial<MockDestination>,
+][] = [
+  ["Change the address", "Connection", "Change"],
+  ["Replace the access token", "Connection", "Save"],
+  ["Remove the token", "Connection", "Remove"],
+  ["Stop this server", "Advanced", "Stop"],
+  ["Start this server", "Advanced", "Start", { isActive: false }],
+  ["Move to another server", "Advanced", "Stop this server"],
+  ["Resume", "Overview", "Resume", { paused: true }],
+  ["Add", "rule", "Add"],
+  ["Remove help.{name}@example.org", "rule", "Remove"],
+];
+
+for (const [name, place, action, prepare] of DECISIONS) {
+  test(`"${name}" is not about what somebody changed meanwhile`, async ({ page, api }) => {
+    const mail = api.directory.provisioning.get("Mail");
+    Object.assign(mail, prepare);
+    if (place === "rule") {
+      await page.goto(RULE_PATH);
+    } else {
+      await openTab(page, MAIL, place);
+    }
+    await button(page, name).first().click();
+    await expect(inDialog(page, action)).toBeVisible();
+    mail.revision = OLD_RULE;
+    await reload(page);
+    await expect(dialog(page)).toContainText("Somebody changed this after you opened it.");
+    await expect(inDialog(page, action)).toHaveCount(0);
+    await inDialog(page, "Close").click();
+    await button(page, name).first().click();
+    await expect(inDialog(page, action)).toBeVisible();
+    expect(commandsOf(api)).toEqual([]);
+  });
+}
+
 test.describe("the server that sends changes", () => {
+  test("is chosen again if it can't go on after a restore", async ({ page, api }) => {
+    const mail = api.directory.provisioning.get("Mail");
+    const { replica, generation } = mail.designation!;
+    Object.assign(mail, { isActive: false, restored: generation });
+    await openTab(page, MAIL, "Advanced");
+    // Only a server that runs can say that it has stopped for good.
+    await expect(button(page, "Move to another server")).toHaveCount(0);
+    await button(page, "Start this server").click();
+    await dialog(page).getByRole("checkbox").check();
+    await inDialog(page, "Start").click();
+    await expect(toast(page, "Started")).toBeVisible();
+    await expect(dialog(page)).toHaveCount(0);
+    expect(mail.isActive).toBe(true);
+    expect(mail.designation!.generation).not.toBe(generation);
+    const { revision } = mail;
+    expect(commandsOf(api)).toEqual([
+      { activate: { revision: MAIL.revision, generation, previous_writer_isolated: true } },
+      { designate: { revision: MAIL.revision, replica } },
+      {
+        activate: {
+          revision,
+          generation: mail.designation!.generation,
+          previous_writer_isolated: true,
+        },
+      },
+    ]);
+  });
+
   test("stops, starts and stops for good", async ({ page, api }) => {
     const mail = api.directory.provisioning.get("Mail");
     await openTab(page, MAIL, "Advanced");

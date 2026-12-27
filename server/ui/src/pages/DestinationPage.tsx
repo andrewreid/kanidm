@@ -57,7 +57,12 @@ function Destination({ state }: { state: DestinationState }) {
           <AdvancedTab state={state} actions={actions} />
         </TabsContent>
       </Tabs>
-      <DestinationDialogs action={actions.action} state={state} onClose={actions.close} />
+      <DestinationDialogs
+        action={actions.action}
+        hasChanged={actions.hasChanged}
+        state={state}
+        onClose={actions.close}
+      />
     </>
   );
 }

@@ -52,7 +52,7 @@ export function accountName(rule: Rule | undefined, { texts }: Entry): string | 
   return (rule && fill(patternOf(rule.primary), texts)) ?? texts.name;
 }
 
-/** People with the account that each of them gets or loses. */
+/** People with the account that each of them gets, or with their username here. */
 export function PeopleList({
   title,
   accounts,
@@ -60,7 +60,11 @@ export function PeopleList({
 }: {
   title: string;
   accounts: (Assignment & { note?: string | undefined })[];
-  rules: Record<string, Rule>;
+  /**
+   * Left out for accounts that exist. They keep the username that they got, which the rule can have
+   * changed since.
+   */
+  rules?: Record<string, Rule>;
 }) {
   const people = useEntries(accounts.map(({ person }) => person));
   const rows = accounts
@@ -69,7 +73,7 @@ export function PeopleList({
       return {
         key: assignment,
         title: entry ? titleOf(entry) : person,
-        text: [entry && accountName(rules[rule], entry), note].filter(Boolean).join(". "),
+        text: [entry && accountName(rules?.[rule], entry), note].filter(Boolean).join(". "),
       };
     })
     .toSorted((a, b) => a.title.localeCompare(b.title));

@@ -566,24 +566,36 @@ export async function operate<Name extends keyof Operations>(
 
 /** Let the server that answers send the changes from now on. No other server may do so any more. */
 export async function takeOver(status: Status): Promise<void> {
-  let current = status;
-  const { local_replica: replica, destination } = status;
-  if (!isChosen(status)) {
-    if (!replica) {
-      throw new WriterError("not_designated");
-    }
-    const revision = await change(status, { designate: { revision: status.revision, replica } });
-    current = await getStatus(destination);
-    if (current.revision !== revision || current.designation?.replica !== replica) {
-      throw new WriterError("changed");
+  if (isChosen(status)) {
+    try {
+      await activate(status);
+      return;
+    } catch (error) {
+      // After a restore, a server can't go on from where it was. It has to be chosen again.
+      if (!(error instanceof WriterError && error.reason === "unavailable")) {
+        throw error;
+      }
     }
   }
-  const { revision, designation } = current;
+  const { local_replica: replica, destination } = status;
+  if (!replica) {
+    throw new WriterError("not_designated");
+  }
+  const revision = await change(status, { designate: { revision: status.revision, replica } });
+  const current = await getStatus(destination);
+  if (current.revision !== revision || current.designation?.replica !== replica) {
+    throw new WriterError("changed");
+  }
+  await activate(current);
+}
+
+async function activate(status: Status): Promise<void> {
+  const { revision, designation } = status;
   if (!designation) {
     throw new WriterError("changed");
   }
   const { generation } = designation;
-  await operate(current, "activate", { revision, generation, previous_writer_isolated: true });
+  await operate(status, "activate", { revision, generation, previous_writer_isolated: true });
 }
 
 /** The server that answered was chosen, and has not stopped for good. It perhaps has to start. */

@@ -34,6 +34,8 @@ import { useCheck, useHasChanged, type DestinationState } from "./useActions";
 
 interface Props {
   state: DestinationState;
+  /** What the user decided about is not what they saw. Dialogs that show it again don't need this. */
+  hasChanged: boolean;
   onClose: () => void;
 }
 
@@ -81,7 +83,7 @@ function writerOf({ revision, designation }: Status) {
   return { revision, generation: designation.generation };
 }
 
-function AddressDialog({ state: { status, app }, onClose }: Props) {
+function AddressDialog({ state: { status, app }, hasChanged, onClose }: Props) {
   const { t } = useTranslation();
   const [text, setText] = useState("");
   const endpoint = serviceAddress(text);
@@ -103,6 +105,7 @@ function AddressDialog({ state: { status, app }, onClose }: Props) {
               : null,
       })}
       change={() => change(status, { endpoint: { revision, endpoint: endpoint ?? "" } })}
+      hasChanged={hasChanged}
       done={t("profile.saved")}
       onClose={onClose}
     >
@@ -127,7 +130,7 @@ function AddressDialog({ state: { status, app }, onClose }: Props) {
 /** A token that can't be guessed, from the random numbers that browsers have for secrets. */
 const newToken = () => encodeBase64Url(crypto.getRandomValues(new Uint8Array(32)).buffer);
 
-function TokenDialog({ state: { status, app }, onClose }: Props) {
+function TokenDialog({ state: { status, app }, hasChanged, onClose }: Props) {
   const { t } = useTranslation();
   // These must not be kept anywhere else.
   const [entered, setEntered] = useState("");
@@ -135,10 +138,6 @@ function TokenDialog({ state: { status, app }, onClose }: Props) {
   const [isGenerated, setIsGenerated] = useState(false);
   const token = isGenerated ? generated : entered.trim();
   const { revision, configured, endpoint } = status;
-  const [{ endpoint: openedFor, revision: openedAt }] = useState(status);
-  // The token must not go anywhere else. The server hides the address while editing is locked.
-  const hasMoved =
-    openedFor === null ? revision !== openedAt : endpoint !== null && endpoint !== openedFor;
   const hint = [
     endpoint && t("provisioning.tokenFor", { address: endpoint }),
     t("provisioning.tokenOnce"),
@@ -158,7 +157,8 @@ function TokenDialog({ state: { status, app }, onClose }: Props) {
             : t("provisioning.badToken"),
       })}
       change={() => change(status, { set_credential: { revision, token } })}
-      hasChanged={hasMoved}
+      // The token must not go to another address.
+      hasChanged={hasChanged}
       done={t("profile.saved")}
       onClose={onClose}
     >
@@ -202,7 +202,7 @@ function TokenDialog({ state: { status, app }, onClose }: Props) {
   );
 }
 
-function RemoveTokenDialog({ state: { status, app }, onClose }: Props) {
+function RemoveTokenDialog({ state: { status, app }, hasChanged, onClose }: Props) {
   const { t } = useTranslation();
   const { revision } = status;
   return (
@@ -213,6 +213,7 @@ function RemoveTokenDialog({ state: { status, app }, onClose }: Props) {
       action={t("actions.remove")}
       isDestructive
       change={() => change(status, { clear_credential: { revision } })}
+      hasChanged={hasChanged}
       done={t("entries.removed")}
       onClose={onClose}
     />
@@ -235,7 +236,7 @@ function PauseDialog({ state: { status, app }, onClose }: Props) {
   );
 }
 
-function ResumeDialog({ state: { status, details, app }, onClose }: Props) {
+function ResumeDialog({ state: { status, details, app }, hasChanged, onClose }: Props) {
   const { t } = useTranslation();
   const { revision, outstanding, pending_suspensions: suspensions } = status;
   const [first] = details?.pending_suspensions ?? [];
@@ -258,6 +259,7 @@ function ResumeDialog({ state: { status, details, app }, onClose }: Props) {
       description={texts.filter(Boolean).join(" ")}
       action={t("provisioning.resume")}
       change={() => change(status, { resume: { revision } })}
+      hasChanged={hasChanged}
       done={t("provisioning.resumed")}
       onClose={onClose}
     />
@@ -304,7 +306,7 @@ function UseDialog({ state: { status, app }, onClose }: Props) {
   );
 }
 
-function StartDialog({ state: { status, app }, onClose }: Props) {
+function StartDialog({ state: { status, app }, hasChanged, onClose }: Props) {
   const { t } = useTranslation();
   const [isOnly, setIsOnly] = useState(false);
   return (
@@ -314,9 +316,8 @@ function StartDialog({ state: { status, app }, onClose }: Props) {
       description={t("provisioning.startText", { app })}
       action={t("provisioning.start")}
       check={() => ({ only: isOnly ? null : t("provisioning.confirmFirst") })}
-      change={() =>
-        operate(status, "activate", { ...writerOf(status), previous_writer_isolated: true })
-      }
+      change={() => takeOver(status)}
+      hasChanged={hasChanged}
       done={t("provisioning.started")}
       onClose={onClose}
     >
@@ -334,7 +335,7 @@ function StartDialog({ state: { status, app }, onClose }: Props) {
   );
 }
 
-function StopDialog({ state: { status, app }, onClose }: Props) {
+function StopDialog({ state: { status, app }, hasChanged, onClose }: Props) {
   const { t } = useTranslation();
   return (
     <CommandDialog
@@ -344,13 +345,14 @@ function StopDialog({ state: { status, app }, onClose }: Props) {
       action={t("provisioning.stop")}
       isDestructive
       change={() => operate(status, "deactivate", writerOf(status))}
+      hasChanged={hasChanged}
       done={t("provisioning.stopped")}
       onClose={onClose}
     />
   );
 }
 
-function MoveDialog({ state: { status, app }, onClose }: Props) {
+function MoveDialog({ state: { status, app }, hasChanged, onClose }: Props) {
   const { t } = useTranslation();
   return (
     <CommandDialog
@@ -360,6 +362,7 @@ function MoveDialog({ state: { status, app }, onClose }: Props) {
       action={t("provisioning.moveAction")}
       isDestructive
       change={() => operate(status, "drain", writerOf(status))}
+      hasChanged={hasChanged}
       done={t("provisioning.moved")}
       onClose={onClose}
     />

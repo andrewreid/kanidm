@@ -42,6 +42,10 @@ export interface MockDestination {
   tested: { at: number; verified: boolean } | null;
   designation: { replica: string; generation: string } | null;
   isActive: boolean;
+  /** The generation that a restore has ended. */
+  restored?: string;
+  /** What the rules now make of a username that an account no longer gets. */
+  renamed?: string;
   health: MockHealth | null;
   outstanding: number;
   rules: Record<string, MockRule>;
@@ -391,7 +395,7 @@ export class MockProvisioning {
         paths,
         action: held?.action ?? (isKnown && !held ? "NoChange" : "Hold"),
         issues,
-        primary_difference: null,
+        primary_difference: found.renamed ?? null,
         observed_at: found.health?.completed_at ?? null,
         outstanding: false,
       };
@@ -489,6 +493,9 @@ export class MockProvisioning {
           : this.#json("invalidstate", 409);
       case "activate":
         v.parse(v.literal(true), body["previous_writer_isolated"]);
+        if (found.restored && found.restored === found.designation?.generation) {
+          return this.#json({ writer_blocked: "unavailable" });
+        }
         found.isActive = true;
         return this.#json("activated");
       case "deactivate":

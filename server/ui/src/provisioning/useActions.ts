@@ -28,11 +28,14 @@ export interface DestinationState {
   isKnown: boolean;
 }
 
-type Known = Pick<DestinationState, "isCurrent" | "isKnown">;
-
 export interface Actions<Action> {
   /** The one whose dialog is open. */
   action: Action | null;
+  /**
+   * Whether somebody has changed the destination since the user chose this. They could have done
+   * that while the user unlocked editing, before the dialog opened.
+   */
+  hasChanged: boolean;
   isOffered: (action: Action) => boolean;
   /** Open the dialog, once editing is unlocked. */
   open: (action: Action) => void;
@@ -41,20 +44,21 @@ export interface Actions<Action> {
 
 /** The dialogs of a page, each of which needs its own permission. */
 export function useActions<Action>(
-  { isCurrent, isKnown }: Known,
+  { status: { revision }, isCurrent, isKnown }: DestinationState,
   isAllowed: (action: Action) => boolean,
 ): Actions<Action> {
   const { t } = useTranslation();
   const say = useSay();
-  const [action, setAction] = useState<Action | null>(null);
-  const open = useWhenUnlocked(isCurrent, (next: Action) =>
-    isAllowed(next) ? setAction(next) : say(t("provisioning.denied")),
+  const [chosen, setChosen] = useState<{ action: Action; revision: string } | null>(null);
+  const open = useWhenUnlocked(isCurrent, (next: NonNullable<typeof chosen>) =>
+    isAllowed(next.action) ? setChosen(next) : say(t("provisioning.denied")),
   );
   return {
-    action,
+    action: chosen && chosen.action,
+    hasChanged: chosen !== null && chosen.revision !== revision,
     isOffered: (next) => !isKnown || isAllowed(next),
-    open,
-    close: () => setAction(null),
+    open: (action) => open({ action, revision }),
+    close: () => setChosen(null),
   };
 }
 

@@ -4,7 +4,7 @@ import { CheckIcon } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { explain, operate, type Details } from "@/api/scimOutbound";
-import { CardHeader, Row, RowsCard, rowStyle } from "@/administration/RowsCard";
+import { CardHeader, MoreRows, Row, RowsCard, rowStyle, useMore } from "@/administration/RowsCard";
 import { Badge } from "@/components/Badge";
 import { Card } from "@/components/Card";
 import { Button } from "@/components/ui/button";
@@ -343,6 +343,8 @@ function HeldCard({ state, count }: { state: DestinationState; count: number }) 
   const { t } = useTranslation();
   const { details, status, app } = state;
   const held = details?.held;
+  // Each of them is a question to the server.
+  const { list, limit, showMore } = useMore();
   const [name, setName] = useState("");
   const { start, isPending } = useOperation(
     state,
@@ -362,8 +364,10 @@ function HeldCard({ state, count }: { state: DestinationState; count: number }) 
           ? t("provisioning.attentionNone")
           : !held?.length && t("provisioning.attentionHidden", { count })
       }
+      list={list}
+      more={<MoreRows total={held?.length ?? 0} limit={limit} showMore={showMore} />}
     >
-      {held?.map(({ assignment, person, rule }) =>
+      {held?.slice(0, limit).map(({ assignment, person, rule }) =>
         person ? (
           <HeldRow
             key={assignment}

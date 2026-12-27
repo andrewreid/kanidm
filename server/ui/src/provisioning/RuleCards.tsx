@@ -102,7 +102,7 @@ export function WhoCard({ state, uuid, rule }: RuleProps) {
       : "Group" in action
         ? access.group
         : access.assign;
-  const { action, isOffered, open, close } = useActions(state, isAllowed);
+  const { action, hasChanged, isOffered, open, close } = useActions(state, isAllowed);
   const entries = useEntries(rule.sources.map(uuidOf));
   const nameOf = (source: Source) => {
     const entry = entries.get(uuidOf(source));
@@ -133,7 +133,15 @@ export function WhoCard({ state, uuid, rule }: RuleProps) {
           }
         }}
       />
-      {action === "add" && <AddWhoDialog state={state} uuid={uuid} rule={rule} onClose={close} />}
+      {action === "add" && (
+        <AddWhoDialog
+          state={state}
+          uuid={uuid}
+          rule={rule}
+          hasChanged={hasChanged}
+          onClose={close}
+        />
+      )}
       {action !== null && action !== "add" && (
         <LossDialog
           state={state}
@@ -157,8 +165,9 @@ function AddWhoDialog({
   state: { status, app },
   uuid,
   rule,
+  hasChanged,
   onClose,
-}: RuleProps & { onClose: () => void }) {
+}: RuleProps & { hasChanged: boolean; onClose: () => void }) {
   const { t } = useTranslation();
   const session = useSession();
   const [name, setName] = useState("");
@@ -190,6 +199,7 @@ function AddWhoDialog({
       check={() => ({ name: name.trim() ? null : t("credentials.enterName") })}
       problemsOf={(error) => ({ name: error instanceof NameProblem ? error.text : null })}
       change={add}
+      hasChanged={hasChanged}
       refused={t("provisioning.refusedValue")}
       done={t("entries.added")}
       onClose={onClose}
@@ -231,7 +241,7 @@ export function AddressesCard({
       (sources ?? []).every((source) => ("Group" in source ? access.group : access.assign))
     );
   };
-  const { action, isOffered, open, close } = useActions(state, isAllowed);
+  const { action, hasChanged, isOffered, open, close } = useActions(state, isAllowed);
   const addresses = Object.entries(rule.aliases).toSorted(([, a], [, b]) =>
     patternOf(a.value).localeCompare(patternOf(b.value)),
   );
@@ -308,6 +318,8 @@ export function AddressesCard({
           state={state}
           uuid={uuid}
           rule={withoutAddress(rule, action.id)}
+          address={patternOf(chosen.value)}
+          hasChanged={hasChanged}
           onClose={close}
         />
       )}
@@ -319,18 +331,21 @@ function RemoveAddressDialog({
   state: { status, app },
   uuid,
   rule,
+  address,
+  hasChanged,
   onClose,
-}: RuleProps & { onClose: () => void }) {
+}: RuleProps & { address: string; hasChanged: boolean; onClose: () => void }) {
   const { t } = useTranslation();
   const session = useSession();
   return (
     <CommandDialog
       app={app}
-      title={t("provisioning.removeExtra")}
+      title={t("provisioning.removeExtra", { address })}
       description={t("provisioning.removeExtraText", { app })}
       action={t("actions.remove")}
       isDestructive
       change={() => saveRule(status, session.uuid, uuid, rule)}
+      hasChanged={hasChanged}
       done={t("entries.removed")}
       onClose={onClose}
     />

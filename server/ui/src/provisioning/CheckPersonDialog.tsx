@@ -153,13 +153,16 @@ function Accounts({
         title={t("provisioning.accounts", { count: found.length })}
         rows={found.map(({ account, state: badge, text }) => {
           const rule = status.rules?.[account.rule];
+          const { primary_difference: renamed } = account;
           return {
             key: account.assignment,
-            title: accountName(rule, person) ?? name,
+            // An account keeps the username that it got.
+            title: (renamed === null ? accountName(rule, person) : undefined) ?? name,
             text: [
               t("provisioning.byRule", { rule: titleOf({ ...rule, uuid: account.rule }) }),
               reason(account.paths),
               text,
+              renamed !== null && t("provisioning.keepsUsername", { username: renamed }),
             ]
               .filter(Boolean)
               .join(" "),

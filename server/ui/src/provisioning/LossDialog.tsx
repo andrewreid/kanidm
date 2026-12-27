@@ -64,7 +64,6 @@ export function LossDialog({
             <PeopleList
               title={t("provisioning.people", { count: losses.length })}
               accounts={losses}
-              rules={status.rules ?? {}}
             />
           )}
         </CheckResult>

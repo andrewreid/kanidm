@@ -19,7 +19,9 @@ export function AdvancedTab({
   const { designation, health, local_activation: activation } = status;
   const isDrained = health?.drained ?? false;
   const isHere = designation !== null && activation !== "not_designated";
-  const canMove = isChosen(status);
+  const canStart = isChosen(status);
+  // Only a server that is running can vouch for what it sent.
+  const canStop = canStart && activation === "active";
   const seenAt = health?.seen_at ?? null;
   const elsewhere =
     seenAt === null
@@ -44,8 +46,9 @@ export function AdvancedTab({
       title={t("provisioning.server")}
       description={t("provisioning.serverText")}
       button={
-        canMove
-          ? isOffered("move") && (
+        canStart
+          ? canStop &&
+            isOffered("move") && (
               <Button variant="outline" onClick={() => open("move")}>
                 {t("provisioning.moveButton")}
               </Button>
@@ -70,7 +73,7 @@ export function AdvancedTab({
           }
           badge={badge}
         >
-          {canMove && activation === "active" && isOffered("stop") && (
+          {canStop && isOffered("stop") && (
             <Button
               variant="remove"
               aria-label={t("provisioning.stopServer")}
@@ -79,7 +82,7 @@ export function AdvancedTab({
               {t("provisioning.stop")}
             </Button>
           )}
-          {canMove && activation === "inactive" && isOffered("start") && (
+          {canStart && !canStop && isOffered("start") && (
             <Button
               variant="ghost"
               aria-label={t("provisioning.startServer")}

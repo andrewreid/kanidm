@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link, useParams } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
-import { canonicalRule, change, saveRule, type Rule, type Source } from "@/api/scimOutbound";
+import { change, saveRule, type Rule, type Source } from "@/api/scimOutbound";
 import { parseUuid } from "@/api/uuid";
 import { PageHeader } from "@/administration/PageHeader";
 import { Badge } from "@/components/Badge";
@@ -13,7 +13,7 @@ import { LossDialog } from "@/provisioning/LossDialog";
 import { AccountCard, AddressesCard, WhoCard, type RuleProps } from "@/provisioning/RuleCards";
 import { titleOf } from "@/provisioning/describe";
 import { statusQuery } from "@/provisioning/queries";
-import { useActions, useHasChanged } from "@/provisioning/useActions";
+import { useActions } from "@/provisioning/useActions";
 import { useSession } from "@/session/SessionGate";
 
 const ROUTE = "/session/provisioning/$id/rules/$rule";
@@ -58,7 +58,7 @@ function RuleDetails({ state, uuid, rule }: RuleProps) {
       approve: access.routing && access.display && canUseAll,
       clear: canUseAll && (sources.length === rule.sources.length || access.routing),
     }[action];
-  const { action, isOffered, open, close } = useActions(state, isAllowed);
+  const { action, hasChanged, isOffered, open, close } = useActions(state, isAllowed);
   const retired: Rule = { ...rule, retired: true };
   return (
     <>
@@ -94,10 +94,23 @@ function RuleDetails({ state, uuid, rule }: RuleProps) {
         </>
       )}
       {action === "approve" && (
-        <ApproveDialog state={state} uuid={uuid} rule={rule} title={title} onClose={close} />
+        <ApproveDialog
+          state={state}
+          uuid={uuid}
+          title={title}
+          hasChanged={hasChanged}
+          onClose={close}
+        />
       )}
       {action === "clear" && (
-        <ClearDialog state={state} uuid={uuid} rule={rule} title={title} onClose={close} />
+        <ClearDialog
+          state={state}
+          uuid={uuid}
+          rule={rule}
+          title={title}
+          hasChanged={hasChanged}
+          onClose={close}
+        />
       )}
       {action === "retire" && (
         <LossDialog
@@ -116,10 +129,16 @@ function RuleDetails({ state, uuid, rule }: RuleProps) {
   );
 }
 
-type DialogProps = RuleProps & { title: string; onClose: () => void };
+type DialogProps = RuleProps & { title: string; hasChanged: boolean; onClose: () => void };
 
 /** An approval only counts for as long as whoever gave it could give it again. */
-function ApproveDialog({ state: { status, app }, uuid, rule, title, onClose }: DialogProps) {
+function ApproveDialog({
+  state: { status, app },
+  uuid,
+  title,
+  hasChanged,
+  onClose,
+}: Omit<DialogProps, "rule">) {
   const { t } = useTranslation();
   const { revision } = status;
   return (
@@ -129,7 +148,7 @@ function ApproveDialog({ state: { status, app }, uuid, rule, title, onClose }: D
       description={t("provisioning.approveText", { app })}
       action={t("provisioning.approve")}
       change={() => change(status, { reapprove: { revision, rule: uuid } })}
-      hasChanged={useHasChanged(canonicalRule(rule))}
+      hasChanged={hasChanged}
       refused={t("provisioning.refusedValue")}
       done={t("provisioning.approved")}
       onClose={onClose}
@@ -138,7 +157,14 @@ function ApproveDialog({ state: { status, app }, uuid, rule, title, onClose }: D
 }
 
 /** A retired rule doesn't need anybody any more, and one that was deleted gets in the way. */
-function ClearDialog({ state: { status, app }, uuid, rule, title, onClose }: DialogProps) {
+function ClearDialog({
+  state: { status, app },
+  uuid,
+  rule,
+  title,
+  hasChanged,
+  onClose,
+}: DialogProps) {
   const { t } = useTranslation();
   const session = useSession();
   const cleared: Rule = {
@@ -160,6 +186,7 @@ function ClearDialog({ state: { status, app }, uuid, rule, title, onClose }: Dia
       action={t("actions.remove")}
       isDestructive
       change={() => saveRule(status, session.uuid, uuid, cleared)}
+      hasChanged={hasChanged}
       done={t("entries.removed")}
       onClose={onClose}
     />

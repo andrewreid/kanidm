@@ -519,6 +519,26 @@ describe("taking over", () => {
     expect(sent).toEqual([{ destination, command: { activate } }]);
   });
 
+  it("chooses a restored server again, because it can't go on with the old generation", async () => {
+    const again = { ...chosen, revision, designation: { replica: actor, generation: actor } };
+    const applied = { applied: { destination, revision } };
+    const blocked = { writer_blocked: "unavailable" };
+    const sent = respondInOrder(blocked, applied, { status: again }, "activated");
+    await takeOver(chosen);
+    expect(sent).toEqual([
+      { destination, command: { activate } },
+      { destination, command: { designate: { revision: rule, replica: actor } } },
+      "status",
+      { destination, command: { activate: { ...activate, revision, generation: actor } } },
+    ]);
+  });
+
+  it("doesn't choose a server again that didn't start for another reason", async () => {
+    const sent = respondInOrder({ writer_blocked: "busy" });
+    await expect(takeOver(chosen)).rejects.toMatchObject({ reason: "busy" });
+    expect(sent).toHaveLength(1);
+  });
+
   it("doesn't start if somebody chose another server meanwhile", async () => {
     const other = { ...chosen, designation: { replica: destination, generation: destination } };
     const applied = { applied: { destination, revision: rule } };
