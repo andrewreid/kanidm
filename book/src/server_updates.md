@@ -31,6 +31,36 @@ If _any_ task yields a `FAIL` then a future upgrade will also fail. A `FAIL` sta
 and affected entries that must be resolved before the next upgrade can complete successfully. If all tasks yield a
 `PASS` status then you can begin the upgrade process.
 
+## Replacement of the Web UI
+
+This fork replaces the earlier web UI with a new one at the same address. No data is changed. Old addresses of the
+earlier UI are not redirected, so do the following when you upgrade.
+
+Before you upgrade:
+
+1. If people sign in through an external provider, register `https://idm.example.com/oauth2/callback` with every such
+   provider, using the origin of your server. The earlier address, `/ui/login/oauth2_landing`, is no longer served, and
+   sign-in through a provider fails until the new one is registered. Keep the earlier address registered until you are
+   sure that you don't need to go back.
+2. Find the applications in which someone entered the authorisation address by hand. Applications that use the discovery
+   document need no change, but may have to be restarted to read it again.
+3. Check that people can use a browser with JavaScript. Every way of signing in requires it.
+4. If you mount a file at `/hpkg/override.css`, remove the mount. It
+   [no longer has any effect](customising.md#custom-css). The site display name and image still work.
+
+After you upgrade, change each authorisation address that was entered by hand from `https://idm.example.com/ui/oauth2`
+to `https://idm.example.com/oauth2/authorise`. People can't sign in to these applications until you do. Update bookmarks
+and links to pages of the earlier UI. Links in emails, for example to reset credentials, continue to work.
+
+Scripts that called `/oauth2/authorise` for its JSON response, or `/oauth2/authorise/permit` and
+`/oauth2/authorise/reject`, must change. These no longer exist, and only a browser can authorise an application.
+
+With the role `WriteReplicaNoUI`, a server has no pages. It also no longer serves `/oauth2/authorise`, so send browsers
+to a server with another role.
+
+To go back to the earlier UI, run the previous version of the server, and change the authorisation addresses back. If
+the upgrade also raised the domain level or patch level, follow the rollback steps for that change.
+
 ## 1.14 Pilot Patch Level 4
 
 Patch level 4 adds OAuth2 resource indicators at domain level 1.14 (18). Earlier builds ignored `resource` from manually

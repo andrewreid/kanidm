@@ -44,6 +44,22 @@ docker run --rm -i -t -v kanidmd:/data \
     kanidm/server:latest /sbin/kanidmd configtest
 ```
 
+### Web UI and server role
+
+The `role` option decides whether a server has the web UI. It is a top-level option of `server.toml`:
+
+| `role`             | Web UI and sign-in to applications |
+| ------------------ | ---------------------------------- |
+| `WriteReplica`     | Yes. This is the default           |
+| `ReadOnlyReplica`  | Yes                                |
+| `WriteReplicaNoUI` | No                                 |
+
+A `WriteReplicaNoUI` server serves the APIs only. It has no pages under `/ui`, does not serve `/oauth2/authorise`, and
+can't receive people who return from an external provider at `/oauth2/callback`. Send browsers to another server.
+
+The web UI needs a browser with JavaScript. If it is missing from the installation, a server with one of the other roles
+refuses to start. You can change [the site name and image](customising.md), but not its styles.
+
 ### Outbound SCIM with a private CA
 
 Outbound SCIM destinations use the platform trust store by default. For a destination served by a private CA, add a
