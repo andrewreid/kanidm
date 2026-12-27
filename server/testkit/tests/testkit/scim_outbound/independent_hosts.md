@@ -65,14 +65,15 @@ requests behind the fence. Keep credentials and raw logs in the isolated lab.
    generation on B. Confirm B's first provider lookup covering the assignment finishes while the request is still held
    and yields no matching User. Verify B reports recovery required and sends no creates for that destination. Commit a
    change for B's unrelated destination while recovery is pending and verify the change at its provider endpoint.
-3. **Account for the request and review recovery.** In one case where the delayed create is expected to commit, use
-   **Review writer recovery** on B with an elevated session that has configuration authority and can read the saved
-   rules and their sources. Then release the POST, record its terminal outcome and independently read the provider
-   inventory. After accounting for A's in-flight work, if the review was available and the create changed inventory,
-   keep the revision and generation fixed and verify that **Accept writer recovery** reports changed evidence and leaves
-   recovery pending. If the page discarded the review, use its exact saved result through the recovery API from the same
-   authorised session. Record the stale acceptance check as unverified if the review was unavailable or the inventory
-   stayed unchanged.
+3. **Account for the request and review recovery.** After B's lookup and unrelated-write checks, keep the POST held for
+   a pre-commit review in one case where the delayed create is expected to commit. Use **Review writer recovery** on B
+   with an elevated session that has configuration authority and can read the saved rules and their sources. In every
+   matrix case, release the POST after these checks and any pre-commit review. Record its terminal outcome, account for
+   A's in-flight work and independently read the provider inventory. For the pre-commit review case, if the review was
+   available and the create changed inventory, keep the revision and generation fixed and verify that **Accept writer
+   recovery** reports changed evidence and leaves recovery pending. If the page discarded the review, use its exact
+   saved result through the recovery API from the same authorised session. Record the stale acceptance check as
+   unverified if the review was unavailable or the inventory stayed unchanged.
 
    Confirm there is one matching User with the original `externalId` and provider ID when the create succeeded. In the
    loss cases, verify suspension on that ID when ownership is proven, or verify the unresolved User stays unchanged. Use
