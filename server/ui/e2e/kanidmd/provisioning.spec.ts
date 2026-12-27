@@ -199,7 +199,7 @@ test("somebody with permission can manage a destination, and an unlocked person 
 
   await page.goto(rulePath);
   await button(page, "Remove Alice").click();
-  await expect(dialog).toContainText("This person loses their account in Renamed.");
+  await expect(dialog).toContainText("This person no longer gets an account in Renamed.");
   await expect(dialog.getByRole("listitem")).toContainText("Alice");
   await inDialog("Remove").click();
   await expect(dialog).toHaveCount(0);

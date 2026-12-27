@@ -13,7 +13,14 @@ import { titleOf as entryTitle } from "@/entry/describe";
 import { ENTRIES_KEY } from "@/entry/queries";
 import { CheckPersonDialog } from "./CheckPersonDialog";
 import { EntryLink } from "./EntryLink";
-import { canOperate, isActive, isStuck, sortedRules, type Trouble } from "./describe";
+import {
+  canHaveAccounts,
+  canOperate,
+  isActive,
+  isStuck,
+  sortedRules,
+  type Trouble,
+} from "./describe";
 import { useEntries } from "./queries";
 import type { DestinationActions } from "./rights";
 import { formatSeconds, useAccountText } from "./texts";
@@ -53,9 +60,6 @@ function Steps({ state: { status, app }, actions: { isOffered, open } }: Props) 
   const rules = sortedRules(status.rules ?? {}).filter(([, { retired }]) => !retired);
   const [first] = rules;
   const isHere = isActive(status);
-  // Those who have an account from before can have to lose it, even if no rule gives any now.
-  const { active_people: active, pending_suspensions: suspensions, outstanding } = status;
-  const hasAccounts = active + suspensions + outstanding > 0;
   const steps = [
     {
       title: t("provisioning.stepToken"),
@@ -72,7 +76,8 @@ function Steps({ state: { status, app }, actions: { isOffered, open } }: Props) 
           ? t("provisioning.stepRuleText")
           : t("provisioning.rulesHidden"),
       isDone: rules.some(([, { sources }]) => sources.length > 0),
-      isOptional: hasAccounts,
+      // Even if no rule gives an account now, those from before can have to be suspended.
+      isOptional: canHaveAccounts(status),
       action: first
         ? t("provisioning.stepRuleOpen")
         : isOffered("addRule") && t("provisioning.stepRuleAction"),

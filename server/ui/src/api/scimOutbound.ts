@@ -416,6 +416,7 @@ const WriterBlock = v.picklist([
   "paused",
   "inactive",
   "not_designated",
+  "retired",
   "unavailable",
   "credential_rejected",
   "held",
@@ -572,7 +573,7 @@ export async function takeOver(status: Status): Promise<void> {
       return;
     } catch (error) {
       // After a restore, a server can't go on from where it was. It has to be chosen again.
-      if (!(error instanceof WriterError && error.reason === "unavailable")) {
+      if (!(error instanceof WriterError && error.reason === "retired")) {
         throw error;
       }
     }

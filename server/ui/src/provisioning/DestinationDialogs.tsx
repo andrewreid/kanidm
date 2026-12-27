@@ -5,6 +5,7 @@ import { encodeBase64Url } from "@/api/base64url";
 import {
   WriterError,
   change,
+  isChosen,
   operate,
   previewEnable,
   reviewRecovery,
@@ -22,6 +23,7 @@ import { ListedRows, PeopleList } from "./PeopleList";
 import { UsernameFields } from "./UsernameFields";
 import {
   MAX_NAME,
+  canHaveAccounts,
   draftOfUsername,
   hadServer,
   mappingOfUsername,
@@ -36,6 +38,8 @@ interface Props {
   state: DestinationState;
   /** What the user decided about is not what they saw. Dialogs that show it again don't need this. */
   hasChanged: boolean;
+  /** The destination when the user chose the action. */
+  seen: Status | null;
   onClose: () => void;
 }
 
@@ -267,7 +271,7 @@ function ResumeDialog({ state: { status, details, app }, hasChanged, onClose }: 
 }
 
 /** Two servers at the same time could create accounts twice, so the user has to rule that out. */
-function UseDialog({ state: { status, app }, onClose }: Props) {
+function UseDialog({ state: { status, app }, seen, onClose }: Props) {
   const { t } = useTranslation();
   const [needsConfirmation] = useState(() => hadServer(status));
   // Choosing this server is what the dialog does, also if it then doesn't start.
@@ -275,6 +279,9 @@ function UseDialog({ state: { status, app }, onClose }: Props) {
   const other = designation && designation.replica !== replica ? designation.generation : null;
   const isAnother = useHasChanged(other) && other !== null;
   const isUsed = !needsConfirmation && !designation && hadServer(status);
+  // With several servers behind one address, another one can answer. It is unknown while locked.
+  const [asked] = useState(seen?.local_replica ?? replica);
+  const isElsewhere = Boolean(asked && replica && asked !== replica);
   const [hasStopped, setHasStopped] = useState(false);
   return (
     <CommandDialog
@@ -286,7 +293,7 @@ function UseDialog({ state: { status, app }, onClose }: Props) {
         stopped: hasStopped || !needsConfirmation ? null : t("provisioning.confirmFirst"),
       })}
       change={() => takeOver(status)}
-      hasChanged={isAnother || isUsed}
+      hasChanged={isAnother || isUsed || isElsewhere}
       done={t("provisioning.used")}
       onClose={onClose}
     >
@@ -317,7 +324,8 @@ function StartDialog({ state: { status, app }, hasChanged, onClose }: Props) {
       action={t("provisioning.start")}
       check={() => ({ only: isOnly ? null : t("provisioning.confirmFirst") })}
       change={() => takeOver(status)}
-      hasChanged={hasChanged}
+      // With several servers behind one address, another one can answer.
+      hasChanged={hasChanged || !isChosen(status)}
       done={t("provisioning.started")}
       onClose={onClose}
     >
@@ -369,17 +377,16 @@ function MoveDialog({ state: { status, app }, hasChanged, onClose }: Props) {
   );
 }
 
-function TurnOnDialog({ state: { status, app }, onClose }: Props) {
+function TurnOnDialog({ state: { status, app }, seen, onClose }: Props) {
   const { t } = useTranslation();
   const issueText = useIssueText(app);
   const check = useCheck(status, "enable", (signal) => previewEnable(status, signal));
   const { result } = check;
-  const { active_people: active, pending_suspensions: suspensions } = status;
   const texts = [
     result?.accounts.length === 0
       ? t("provisioning.turnOnNobody", { app })
       : t("provisioning.turnOnText", { app }),
-    active + suspensions > 0 && t("provisioning.turnOnSuspends"),
+    canHaveAccounts(status) && t("provisioning.turnOnSuspends"),
   ];
   return (
     <CommandDialog
@@ -387,6 +394,8 @@ function TurnOnDialog({ state: { status, app }, onClose }: Props) {
       title={t("provisioning.turnOnTitle", { app })}
       description={texts.filter(Boolean).join(" ")}
       action={t("provisioning.turnOn")}
+      // The people are shown again. Another address or server is not, and either changes this.
+      hasChanged={seen?.designation?.generation !== status.designation?.generation}
       isReady={readyAfter(check)}
       change={async () => {
         if (result) {
@@ -556,6 +565,8 @@ function NewRuleDialog({
         };
         await saveRule(status, session.uuid, uuid, rule);
       }}
+      // An answer was lost. Trying again would undo what somebody has changed about it since.
+      hasChanged={status.rules?.[uuid] !== undefined}
       done={t("entries.created")}
       onDone={() =>
         navigate({

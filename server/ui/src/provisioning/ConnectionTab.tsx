@@ -13,6 +13,7 @@ import { Detail } from "@/entry/DetailsCard";
 import { FormCard } from "@/entry/FormCard";
 import { SaveForm } from "@/entry/SaveForm";
 import { useChange } from "@/entry/useChange";
+import { Note } from "@/layout/Note";
 import { MAX_NAME, canOperate } from "./describe";
 import { refreshProvisioning } from "./queries";
 import { isAllowed, type DestinationActions } from "./rights";
@@ -51,7 +52,7 @@ function Details({ state: { status, app, isCurrent, isKnown } }: { state: Destin
     >
       {(edited, close) =>
         edited ? (
-          <NameForm status={status} app={app} onClose={close} />
+          <NameForm status={status} before={edited.name} app={app} onClose={close} />
         ) : (
           <dl>
             <Detail name={t("entries.name")}>{name ?? t("profile.none")}</Detail>
@@ -82,13 +83,26 @@ function Details({ state: { status, app, isCurrent, isKnown } }: { state: Destin
   );
 }
 
-function NameForm({ status, app, onClose }: { status: Status; app: string; onClose: () => void }) {
+function NameForm({
+  status,
+  before,
+  app,
+  onClose,
+}: {
+  status: Status;
+  /** The name when the user began. */
+  before: string | null;
+  app: string;
+  onClose: () => void;
+}) {
   const { t } = useTranslation();
   const say = useSay();
   const client = useQueryClient();
   const explain = useExplain(app);
   const form = useRef<HTMLFormElement>(null);
-  const [entered, setName] = useState(status.name ?? "");
+  const [entered, setName] = useState(before ?? "");
+  // The name that somebody else chose meanwhile, once the user knows about it.
+  const [warnedOf, setWarnedOf] = useState(before);
   const [problems, setProblems] = useState<Problems>({});
   const name = entered.trim();
   const rename = useChange({
@@ -108,8 +122,12 @@ function NameForm({ status, app, onClose }: { status: Status; app: string; onClo
       if (problem) {
         return;
       }
-      if (name === status.name) {
+      if (name === before || name === status.name) {
         onClose();
+        return;
+      }
+      if (status.name !== warnedOf) {
+        setWarnedOf(status.name);
         return;
       }
     }
@@ -120,7 +138,13 @@ function NameForm({ status, app, onClose }: { status: Status; app: string; onClo
       form={form}
       change={rename}
       note={
-        error && <ChangeError error={error} refused={t("entries.refused")} text={explain(error)} />
+        error ? (
+          <ChangeError error={error} refused={t("entries.refused")} text={explain(error)} />
+        ) : (
+          warnedOf !== before && (
+            <Note>{t("provisioning.nameChanged", { name: warnedOf ?? t("profile.none") })}</Note>
+          )
+        )
       }
       errors={problems}
       onSubmit={save}

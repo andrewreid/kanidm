@@ -72,6 +72,9 @@ export function AddressDialog({
     const next = { ...rule, aliases: { ...rule.aliases, [id]: alias } };
     return saveRule(status, session.uuid, uuid, next);
   };
+  const hasChanged = useHasChanged(before && JSON.stringify(before.alias));
+  // An answer was lost. Trying again would undo what somebody has changed about it since.
+  const isThere = !before && rule.aliases[id] !== undefined;
   return (
     <CommandDialog
       app={app}
@@ -85,7 +88,7 @@ export function AddressDialog({
       problemsOf={(error) => ({ group: error instanceof NameProblem ? error.text : null })}
       change={save}
       // The fields still have what was there before, such as who gets the address.
-      hasChanged={useHasChanged(before && JSON.stringify(before.alias))}
+      hasChanged={hasChanged || isThere}
       refused={t("provisioning.refusedValue")}
       done={before ? t("profile.saved") : t("entries.added")}
       onClose={onClose}

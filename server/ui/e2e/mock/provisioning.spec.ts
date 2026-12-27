@@ -295,6 +295,23 @@ test.describe("turning on", () => {
     expect(files.enabled).toBe(true);
   });
 
+  test("is not about another address or server", async ({ page, api }) => {
+    const files = api.directory.provisioning.get("Files");
+    await page.goto(pathOf(READY));
+    await button(page, "Turn on").click();
+    await expect(dialog(page).getByRole("listitem")).toHaveCount(2);
+    // Another address needs its own access token and designation.
+    Object.assign(files, {
+      revision: OLD_RULE,
+      endpoint: "https://elsewhere.example.com/scim/v2",
+      designation: { replica: THIS_SERVER, generation: OLD_RULE },
+    });
+    await inDialog(page, "Turn on").click();
+    await expect(dialog(page)).toContainText("Somebody changed this after you opened it.");
+    await expect(inDialog(page, "Turn on")).toHaveCount(0);
+    expect(files.enabled).toBe(false);
+  });
+
   test("never shows people with rules from before", async ({ page, api }) => {
     const { provisioning } = api.directory;
     const files = provisioning.get("Files");
@@ -317,11 +334,9 @@ test.describe("turning on", () => {
   test("is possible without a rule, to suspend the accounts from before", async ({ page, api }) => {
     const files = api.directory.provisioning.get("Files");
     files.rules = { [OLD_RULE]: rule({ name: "Interns", retired: true }) };
+    // Somebody can have turned an account back on in the application, which no number shows.
     await page.goto(pathOf(READY));
     await expect(main(page).getByRole("listitem")).toHaveCount(4);
-    await expect(button(page, "Turn on")).toHaveCount(0);
-    files.overdue = [{ person: DAVE.id, rule: OLD_RULE }];
-    await reload(page);
     await button(page, "Turn on").click();
     await expect(dialog(page)).toContainText(
       "Accounts of people who no longer qualify are suspended.",
@@ -492,6 +507,18 @@ test.describe("overview", () => {
     await expect(account).toContainText(/^Dave SmithRule Staff\./);
     await expect(account).toContainText(
       "The rule now gives the username david@example.com, but the account keeps the one that it has.",
+    );
+  });
+
+  test("says what an account misses even if it works", async ({ page, api }) => {
+    const mail = api.directory.provisioning.get("Mail");
+    mail.warnings = ["MissingOptionalAlias", "DisplayNameDifference"];
+    await page.goto(pathOf(MAIL));
+    await button(page, "Check a person").click();
+    await field(page, "Person").fill("dave");
+    await inDialog(page, "Check").click();
+    await expect(dialog(page).getByRole("listitem")).toContainText(
+      /Up to date since .*They have no value for an extra address\. .*The display name in Mail is different\.Up to date$/,
     );
   });
 
@@ -934,6 +961,33 @@ test.describe("one rule", () => {
     expect(aliases()).toHaveLength(1);
   });
 
+  test("never undoes a change to an address whose answer was lost", async ({ page, api }) => {
+    const { provisioning } = api.directory;
+    const { rules } = provisioning.get("Mail");
+    await page.goto(RULE_PATH);
+    await button(page, "Add address").click();
+    await field(page, "Address").fill("{name}@example.org");
+    provisioning.answers.push(unreachable);
+    await inDialog(page, "Add").click();
+    await expect(dialog(page).getByRole("alert")).toBeVisible();
+    expect(commandsOf(api)).toHaveLength(1);
+    // It was added, and somebody has changed it since.
+    const sent = JSON.stringify(commandsOf(api)[0]);
+    const known = Object.keys(rules[STAFF_RULE]!.aliases);
+    const [added] = [...sent.matchAll(/"([0-9a-f-]{36})":\{"value"/g)]
+      .map(([, uuid]) => uuid!)
+      .filter((uuid) => !known.includes(uuid));
+    rules[STAFF_RULE]!.aliases[added!] = {
+      value: { Template: "{name}@example.com" },
+      required: true,
+      sources: null,
+    };
+    await reload(page);
+    await expect(dialog(page)).toContainText("Somebody changed this after you opened it.");
+    await expect(inDialog(page, "Add")).toHaveCount(0);
+    expect(commandsOf(api)).toHaveLength(1);
+  });
+
   test("offers only what the user can change", async ({ page, api }) => {
     const { provisioning } = api.directory;
     provisioning.access = { ...provisioning.access, group: false, rules: false };
@@ -1085,6 +1139,29 @@ test.describe("connection", () => {
       { rename_destination: { revision: MAIL.revision, name: "Post" } },
     ]);
   });
+
+  test("never puts an old name back", async ({ page, api }) => {
+    const mail = api.directory.provisioning.get("Mail");
+    await openTab(page, MAIL, "Connection");
+    await button(page, "Edit").click();
+    mail.name = "Post";
+    await reload(page);
+    await expect(heading(page)).toHaveText("Post");
+    await button(page, "Save").click();
+    await expect(field(page, "Name")).toHaveCount(0);
+    expect(commandsOf(api)).toEqual([]);
+
+    await button(page, "Edit").click();
+    await field(page, "Name").fill("Letters");
+    mail.name = "Parcels";
+    await reload(page);
+    await expect(heading(page)).toHaveText("Parcels");
+    await button(page, "Save").click();
+    await expect(main(page)).toContainText("Somebody else changed the name to Parcels meanwhile.");
+    expect(commandsOf(api)).toEqual([]);
+    await button(page, "Save").click();
+    await expect(heading(page)).toHaveText("Letters");
+  });
 });
 
 /** What each button asks about, on which tab or page. */
@@ -1128,6 +1205,24 @@ for (const [name, place, action, prepare] of DECISIONS) {
 }
 
 test.describe("the server that sends changes", () => {
+  for (const [name, action, prepare] of [
+    ["Start this server", "Start", { isActive: false }],
+    ["Use this server", "Use this server", { designation: null, health: null }],
+  ] as const) {
+    test(`"${name}" is not about another one that answers meanwhile`, async ({ page, api }) => {
+      const { provisioning } = api.directory;
+      Object.assign(provisioning.get("Mail"), prepare);
+      await openTab(page, MAIL, "Advanced");
+      await button(page, name).click();
+      await expect(inDialog(page, action)).toBeVisible();
+      provisioning.server = OTHER_SERVER;
+      await reload(page);
+      await expect(dialog(page)).toContainText("Somebody changed this after you opened it.");
+      await expect(inDialog(page, action)).toHaveCount(0);
+      expect(commandsOf(api)).toEqual([]);
+    });
+  }
+
   test("is chosen again if it can't go on after a restore", async ({ page, api }) => {
     const mail = api.directory.provisioning.get("Mail");
     const { replica, generation } = mail.designation!;

@@ -193,6 +193,7 @@ it.each([
   "paused",
   "inactive",
   "not_designated",
+  "retired",
   "unavailable",
   "credential_rejected",
   "held",
@@ -522,7 +523,7 @@ describe("taking over", () => {
   it("chooses a restored server again, because it can't go on with the old generation", async () => {
     const again = { ...chosen, revision, designation: { replica: actor, generation: actor } };
     const applied = { applied: { destination, revision } };
-    const blocked = { writer_blocked: "unavailable" };
+    const blocked = { writer_blocked: "retired" };
     const sent = respondInOrder(blocked, applied, { status: again }, "activated");
     await takeOver(chosen);
     expect(sent).toEqual([
@@ -534,8 +535,8 @@ describe("taking over", () => {
   });
 
   it("doesn't choose a server again that didn't start for another reason", async () => {
-    const sent = respondInOrder({ writer_blocked: "busy" });
-    await expect(takeOver(chosen)).rejects.toMatchObject({ reason: "busy" });
+    const sent = respondInOrder({ writer_blocked: "unavailable" });
+    await expect(takeOver(chosen)).rejects.toMatchObject({ reason: "unavailable" });
     expect(sent).toHaveLength(1);
   });
 

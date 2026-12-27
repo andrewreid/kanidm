@@ -46,6 +46,8 @@ export interface MockDestination {
   restored?: string;
   /** What the rules now make of a username that an account no longer gets. */
   renamed?: string;
+  /** What doesn't keep the accounts from working. */
+  warnings?: string[];
   health: MockHealth | null;
   outstanding: number;
   rules: Record<string, MockRule>;
@@ -173,14 +175,16 @@ const Proposal = v.strictObject({
 const Command = v.record(v.string(), v.looseObject({ revision: v.optional(v.string()) }));
 const Mutation = v.strictObject({ destination: v.optional(v.string()), command: Command });
 
-const activationOf = ({ designation, isActive }: MockDestination) =>
-  designation?.replica !== THIS_SERVER ? "not_designated" : isActive ? "active" : "inactive";
+const activationOf = ({ designation, isActive }: MockDestination, server: string) =>
+  designation?.replica !== server ? "not_designated" : isActive ? "active" : "inactive";
 
 /** Outbound SCIM as kanidmd answers it. */
 export class MockProvisioning {
   /** Whether this server has a list of destinations. */
   administration: { view: boolean; create: boolean } | undefined;
   destinations: MockDestination[] = [];
+  /** The server that answers. Several can be behind one address. */
+  server = THIS_SERVER;
   /** What the user can do once editing is unlocked. */
   access = { ...EVERYTHING };
   /** The user can't see everybody that the rules are about. */
@@ -252,7 +256,7 @@ export class MockProvisioning {
           paused: found.paused,
           endpoint: found.endpoint,
           designation: found.designation,
-          local_activation: activationOf(found),
+          local_activation: activationOf(found, this.server),
           health: found.health,
         })),
       })
@@ -316,14 +320,14 @@ export class MockProvisioning {
     return {
       ...shown,
       designation,
-      local_activation: activationOf(found),
+      local_activation: activationOf(found, this.server),
       active_people: hasAccounts ? new Set(accounts.flatMap(([, people]) => people)).size : 0,
       active_accounts: this.hasHidden
         ? null
         : Object.fromEntries(
             accounts.map(([uuid, people]) => [uuid, hasAccounts ? people.length : 0]),
           ),
-      ...(access.designate && { local_replica: THIS_SERVER }),
+      ...(access.designate && { local_replica: this.server }),
       last_credential_test: tested,
       loss_threshold: 0,
       pending_suspensions: overdue.length,
@@ -395,6 +399,7 @@ export class MockProvisioning {
         paths,
         action: held?.action ?? (isKnown && !held ? "NoChange" : "Hold"),
         issues,
+        warnings: found.warnings ?? [],
         primary_difference: found.renamed ?? null,
         observed_at: found.health?.completed_at ?? null,
         outstanding: false,
@@ -494,7 +499,7 @@ export class MockProvisioning {
       case "activate":
         v.parse(v.literal(true), body["previous_writer_isolated"]);
         if (found.restored && found.restored === found.designation?.generation) {
-          return this.#json({ writer_blocked: "unavailable" });
+          return this.#json({ writer_blocked: "retired" });
         }
         found.isActive = true;
         return this.#json("activated");

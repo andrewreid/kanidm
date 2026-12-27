@@ -60,6 +60,7 @@ function Destination({ state }: { state: DestinationState }) {
       <DestinationDialogs
         action={actions.action}
         hasChanged={actions.hasChanged}
+        seen={actions.seen}
         state={state}
         onClose={actions.close}
       />

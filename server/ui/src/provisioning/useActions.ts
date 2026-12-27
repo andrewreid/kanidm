@@ -36,6 +36,8 @@ export interface Actions<Action> {
    * that while the user unlocked editing, before the dialog opened.
    */
   hasChanged: boolean;
+  /** The destination as it was then. */
+  seen: Status | null;
   isOffered: (action: Action) => boolean;
   /** Open the dialog, once editing is unlocked. */
   open: (action: Action) => void;
@@ -44,20 +46,21 @@ export interface Actions<Action> {
 
 /** The dialogs of a page, each of which needs its own permission. */
 export function useActions<Action>(
-  { status: { revision }, isCurrent, isKnown }: DestinationState,
+  { status, isCurrent, isKnown }: DestinationState,
   isAllowed: (action: Action) => boolean,
 ): Actions<Action> {
   const { t } = useTranslation();
   const say = useSay();
-  const [chosen, setChosen] = useState<{ action: Action; revision: string } | null>(null);
+  const [chosen, setChosen] = useState<{ action: Action; seen: Status } | null>(null);
   const open = useWhenUnlocked(isCurrent, (next: NonNullable<typeof chosen>) =>
     isAllowed(next.action) ? setChosen(next) : say(t("provisioning.denied")),
   );
   return {
     action: chosen && chosen.action,
-    hasChanged: chosen !== null && chosen.revision !== revision,
+    hasChanged: chosen !== null && chosen.seen.revision !== status.revision,
+    seen: chosen && chosen.seen,
     isOffered: (next) => !isKnown || isAllowed(next),
-    open: (action) => open({ action, revision }),
+    open: (action) => open({ action, seen: status }),
     close: () => setChosen(null),
   };
 }

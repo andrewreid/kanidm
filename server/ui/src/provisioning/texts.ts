@@ -31,6 +31,7 @@ export function useExplain(app: string): (error: Error) => string | null {
       paused: t("provisioning.blockedPaused", { app }),
       inactive: t("provisioning.blockedStopped"),
       not_designated: t("provisioning.blockedElsewhere"),
+      retired: t("provisioning.blockedRetired"),
       unavailable: t("provisioning.blockedUnavailable", { app }),
       not_running: t("provisioning.blockedNotRunning"),
       credential_rejected: t("provisioning.refusedTitle", { app }),
@@ -103,7 +104,10 @@ export function useAccountText(
 ): (explanation: Explanation, isHeld: boolean) => { state: State; text: string } | null {
   const { t } = useTranslation();
   const issueText = useIssueText(app);
-  return ({ action, eligibility, issues, outstanding, observed_at: observedAt }, isHeld) => {
+  return (
+    { action, eligibility, issues, warnings, outstanding, observed_at: observedAt },
+    isHeld,
+  ) => {
     const problems = issues.filter((issue) => !UNREAD.includes(issue));
     if (problems.length > 0) {
       return { state: "attention", text: problems.map(issueText).join(" ") };
@@ -119,18 +123,21 @@ export function useAccountText(
         ? { state: "waiting", text: t("provisioning.waitingSuspend") }
         : null;
     }
+    // These don't keep the account from working.
+    const withWarnings = (text: string) => [text, ...warnings.map(issueText)].join(" ");
     if (action === "Create" || issues.includes("IncompleteProvider")) {
-      return { state: "waiting", text: t("provisioning.waitingCreate") };
+      return { state: "waiting", text: withWarnings(t("provisioning.waitingCreate")) };
     }
     if (action === "UpdateAliases" || action === "UpdateDisplayName" || outstanding) {
-      return { state: "waiting", text: t("provisioning.waitingUpdate") };
+      return { state: "waiting", text: withWarnings(t("provisioning.waitingUpdate")) };
     }
     return {
       state: "done",
-      text:
+      text: withWarnings(
         observedAt === null
           ? t("provisioning.upToDate")
           : t("provisioning.upToDateSince", { date: formatSeconds(observedAt) }),
+      ),
     };
   };
 }
