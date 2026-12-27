@@ -20,7 +20,10 @@ use fixture::{Behaviour, Etags, FilterSupport, Fixture, ListFault};
 use hyper::StatusCode;
 use kanidm_proto::scim_outbound::EmailMode;
 use proxy::{Fault, Phase};
-use std::{path::Path, time::Duration};
+use std::{
+    path::Path,
+    time::{Duration, SystemTime},
+};
 use suite::{AddressUse, Conflict, Harness, Reassignment, Snapshot};
 use tls::TestCa;
 use uuid::Uuid;
@@ -31,6 +34,11 @@ const CONSULTING_DOMAIN: &str = "consulting.example.org";
 // Frozen K1 vectors. The fixture accepts opaque strings, just like a provider.
 const STAFF_EXTERNAL_ID: &str = "0a4550af-9b12-5cc1-841f-60ba20c50cfd";
 const CONSULTING_EXTERNAL_ID: &str = "60d7df29-56a5-58ef-815c-dc27c6bd6563";
+
+/// The fixture's clock. The writer's tests in `kanidmd_lib` have another one.
+fn now() -> SystemTime {
+    SystemTime::now()
+}
 
 struct Local {
     fixture: Fixture,
