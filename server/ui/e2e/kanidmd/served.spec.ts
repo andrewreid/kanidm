@@ -5,6 +5,9 @@ import { button, enterUsername, field, heading, signIn } from "./pages.ts";
 
 /** How kanidmd serves the client. The tests of the server have the details of its responses. */
 
+/** The built-in group of this name. */
+const IDM_ADMINS = "00000000-0000-0000-0000-000000000001";
+
 const PAGES = {
   "/ui": "Applications",
   "/ui/": "Applications",
@@ -12,7 +15,7 @@ const PAGES = {
   "/ui/credentials": "Credentials",
   "/ui/people": "People",
   "/ui/groups": "Groups",
-  "/ui/groups/idm_admins": "idm_admins",
+  [`/ui/groups/${IDM_ADMINS}`]: "idm_admins",
   "/ui/oauth2-clients": "OAuth2 clients",
   "/ui/service-accounts": "Service accounts",
 };
@@ -63,12 +66,12 @@ test("direct links to pages without a session", async ({ page }) => {
 
 test("a direct link leads through the login", async ({ page }) => {
   const { username, password } = logins().administrator;
-  await page.goto("/ui/groups/idm_admins");
+  await page.goto(`/ui/groups/${IDM_ADMINS}`);
   await enterUsername(page, username);
   await field(page, "Password").fill(password);
   await button(page, "Sign in").click();
   await expect(heading(page)).toHaveText("idm_admins");
-  await expect(page).toHaveURL("/ui/groups/idm_admins");
+  await expect(page).toHaveURL(`/ui/groups/${IDM_ADMINS}`);
 });
 
 test("addresses without a page", async ({ page }) => {

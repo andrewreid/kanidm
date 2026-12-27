@@ -1319,6 +1319,24 @@ async fn test_authorise_has_only_the_browser_flow(rsclient: &KanidmClient) {
         assert!(!response.headers().contains_key("location"));
     }
     window.assert_no_consent().await;
+
+    // The header still identifies the user.
+    assert_permitted(&window.end(tx, "_permit", &consent_token).await);
+    let silent = request.set("prompt", "none").path();
+    for (token, is_user) in [(token.as_str(), true), ("invalid", false)] {
+        let response = browser
+            .bare(Method::GET, &silent, None)
+            .bearer_auth(token)
+            .send()
+            .await
+            .expect("Failed to send request");
+        let url = returned(location(&response));
+        if is_user {
+            assert_permitted(&url);
+        } else {
+            assert_rejected(&url, "login_required");
+        }
+    }
 }
 
 /// A server without a UI has none of this.

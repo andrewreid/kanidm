@@ -81,8 +81,8 @@ with `POST /oauth2/authorise`, `/oauth2/authorise/permit` and `/oauth2/authorise
 still identifies the user, but does not change the response.
 
 Discovery documents, `/.well-known/change-password`, `/.well-known/passkey-endpoints` and the integration documentation
-have the new addresses. Old addresses are not redirected. Those under `/ui` show that the page does not exist, and the
-others return `404`.
+have the new addresses. Old addresses are not redirected. Those under `/ui` show that the page does not exist, once the
+user has signed in, and the others return `404`.
 
 ### Which API to use
 
@@ -264,9 +264,8 @@ reported as `anonymous`.
 
 ### `POST /v1/logout`
 
-Ends the session and clears the bearer, in-progress login, OAuth2 request, [transaction](#transaction-cookie) and
-credential update cookies. It clears them even when the session has already expired. It returns `200` with a `null` body
-and is safe to repeat.
+Ends the session and clears the bearer, in-progress login and [transaction](#transaction-cookie) cookies. It clears them
+even when the session has already expired. It returns `200` with a `null` body and is safe to repeat.
 
 Sessions are recorded shortly after they are issued. Logging out before then also ends the session. The later record
 completes the details of the revoked session and does not restore it.
@@ -274,10 +273,10 @@ completes the details of the revoked session and does not restore it.
 A TLS client certificate is not a session that can end. If a request has both a certificate and a bearer token, logout
 ends the session of the bearer token.
 
-The cookies are cleared whether or not the request included them. The JSON API and the earlier UI use the same name for
-their in-progress login cookies but a different domain and path, so both are cleared, as is the
-[cookie of cookie-mode logins](#in-progress-login-cookie). Clearing the cookie of the earlier UI removes one that a
-browser still has from before an upgrade. It also clears the domain-wide bearer cookie that earlier versions set.
+The cookies are cleared whether or not the request included them. Token mode and
+[cookie mode](#in-progress-login-cookie) have different in-progress login cookies, and both are cleared. The domain-wide
+bearer cookie of earlier versions is cleared too, because it is persistent. The other cookies of the earlier UI are not,
+because the server no longer reads them.
 
 `GET /v1/logout` remains because `kanidm_client` uses it, and gains the same cookie clearing.
 

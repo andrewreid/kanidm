@@ -42,24 +42,38 @@ Before you upgrade:
    provider, using the origin of your server. The earlier address, `/ui/login/oauth2_landing`, is no longer served, and
    sign-in through a provider fails until the new one is registered. Keep the earlier address registered until you are
    sure that you don't need to go back.
-2. Find the applications in which someone entered the authorisation address by hand. Applications that use the discovery
-   document need no change, but may have to be restarted to read it again.
-3. Check that people can use a browser with JavaScript. Every way of signing in requires it.
+2. Find the applications in which someone entered the authorisation address by hand, and change it from
+   `https://idm.example.com/ui/oauth2` to `https://idm.example.com/oauth2/authorise`. Version `1.14.0-rc.2` of this fork
+   already accepts the new address, so you can do this before you upgrade from it. If you upgrade from an earlier
+   version or from upstream, do it straight after the upgrade instead. After it, people can't sign in to an application
+   that has the earlier address. Applications that use the discovery document need no change.
+3. Check that people can use a recent browser with JavaScript. Every way of signing in requires it.
 4. If you mount a file at `/hpkg/override.css`, remove the mount. It
    [no longer has any effect](customising.md#custom-css). The site display name and image still work.
 
-After you upgrade, change each authorisation address that was entered by hand from `https://idm.example.com/ui/oauth2`
-to `https://idm.example.com/oauth2/authorise`. People can't sign in to these applications until you do. Update bookmarks
-and links to pages of the earlier UI. Links in emails, for example to reset credentials, continue to work.
+If you have several servers, upgrade all of them before you let people sign in again. The discovery document of a server
+that is not upgraded has the earlier address, which the new version does not serve. After the last server is upgraded,
+restart applications that use the discovery document, so that they read it again.
+
+Update bookmarks and links to pages of the earlier UI. Links in emails, for example to reset credentials, continue to
+work.
+
+A request to sign in to an application must now fit in a cookie of 4 KB, which leaves about 2 KB for `state`, `nonce`
+and its other parameters. An application that sends more shows people that it can't sign them in, and the log of the
+server says that the request is too large. Shorten what the application stores in `state`.
 
 Scripts that called `/oauth2/authorise` for its JSON response, or `/oauth2/authorise/permit` and
 `/oauth2/authorise/reject`, must change. These no longer exist, and only a browser can authorise an application.
 
+The method `oauth2_image_get` of the Python package `kanidm_openapi_client` no longer returns an image, because its
+address was a part of the earlier UI. Use `GET /v1/oauth2/{name}/_image` instead.
+
 With the role `WriteReplicaNoUI`, a server has no pages. It also no longer serves `/oauth2/authorise`, so send browsers
 to a server with another role.
 
-To go back to the earlier UI, run the previous version of the server, and change the authorisation addresses back. If
-the upgrade also raised the domain level or patch level, follow the rollback steps for that change.
+To go back to the earlier UI, run the previous version of the server. If it is earlier than `1.14.0-rc.2`, also change
+the authorisation addresses back. If the upgrade also raised the domain level or patch level, follow the rollback steps
+for that change.
 
 ## 1.14 Pilot Patch Level 4
 

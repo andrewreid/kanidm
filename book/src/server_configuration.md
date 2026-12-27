@@ -55,7 +55,8 @@ The `role` option decides whether a server has the web UI. It is a top-level opt
 | `WriteReplicaNoUI` | No                                 |
 
 A `WriteReplicaNoUI` server serves the APIs only. It has no pages under `/ui`, does not serve `/oauth2/authorise`, and
-can't receive people who return from an external provider at `/oauth2/callback`. Send browsers to another server.
+can't receive people who return from an external provider at `/oauth2/callback`. Send browsers to another server. The
+addresses under `/.well-known` that password managers use also lead to `/ui`, so they need a server that has it.
 
 The web UI needs a browser with JavaScript. If it is missing from the installation, a server with one of the other roles
 refuses to start. You can change [the site name and image](customising.md), but not its styles.
