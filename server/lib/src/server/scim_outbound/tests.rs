@@ -409,8 +409,20 @@ fn activation(ca: &TestCa) -> ActivationStore {
 }
 
 fn writer(server: &QueryServer, ca: &TestCa) -> Writer {
+    writer_for(server, ca, [DEST])
+}
+
+fn writer_for(
+    server: &QueryServer,
+    ca: &TestCa,
+    destinations: impl IntoIterator<Item = Uuid>,
+) -> Writer {
     let pem = std::fs::read(ca.certificate_path()).unwrap();
-    Writer::new(server.clone(), activation(ca), Some(pem))
+    let trusted_cas = destinations
+        .into_iter()
+        .map(|destination| (destination, pem.clone()))
+        .collect();
+    Writer::new(server.clone(), activation(ca), trusted_cas)
 }
 
 fn active(row: &Option<Assignment>) -> Option<bool> {
@@ -1355,12 +1367,19 @@ async fn restore_backup(lab: &mut Lab, backup: &[u8]) {
     tx.restore(backup, BackupCompression::NoCompression)
         .unwrap();
     tx.commit().unwrap();
+
+    // Match offline restore: build the core indexes before opening the query server.
+    let mut tx = backend.write().unwrap();
+    tx.reindex(true).unwrap();
+    tx.commit().unwrap();
     let restored = QueryServer::new(backend, schema, "example.com".into(), Duration::ZERO).unwrap();
     restored
         .initialise_helper(duration_from_epoch_now(), DOMAIN_TGT_LEVEL)
         .await
         .unwrap();
     let mut tx = write(&restored).await;
+    // Startup loads the domain schema for the second pass.
+    tx.reindex(true).unwrap();
     install_schema(&mut tx);
     grant(&mut tx, READ, WRITE);
     // The server and designation are the same as before.
@@ -1739,7 +1758,7 @@ async fn unregistered_schema_is_inert(server: &QueryServer) {
     drop(tx);
     let dir = tempfile::tempdir().unwrap();
     let store = ActivationStore::for_database(&dir.path().join("kanidm.db"));
-    let writer = Writer::new(server.clone(), store, None);
+    let writer = Writer::new(server.clone(), store, BTreeMap::new());
     let Report { stopped, .. } = writer.reconcile(DEST).await;
     assert_eq!(
         stopped,
