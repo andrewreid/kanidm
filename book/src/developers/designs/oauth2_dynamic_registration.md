@@ -5,7 +5,7 @@ Ordinary constructors cannot enable DCR: installation still requires an immutabl
 exact draft schema. No production domain level or migration installs it. The current code supports trusted interactive
 (no refresh) and DPoP background profiles, stateless registration, typed administrative actors, signed browser consent,
 replicated grants, an explicit authenticated relay and local restore containment. Browser consent and administration
-use `server/ui`. The administration tab appears on an OAuth2 client when the installation exposes the DCR API.
+use `server/ui`. The **Connected apps** tab appears on an OAuth2 client when the installation exposes the DCR API.
 
 **Separate release work.** Production installation/migration, independent host and load-balancer recovery rehearsals,
 real native/mail client compatibility, resource/audience policy and maximum-observed last-use

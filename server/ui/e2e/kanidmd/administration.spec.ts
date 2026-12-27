@@ -228,7 +228,7 @@ test("manage an OAuth2 client", async ({ page, accounts }) => {
   const administration = await page.request.get("/v1/self/_administration");
   expect(administration.ok()).toBe(true);
   expect(await administration.json()).toMatchObject({ dynamic_registration_available: false });
-  await expect(page.getByRole("tab", { name: "Dynamic registration" })).toHaveCount(0);
+  await expect(page.getByRole("tab", { name: "Connected apps" })).toHaveCount(0);
 
   // What the application needs. The server has to know these addresses.
   const discovery = page.getByRole("definition").filter({ hasText: "/.well-known/" });

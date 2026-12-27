@@ -6,7 +6,7 @@ import { heading, signIn, unlock } from "./pages.ts";
 test.skip(process.env["DCR_REHEARSAL"] !== "1", "Requires the draft registration schema");
 test.use({ trace: "off" });
 
-test("an OAuth2 administrator unlocks editing to enable and disable a registration policy", async ({
+test("an OAuth2 administrator lets apps connect themselves, and turns it off again", async ({
   accounts,
   page,
 }) => {
@@ -22,12 +22,11 @@ test("an OAuth2 administrator unlocks editing to enable and disable a registrati
   await page.getByRole("link", { name: "OAuth2 clients", exact: true }).click();
   await page.getByRole("link", { name: app.displayName, exact: true }).click();
   await expect(heading(page)).toHaveText(app.displayName);
-  const tab = page.getByRole("tab", { name: "Dynamic registration" });
+  const tab = page.getByRole("tab", { name: "Connected apps" });
   await tab.click();
-  const panel = page.getByRole("tabpanel", { name: "Dynamic registration" });
-  const enable = "Enable dynamic registration";
-  const disabled = "Dynamic registration is disabled.";
-  await expect(panel.getByText(disabled, { exact: true })).toBeVisible();
+  const panel = page.getByRole("tabpanel", { name: "Connected apps" });
+  const off = "Off. Nobody can connect an app this way.";
+  await expect(panel.getByText(off, { exact: true })).toBeVisible();
 
   // The server requires reauthentication for writes and preserves the policy on denial.
   const result = await page.evaluate(async (path) => {
@@ -47,36 +46,47 @@ test("an OAuth2 administrator unlocks editing to enable and disable a registrati
   }, `/v1/oauth2/${app.name}/_registration`);
   expect(result).toEqual({ change: 403, readback: 200, disabled: true });
 
-  await expect(panel.getByRole("button", { name: enable })).toHaveCount(0);
-  await page.getByRole("banner").getByRole("button", { name: "Unlock editing" }).press("Enter");
+  // The form opens once editing is unlocked.
+  await panel.getByRole("button", { name: "Turn on" }).press("Enter");
   await unlock(page, editor);
-  await panel.getByRole("button", { name: enable }).press("Enter");
-  const dialog = page.getByRole("dialog", { name: enable });
-  await dialog.getByLabel("Allowed scopes", { exact: true }).fill("read");
-  const interactive = dialog.getByRole("checkbox", { name: "Interactive" });
-  const submit = dialog.getByRole("button", { name: enable });
+  const dialog = page.getByRole("dialog", { name: "Let apps connect themselves?" });
+  for (const scope of ["openid", "profile", "email"]) {
+    await dialog.getByRole("checkbox", { name: scope }).uncheck();
+  }
+  await dialog.getByLabel("Other scopes", { exact: true }).fill("read");
+  const short = dialog.getByRole("checkbox", { name: "For a short time" });
+  await short.uncheck();
+  const submit = dialog.getByRole("button", { name: "Turn on" });
   await submit.press("Enter");
-  await expect(dialog.getByText("Choose at least one profile.")).toBeVisible();
-  await expect(interactive).toBeFocused();
-  await interactive.check();
+  await expect(dialog.getByText("Choose at least one.")).toBeVisible();
+  await expect(short).toBeFocused();
+  await short.check();
   await submit.press("Enter");
   await expect(dialog).toHaveCount(0);
-  await expect(panel.getByText("Interactive", { exact: true })).toBeVisible();
+  const duration = panel.getByText("For a short time, then people approve again.", { exact: true });
+  await expect(duration).toBeVisible();
   await expect(panel.getByText("read", { exact: true })).toBeVisible();
-  await expect(panel).toContainText(
-    "Nobody is eligible to authorise dynamically registered clients.",
-  );
-  await expect(panel).toContainText("No active or pending grants match these filters.");
+  await expect(panel).toContainText("Nobody can connect apps yet.");
+  await expect(panel).toContainText("No connected apps.");
+
+  // They can see themselves, but no other people or groups without more permissions.
+  await panel.getByRole("button", { name: "Allow" }).first().press("Enter");
+  const allow = page.getByRole("dialog", { name: "Allow a person or group" });
+  await allow.getByRole("combobox", { name: "Name" }).fill(editor.username);
+  await allow.getByRole("button", { name: "Allow" }).press("Enter");
+  await expect(allow).toHaveCount(0);
+  await expect(
+    panel.getByRole("button", { name: "Remove Synthetic OAuth2 Administrator" }),
+  ).toBeVisible();
+  await expect(panel).not.toContainText("Nobody can connect apps yet.");
 
   await page.reload();
-  await tab.click();
-  await expect(panel.getByText("Interactive", { exact: true })).toBeVisible();
-  await panel.getByRole("button", { name: /^Disable generation [\da-f-]{36}$/ }).press("Enter");
-  const confirmation = page.getByRole("dialog", { name: "Disable generation" });
-  await confirmation.getByRole("button", { name: "Disable generation" }).press("Enter");
+  await expect(duration).toBeVisible();
+  await panel.getByRole("button", { name: "Turn off" }).press("Enter");
+  const confirmation = page.getByRole("dialog", { name: "Turn this off?" });
+  await confirmation.getByRole("button", { name: "Turn off" }).press("Enter");
   await expect(confirmation).toHaveCount(0);
-  await expect(panel.getByText(disabled, { exact: true })).toBeVisible();
+  await expect(panel.getByText(off, { exact: true })).toBeVisible();
   await page.reload();
-  await tab.click();
-  await expect(panel.getByText(disabled, { exact: true })).toBeVisible();
+  await expect(panel.getByText(off, { exact: true })).toBeVisible();
 });

@@ -10,11 +10,13 @@ function show(id: string, classes: string[]) {
   return { id, class: classes, extAccessCheck: access };
 }
 
-function listResponses(person: unknown[], group: unknown[]) {
+/** Each is the entry that the server finds, or a status. */
+function respond(person: object | number, group: object | number) {
   const fetch = vi.fn<(path: string) => Promise<Response>>(async (path) => {
-    const url = new URL(path, "https://kanidm.example");
-    const resources = url.pathname === "/scim/v1/Person" ? person : group;
-    return Response.json({ totalResults: resources.length, resources });
+    const answer = path.startsWith("/scim/v1/Person/") ? person : group;
+    return typeof answer === "number"
+      ? Response.json(answer === 404 ? "nomatchingentries" : null, { status: answer })
+      : Response.json(answer);
   });
   vi.stubGlobal("fetch", fetch);
   return fetch;
@@ -23,48 +25,41 @@ function listResponses(person: unknown[], group: unknown[]) {
 afterEach(() => vi.unstubAllGlobals());
 
 it("resolves an exact SPN via typed directory endpoints, including dynamic groups", async () => {
-  const fetch = listResponses([], [show(GROUP, ["group", "dyngroup"])]);
+  const fetch = respond(404, show(GROUP, ["group", "dyngroup"]));
   await expect(resolveEligible("team@example.com", signal)).resolves.toBe(GROUP);
-  expect(
-    fetch.mock.calls.map(([path]) => {
-      const url = new URL(path, "https://kanidm.example");
-      return [url.pathname, url.searchParams.get("filter")];
-    }),
-  ).toEqual([
-    ["/scim/v1/Person", '(name eq "team@example.com" or spn eq "team@example.com")'],
-    ["/scim/v1/Group", '(name eq "team@example.com" or spn eq "team@example.com")'],
+  expect(fetch.mock.calls.map(([path]) => path)).toEqual([
+    "/scim/v1/Person/team%40example.com?extAccessCheck=true",
+    "/scim/v1/Group/team%40example.com?extAccessCheck=true",
   ]);
 });
 
 it("resolves a UUID without a visible name", async () => {
-  const fetch = listResponses([show(PERSON, [])], []);
+  const fetch = respond(show(PERSON, []), 404);
   await expect(resolveEligible(PERSON.toUpperCase(), signal)).resolves.toBe(PERSON);
-  const path = fetch.mock.calls[0]?.[0];
-  expect(new URL(path ?? "", "https://kanidm.example").searchParams.get("filter")).toBe(
-    `uuid eq "${PERSON}"`,
-  );
+  expect(fetch.mock.calls[0]?.[0]).toBe(`/scim/v1/Person/${PERSON}?extAccessCheck=true`);
+});
+
+it("refuses another entry than the one with the UUID", async () => {
+  respond(show(GROUP, ["person"]), 404);
+  await expect(resolveEligible(PERSON, signal)).rejects.toMatchObject({ reason: "unavailable" });
 });
 
 it("refuses an ambiguous name instead of selecting the first entry", async () => {
-  listResponses([show(PERSON, ["person"])], [show(GROUP, ["group"])]);
+  respond(show(PERSON, ["person"]), show(GROUP, ["group"]));
   await expect(resolveEligible("team", signal)).rejects.toMatchObject({ reason: "ambiguous" });
 });
 
 it("refuses a name with no visible eligible entry", async () => {
-  listResponses([], []);
+  respond(404, 404);
   await expect(resolveEligible("unknown", signal)).rejects.toMatchObject({ reason: "missing" });
 });
 
-it("refuses a lookup with an incomplete answer even when the other endpoint matched", async () => {
-  vi.stubGlobal("fetch", async (path: string) =>
-    path.startsWith("/scim/v1/Person?")
-      ? Response.json({ totalResults: 1, resources: [show(PERSON, ["person"])] })
-      : Response.json({ totalResults: 1, resources: [] }),
-  );
+it("refuses a lookup that failed in part even when the other endpoint matched", async () => {
+  respond(show(PERSON, ["person"]), 500);
   await expect(resolveEligible("team", signal)).rejects.toMatchObject({ reason: "unavailable" });
 });
 
 it("preserves authentication failures for the shared session handler", async () => {
-  vi.stubGlobal("fetch", async () => Response.json(null, { status: 401 }));
+  respond(401, 401);
   await expect(resolveEligible("team", signal)).rejects.toMatchObject({ status: 401 });
 });

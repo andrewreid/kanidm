@@ -1,4 +1,9 @@
-import { keepPreviousData, queryOptions, type QueryClient } from "@tanstack/react-query";
+import {
+  keepPreviousData,
+  queryOptions,
+  type QueryClient,
+  type QueryKey,
+} from "@tanstack/react-query";
 import {
   getAdministration,
   listEntries,
@@ -48,16 +53,18 @@ export const customFieldsQuery = (session: AuthenticatedSession) =>
     placeholderData: keepPreviousData,
   });
 
-/** Load the custom fields that are shown again, after a change. */
-export async function refreshCustomFields(client: QueryClient): Promise<void> {
-  const filter = { queryKey: CUSTOM_FIELDS_KEY };
+/** Load what is shown of this again, after a change whose answer does not have it. */
+export async function refresh(client: QueryClient, queryKey: QueryKey): Promise<void> {
   try {
-    await client.invalidateQueries(filter, { throwOnError: true });
+    await client.invalidateQueries({ queryKey }, { throwOnError: true });
   } catch {
     // The earlier answer would look as if the change was not made.
-    void client.resetQueries(filter);
+    void client.resetQueries({ queryKey });
   }
 }
+
+export const refreshCustomFields = (client: QueryClient): Promise<void> =>
+  refresh(client, CUSTOM_FIELDS_KEY);
 
 /** Whether the user can do something with this type of entry. The first one can be theirs to create. */
 export const isOffered = (access: Administration["person"] | undefined): boolean =>

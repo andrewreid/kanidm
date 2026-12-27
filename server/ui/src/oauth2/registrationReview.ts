@@ -1,16 +1,15 @@
 import type { Grant, RegistrationCursor, getRegistrationGrants } from "@/api/dynamicRegistration";
+import { isOpen } from "./registeredApps";
 
 export const GRANT_PAGE_SIZE = 100;
 
+/** The answers for the pages do not belong together, so they are not a review. */
 export class RegistrationReviewChanged extends Error {}
 
 const cursorKey = ({ registration, person, grant }: RegistrationCursor): string =>
   `${registration.toLowerCase()}/${person.toLowerCase()}/${grant.toLowerCase()}`;
 
-const isOpen = ({ state }: Grant): boolean =>
-  state === "pending" || state === "active" || state === "blocked";
-
-/** Read the whole registration independently of the inventory's person, state and page filters. */
+/** Read the whole registration, independently of the filters and pages of the list of apps. */
 export async function reviewRegistrationGrants(
   getGrants: typeof getRegistrationGrants,
   resource: string,
@@ -19,7 +18,7 @@ export async function reviewRegistrationGrants(
 ) {
   const seen = new Set<string>();
   const people = new Set<string>();
-  const open: Grant[] = [];
+  const grants: Grant[] = [];
   const cursors = new Set<string>();
   let after: RegistrationCursor | null = null;
   let first:
@@ -67,16 +66,16 @@ export async function reviewRegistrationGrants(
       }
       seen.add(id);
       people.add(row.person.toLowerCase());
-      if (isOpen(row)) {
-        open.push(row);
-      }
+      grants.push(row);
     }
 
     if (page.next === null) {
       if (seen.size !== first.grants || people.size !== first.people) {
         throw new RegistrationReviewChanged();
       }
+      const open = grants.filter(isOpen);
       return {
+        grants,
         open,
         reviewed: Object.freeze(open.map(({ grant }) => grant).toSorted()),
         people: new Set(open.map(({ person }) => person.toLowerCase())).size,
@@ -96,3 +95,6 @@ export async function reviewRegistrationGrants(
     after = page.next;
   }
 }
+
+/** Everything about one app at one time. */
+export type RegistrationReview = Awaited<ReturnType<typeof reviewRegistrationGrants>>;

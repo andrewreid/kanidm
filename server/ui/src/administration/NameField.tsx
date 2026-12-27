@@ -4,7 +4,6 @@ import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { contains, listEntries, type List } from "@/api/administration";
 import { type Entry, type Reference } from "@/api/entry";
-import type { AuthenticatedSession } from "@/api/session";
 import { FieldTexts, inputStyle } from "@/components/Field";
 import { useDebounced } from "@/components/useDebounced";
 import { isDynamic, titleOf } from "@/entry/describe";
@@ -16,30 +15,22 @@ const SHOWN = 5;
 /** More than are shown, as some can be left out. */
 const REQUESTED = 25;
 const range = { start: 0, count: REQUESTED };
-type NameType = "group" | "any" | "person-or-group";
 
 /** The entries that a text could mean. Only entries whose attributes the user can read match. */
-const suggestionsQuery = (type: NameType, text: string, session?: AuthenticatedSession) =>
+const suggestionsQuery = (type: Type, text: string) =>
   queryOptions({
-    queryKey: [...ENTRIES_KEY, "suggestions", type, text, session?.uuid, session?.privilege],
+    queryKey: [...ENTRIES_KEY, "suggestions", type, text],
     queryFn: async ({ signal }) => {
       const byName = contains(["name"], text);
       const lists: Promise<List>[] =
         type === "group"
           ? [listEntries("group", { filter: byName, range }, signal)]
-          : type === "person-or-group"
-            ? [
-                listEntries(
-                  "person",
-                  { filter: contains(["name", "spn", "displayname"], text), range },
-                  signal,
-                ),
-                listEntries("group", { filter: contains(["name", "spn"], text), range }, signal),
-              ]
-            : [
-                listEntries("any", { filter: `${byName} and ${KINDS}`, range }, signal),
-                listEntries("person", { filter: contains(["displayname"], text), range }, signal),
-              ];
+          : [
+              type === "person"
+                ? listEntries("person", { filter: byName, range }, signal)
+                : listEntries("any", { filter: `${byName} and ${KINDS[type]}`, range }, signal),
+              listEntries("person", { filter: contains(["displayname"], text), range }, signal),
+            ];
       const found = new Map<string, Entry>();
       for (const list of await Promise.allSettled(lists)) {
         // These only help. The user can enter any name without them.
@@ -53,7 +44,13 @@ const suggestionsQuery = (type: NameType, text: string, session?: AuthenticatedS
     retry: false,
   });
 
-const KINDS = '(class eq "person" or class eq "group" or class eq "service_account")';
+/** What to suggest. */
+type Type = "group" | "person" | "personOrGroup" | "any";
+
+const KINDS = {
+  personOrGroup: '(class eq "person" or class eq "group")',
+  any: '(class eq "person" or class eq "group" or class eq "service_account")',
+};
 
 /** A field for the name of an entry, which suggests those that the user can see. */
 export function NameField({
@@ -64,12 +61,12 @@ export function NameField({
   hint,
   error,
   onValueChange,
-  session,
+  placeholder,
   ...props
 }: InputProps & {
-  type: NameType;
-  /** Scope suggestions to the current account and privilege when they depend on either. */
-  session?: AuthenticatedSession;
+  type: Type;
+  /** Shown in the field in place of the label above it. */
+  placeholder?: string;
   /** Entries that it makes no sense to choose. */
   exclude?: Pick<Reference, "uuid">[];
   /** Whether to suggest groups whose members only the server can change. */
@@ -79,32 +76,31 @@ export function NameField({
   const kindOf = useKind();
   const [isOpen, setIsOpen] = useState(false);
   const text = useDebounced(props.value.trim());
-  const { data = [] } = useQuery(suggestionsQuery(type, text, session));
+  const { data = [] } = useQuery(suggestionsQuery(type, text));
   const excluded = new Set(exclude.map(({ uuid }) => uuid));
-  const entryValue = (entry: Entry) =>
-    (type === "person-or-group" ? (entry.texts.spn ?? entry.texts.name) : entry.texts.name) ?? "";
   const suggestions = data
-    .filter((entry) => {
-      const value = entryValue(entry);
-      return (
-        !excluded.has(entry.uuid) &&
-        (hasDynamic || !isDynamic(entry)) &&
-        (type !== "person-or-group" || Boolean(value)) &&
-        value !== text
-      );
-    })
+    .filter(
+      (entry) =>
+        !excluded.has(entry.uuid) && (hasDynamic || !isDynamic(entry)) && entry.texts.name !== text,
+    )
     .slice(0, SHOWN);
   return (
     <Autocomplete.Root
       items={suggestions}
       mode="none"
-      itemToStringValue={entryValue}
+      itemToStringValue={(entry: Entry) => entry.texts.name ?? ""}
       onValueChange={onValueChange}
       open={isOpen && suggestions.length > 0}
       onOpenChange={setIsOpen}
       {...props}
     >
-      <FieldTexts label={label} {...(hint && { hint })} error={error} describedBy={undefined}>
+      <FieldTexts
+        label={label}
+        {...(hint && { hint })}
+        error={error}
+        describedBy={undefined}
+        isLabelHidden={Boolean(placeholder)}
+      >
         {(control) => (
           <Autocomplete.Input
             {...control}
@@ -113,6 +109,7 @@ export function NameField({
             autoComplete="off"
             autoCapitalize="none"
             spellCheck={false}
+            placeholder={placeholder}
             className={inputStyle}
           />
         )}

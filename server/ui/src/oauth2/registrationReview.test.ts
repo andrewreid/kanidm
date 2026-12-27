@@ -61,6 +61,8 @@ it("freezes only open grants after reading a complete registration with resource
     [resource, { ...filters, after: next }, controller.signal],
   ]);
   expect(review).toMatchObject({
+    grants: [active, expired, blocked, revoked],
+    open: [active, blocked],
     reviewed: [blocked.grant, active.grant],
     people: 2,
     observedAt: now + 1,

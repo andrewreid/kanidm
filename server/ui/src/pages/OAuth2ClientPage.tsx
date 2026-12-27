@@ -13,10 +13,11 @@ import { administrationQuery } from "@/entry/queries";
 import { usePageView } from "@/layout/usePageView";
 import { AddressesCard } from "@/oauth2/AddressesCard";
 import { ClaimsCard } from "@/oauth2/ClaimsCard";
+import { ConnectedApps } from "@/oauth2/ConnectedApps";
 import { ConnectionCard } from "@/oauth2/ConnectionCard";
-import { DynamicRegistration } from "@/oauth2/DynamicRegistration";
 import { ImageCard } from "@/oauth2/ImageCard";
 import { KeysCard } from "@/oauth2/KeysCard";
+import { NobodyNote } from "@/oauth2/NobodyNote";
 import { ScopesCard, type ScopesDialog } from "@/oauth2/ScopesCard";
 import { SettingsCard } from "@/oauth2/SettingsCard";
 import { useHomePageField } from "@/oauth2/fields";
@@ -44,8 +45,9 @@ function Client({ state }: { state: EntryState }) {
   const [{ tab = "details" }, setView] = usePageView();
   const administration = useQuery(administrationQuery);
   const { uuid: account } = useSession();
-  const hasRegistration = administration.data?.dynamic_registration_available === true;
-  const selected = tab === "registration" && !hasRegistration ? "details" : tab;
+  // Most servers can't do this at all.
+  const hasApps = administration.data?.dynamic_registration_available === true;
+  const selected = tab === "apps" && !hasApps ? "details" : tab;
   const [isEditing, setIsEditing] = useState(false);
   const [isEditingSettings, setIsEditingSettings] = useState(false);
   const { entry: client } = state;
@@ -73,31 +75,32 @@ function Client({ state }: { state: EntryState }) {
         texts={{ deleteText: t("clients.deleteText"), deleteDenied: t("clients.deleteDenied") }}
       />
       {hasNobody && !hasForm && (
-        <div className="flex flex-wrap items-center gap-3 rounded-xl border border-editing-border bg-editing-soft px-5 py-3.5">
-          <p className="flex-[1_1_16.25rem]">
-            <strong className="font-semibold">{t("clients.nobody")}</strong>{" "}
-            {t("clients.nobodyText")}
-          </p>
-          {scopes.isOffered && (
-            <Button
-              variant="outline"
-              onClick={() => {
-                setView({ tab: "access" });
-                scopes.open({ action: "add" });
-              }}
-            >
-              {t("clients.allowFirst")}
-            </Button>
-          )}
-        </div>
+        <NobodyNote
+          title={t("clients.nobody")}
+          button={
+            scopes.isOffered && (
+              <Button
+                variant="outline"
+                onClick={() => {
+                  setView({ tab: "access" });
+                  scopes.open({ action: "add" });
+                }}
+              >
+                {t("clients.allowFirst")}
+              </Button>
+            )
+          }
+        >
+          {t("clients.nobodyText")}
+        </NobodyNote>
       )}
       <Tabs value={selected} onValueChange={(next: string) => setView({ tab: next })}>
         <TabsList>
           <TabsTrigger value="details">{t("entries.details")}</TabsTrigger>
           <TabsTrigger value="connection">{t("clients.connection")}</TabsTrigger>
           <TabsTrigger value="access">{t("clients.access")}</TabsTrigger>
+          {hasApps && <TabsTrigger value="apps">{t("connectedApps.title")}</TabsTrigger>}
           <TabsTrigger value="advanced">{t("clients.advanced")}</TabsTrigger>
-          {hasRegistration && <TabsTrigger value="registration">{t("dcr.tab")}</TabsTrigger>}
         </TabsList>
         {/* Changes that are not saved stay in the forms. */}
         <TabsContent value="details" keepMounted className="data-hidden:hidden">
@@ -113,15 +116,15 @@ function Client({ state }: { state: EntryState }) {
           <ScopesCard client={client} map="_sup_scopemap" dialogs={extraScopes} />
           <ClaimsCard state={state} />
         </TabsContent>
+        {hasApps && (
+          <TabsContent value="apps">
+            <ConnectedApps key={`${account}/${client.uuid}`} state={state} />
+          </TabsContent>
+        )}
         <TabsContent value="advanced" keepMounted className="data-hidden:hidden">
           <SettingsCard state={state} onEditing={setIsEditingSettings} />
           <KeysCard state={state} />
         </TabsContent>
-        {hasRegistration && (
-          <TabsContent value="registration">
-            <DynamicRegistration key={`${account}/${client.uuid}`} state={state} />
-          </TabsContent>
-        )}
       </Tabs>
     </>
   );

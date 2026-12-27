@@ -971,32 +971,46 @@ A date with a time zone other than UTC is now stored in UTC, as dates from other
 
 #### Dynamic registration administration
 
-The OAuth2 client page offers **Dynamic registration** when the authenticated `GET /v1/self/_administration`
+The OAuth2 client page has a **Connected apps** tab when the authenticated `GET /v1/self/_administration`
 response has `dynamic_registration_available: true`. This reports whether the installation exposes the
 administration API. A missing field is false. Ordinary constructors leave the capability dormant.
 
-The tab uses the resource UUID and the typed [dynamic registration API](oauth2_dynamic_registration.md).
-The status query is `"status"`. A successful status with no current policy and no conflicting generations
-means registration is disabled for this resource. HTTP `404` means the resource or API is unavailable to the
-caller. A current policy can record a historical generation with unknown profiles.
+The tab uses the resource UUID and the typed [dynamic registration API](oauth2_dynamic_registration.md). It says
+"apps" for registrations, "approved" for grants and "who can connect apps" for eligibility, and only names the
+protocol once. The status query is `"status"`. A successful status with no current policy and no conflicting
+generations means that this is off for the resource. HTTP `403` hides everything about it. HTTP `404` means that the
+resource or API is unavailable to the caller. A current policy can record a historical generation with unknown profiles.
 
-Enable takes explicit scopes, profiles and optional eligibility. Profiles are fixed for the generation.
-Eligibility changes add and remove only visible person or group UUIDs. A parent administrator needs
-search, modify-present and modify-remove access to `oauth2_rs_scope_map` for enable, scope changes, eligibility
-changes and disable. Disable names one generation and revokes its open grants. Resolve policy conflicts by
-disabling the listed generations.
+Turning it on takes explicit scopes and profiles, and starts with nobody allowed. Profiles are fixed for the
+generation. Allowing and removing people and groups changes only visible UUIDs. A parent administrator needs search,
+modify-present and modify-remove access to `oauth2_rs_scope_map` for each of these changes. Disable names one generation
+and revokes its open grants. If two replicas turned it on at the same time, the tab says so and turns off each listed
+generation in turn. It stops at the first one that the server does not confirm.
 
-Inventory is an observation from one replica and excludes unused anonymous registrations. The default
-shows active and pending grants. The history option includes retained blocked, expired and revoked grants.
-Counts reflect the whole filtered result visible to the caller. `can_revoke` reflects the current write
-scope and complete authority over the registration's open grants, regardless of paging and person or
-state filters. A missing `can_revoke` is false. Authority is checked again in the write transaction.
+Just before each change, the client loads the session, the access to the resource and the policy again. It sends nothing
+if these are not what the user decided with. If the policy changed or an answer was lost, the dialog can only be closed,
+and the page behind it shows what the server says by then. The generation is under **Technical details**, which is
+closed at first, because only the command line tool asks for it.
 
-For revocation, the browser collects every page for one registration with the person filter cleared and
-history included. It reviews the pending, active and blocked grant UUIDs. Replica or count drift requires
-another review. The server compares the current open set against the submitted UUIDs and returns `409`
-if a different nonempty set is present. It returns the committed count and time, and the operation ID is
-in the response header. After a lost answer, the browser clears the review and reloads observations.
+The list of apps is an observation from one replica and excludes unused anonymous registrations. The default shows
+active and pending grants. **Show blocked and ended** includes retained blocked, expired and revoked grants. The server
+filters by one person or registration. Counts reflect the whole filtered result visible to the caller. If
+these differ between pages, the browser asks to load the list again. Each app has a
+page at `/ui/oauth2-clients/{id}/apps/{registration}` with everybody who approved it, as far as the
+caller can see them. The replica that answered is under
+**Technical details**.
+
+`can_revoke` reflects the current write scope and complete authority over the registration's open grants, regardless of
+paging and person or state filters. A missing `can_revoke` is false. Authority is checked again in the write transaction.
+
+To disconnect an app, the browser collects every page for one registration with the person filter cleared and history
+included. The dialog lists each pending, active and blocked grant, and sends exactly these UUIDs once. Replica or count
+drift requires another review, and the list is discarded when editing locks. The server compares the current open set
+against the submitted UUIDs and returns `409` if a different nonempty set is present. A count of zero is reported as
+nothing left to disconnect, because this replica can lag behind the one that was reviewed. Whatever the failure, that
+dialog can only be closed. Another attempt begins with another review. If the page behind the dialog gets a newer answer
+that differs, the dialog needs another review too. An open dialog also hides what the user can no longer see, but keeps
+the result.
 
 #### Errors
 
