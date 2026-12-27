@@ -1,0 +1,61 @@
+name: Package Kanidm RC2
+on:
+  push:
+    branches: ['release/1.14.0-rc.2-build']
+permissions:
+  contents: read
+jobs:
+  build:
+    if: github.repository == 'andrewreid/kanidm'
+    name: Linux ${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: amd64, runner: ubuntu-24.04 }
+          - { arch: arm64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    env:
+      ARCH: ${{ matrix.arch }}
+      SOURCE: fb29c13000ddd7f313bc24410b2396cb78da5c71
+      VERSION: 1.14.0-rc.2
+      KANIDM_BUILD_PROFILE: container_generic
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_RELEASE_DEBUG: '0'
+      CARGO_PROFILE_RELEASE_STRIP: debuginfo
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Isolate packaging from the exact RC source
+        run: |
+          cp -R .github/rc2 "$RUNNER_TEMP/rc2"
+          git merge-base --is-ancestor "$SOURCE" HEAD
+          git switch --detach "$SOURCE"
+          test "$(git rev-parse HEAD)" = "$SOURCE"
+          test "$(dpkg --print-architecture)" = "$ARCH"
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+        with:
+          package_json_file: server/ui/package.json
+      - name: Build the served client and locked release binaries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libpam0g-dev libudev-dev libssl-dev libsystemd-dev clang lld
+          make build/web-client
+          test -s server/core/static/web-client/index.html
+          cargo build --locked --release -j 4 -p daemon -p kanidm_tools -p kanidm-ipa-sync -p kanidm-ldap-sync -p kanidm-mail-sender
+      - name: Assemble and run the images locally
+        run: bash "$RUNNER_TEMP/rc2/package.sh"
+      - name: Stage verified archives
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rc2-linux-${{ matrix.arch }}
+          path: dist/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 5
