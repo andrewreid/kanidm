@@ -2,6 +2,8 @@ use crate::{
     be::{Backend, BackendConfig, BackendTransaction},
     credential::Credential,
     idm::{
+        application::GenerateApplicationPasswordEvent,
+        event::LdapApplicationAuthEvent,
         server::{IdmServer, IdmServerTransaction},
         serviceaccount::{DestroyApiTokenEvent, GenerateApiTokenEvent},
     },
@@ -5903,6 +5905,196 @@ async fn test_repl_merge_ignores_wrong_clock(server_a: &QueryServer, server_b: &
     assert_eq!(tokens.len(), 2);
     let txn = server_a.write(ct).await.unwrap();
     assert!(txn.get_cid().ts < wrong);
+}
+
+const APP_PASSWORD_PERSON: Uuid = uuid!("5f1c7c55-7d3e-4a43-9d7c-3f0a4e2b6c01");
+const APP_PASSWORD_GROUP: Uuid = uuid!("5f1c7c55-7d3e-4a43-9d7c-3f0a4e2b6c02");
+const APP_PASSWORD_APPLICATION: Uuid = uuid!("5f1c7c55-7d3e-4a43-9d7c-3f0a4e2b6c03");
+
+async fn app_password_generate(idms: &IdmServer, label: &str, ct: Duration) -> (String, Uuid) {
+    let mut txn = idms.proxy_write(ct).await.unwrap();
+    let event = GenerateApplicationPasswordEvent::new_internal(
+        APP_PASSWORD_PERSON,
+        APP_PASSWORD_APPLICATION,
+        label.to_string(),
+    );
+    let password = txn.generate_application_password(&event).unwrap();
+    txn.commit().unwrap();
+    password
+}
+
+async fn app_password_delete(idms: &IdmServer, id: Uuid, ct: Duration) {
+    let mut txn = idms.proxy_write(ct).await.unwrap();
+    txn.application_password_delete(&Identity::from_internal(), APP_PASSWORD_PERSON, id)
+        .unwrap();
+    txn.commit().unwrap();
+}
+
+/// Whether this server lets a password be used.
+async fn app_password_use(idms: &IdmServer, password: &str, ct: Duration) -> bool {
+    let mut txn = idms.auth().await.unwrap();
+    let event =
+        LdapApplicationAuthEvent::new("test_app", APP_PASSWORD_PERSON, password.to_string())
+            .unwrap();
+    txn.application_auth_ldap(&event, ct)
+        .await
+        .unwrap()
+        .is_some()
+}
+
+/// One server ends a password, by its deletion or replacement, while the other adds a new password
+/// for the same account. Both changes must be kept, whichever of them is the latest.
+async fn check_app_password_end_and_add(
+    server_a: &QueryServer,
+    server_b: &QueryServer,
+    replace: bool,
+    end_first: bool,
+    end_supplied_first: bool,
+) {
+    let ct = duration_from_epoch_now();
+
+    let mut server_a_txn = server_a.write(ct).await.unwrap();
+    server_a_txn
+        .internal_create(vec![
+            entry_init!(
+                (Attribute::Class, EntryClass::Object.to_value()),
+                (Attribute::Class, EntryClass::Account.to_value()),
+                (Attribute::Class, EntryClass::Person.to_value()),
+                (Attribute::Name, Value::new_iname("test_person")),
+                (Attribute::Uuid, Value::Uuid(APP_PASSWORD_PERSON)),
+                (Attribute::DisplayName, Value::new_utf8s("test_person"))
+            ),
+            entry_init!(
+                (Attribute::Class, EntryClass::Object.to_value()),
+                (Attribute::Class, EntryClass::Group.to_value()),
+                (Attribute::Name, Value::new_iname("test_app_group")),
+                (Attribute::Uuid, Value::Uuid(APP_PASSWORD_GROUP)),
+                (Attribute::Member, Value::ReferN(APP_PASSWORD_PERSON))
+            ),
+            entry_init!(
+                (Attribute::Class, EntryClass::Object.to_value()),
+                (Attribute::Class, EntryClass::Account.to_value()),
+                (Attribute::Class, EntryClass::ServiceAccount.to_value()),
+                (Attribute::Class, EntryClass::Application.to_value()),
+                (Attribute::DisplayName, Value::new_utf8s("test_app")),
+                (Attribute::Name, Value::new_iname("test_app")),
+                (Attribute::Uuid, Value::Uuid(APP_PASSWORD_APPLICATION)),
+                (Attribute::LinkedGroup, Value::Refer(APP_PASSWORD_GROUP))
+            ),
+        ])
+        .unwrap();
+    server_a_txn.commit().unwrap();
+
+    let idms_a = api_token_test_idms(server_a).await;
+    let (ended, ended_id) = app_password_generate(&idms_a, "ended", ct).await;
+    let (retained, _) = app_password_generate(&idms_a, "retained", ct).await;
+
+    let mut server_a_txn = server_a.read().await.unwrap();
+    let mut server_b_txn = server_b.write(ct).await.unwrap();
+    repl_initialise(&mut server_a_txn, &mut server_b_txn).unwrap();
+    server_b_txn.commit().unwrap();
+    drop(server_a_txn);
+    let idms_b = api_token_test_idms(server_b).await;
+    assert!(app_password_use(&idms_a, &ended, ct).await);
+    assert!(app_password_use(&idms_b, &ended, ct).await);
+
+    let (end_at, add_at) = if end_first {
+        (ct + Duration::from_secs(1), ct + Duration::from_secs(2))
+    } else {
+        (ct + Duration::from_secs(2), ct + Duration::from_secs(1))
+    };
+    let replacement = if replace {
+        Some(app_password_generate(&idms_a, "ended", end_at).await.0)
+    } else {
+        app_password_delete(&idms_a, ended_id, end_at).await;
+        None
+    };
+    let (added, added_id) = app_password_generate(&idms_b, "added", add_at).await;
+    let ct = ct + Duration::from_secs(3);
+    assert!(!app_password_use(&idms_a, &ended, ct).await);
+
+    // This server doesn't know of the new password yet, so it must not claim to have deleted it.
+    let mut txn = idms_a.proxy_write(ct).await.unwrap();
+    assert_eq!(
+        txn.application_password_delete(&Identity::from_internal(), APP_PASSWORD_PERSON, added_id),
+        Err(OperationError::NoMatchingEntries)
+    );
+    // Once it's deleted, the same request can be repeated.
+    if !replace {
+        txn.application_password_delete(&Identity::from_internal(), APP_PASSWORD_PERSON, ended_id)
+            .unwrap();
+    }
+    drop(txn);
+
+    replicate_both_ways(server_a, server_b, end_supplied_first, ct).await;
+
+    let mut state = Vec::new();
+    for idms in [&idms_a, &idms_b] {
+        let replacement = match &replacement {
+            Some(replacement) => app_password_use(idms, replacement, ct).await,
+            None => true,
+        };
+        state.push((
+            app_password_use(idms, &ended, ct).await,
+            app_password_use(idms, &retained, ct).await,
+            app_password_use(idms, &added, ct).await,
+            replacement,
+        ));
+    }
+    // Ended, retained, added, replacement.
+    assert_eq!(state, vec![(false, true, true, true); 2]);
+}
+
+#[qs_pair_test]
+async fn test_repl_app_password_delete_then_add(server_a: &QueryServer, server_b: &QueryServer) {
+    check_app_password_end_and_add(server_a, server_b, false, true, true).await;
+}
+
+#[qs_pair_test]
+async fn test_repl_app_password_delete_then_add_reverse(
+    server_a: &QueryServer,
+    server_b: &QueryServer,
+) {
+    check_app_password_end_and_add(server_a, server_b, false, true, false).await;
+}
+
+#[qs_pair_test]
+async fn test_repl_app_password_add_then_delete(server_a: &QueryServer, server_b: &QueryServer) {
+    check_app_password_end_and_add(server_a, server_b, false, false, true).await;
+}
+
+#[qs_pair_test]
+async fn test_repl_app_password_add_then_delete_reverse(
+    server_a: &QueryServer,
+    server_b: &QueryServer,
+) {
+    check_app_password_end_and_add(server_a, server_b, false, false, false).await;
+}
+
+#[qs_pair_test]
+async fn test_repl_app_password_replace_then_add(server_a: &QueryServer, server_b: &QueryServer) {
+    check_app_password_end_and_add(server_a, server_b, true, true, true).await;
+}
+
+#[qs_pair_test]
+async fn test_repl_app_password_replace_then_add_reverse(
+    server_a: &QueryServer,
+    server_b: &QueryServer,
+) {
+    check_app_password_end_and_add(server_a, server_b, true, true, false).await;
+}
+
+#[qs_pair_test]
+async fn test_repl_app_password_add_then_replace(server_a: &QueryServer, server_b: &QueryServer) {
+    check_app_password_end_and_add(server_a, server_b, true, false, true).await;
+}
+
+#[qs_pair_test]
+async fn test_repl_app_password_add_then_replace_reverse(
+    server_a: &QueryServer,
+    server_b: &QueryServer,
+) {
+    check_app_password_end_and_add(server_a, server_b, true, false, false).await;
 }
 
 /// Test the process of refreshing a consumer once it has entered a lag state.

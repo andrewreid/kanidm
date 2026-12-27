@@ -846,6 +846,13 @@ pub enum DbValueApplicationPassword {
         #[serde(rename = "p")]
         password: DbPasswordV1,
     },
+    /// A password that was deleted or replaced. Servers from before this was added can't read it.
+    RevokedV1 {
+        #[serde(rename = "u")]
+        refer: Uuid,
+        #[serde(rename = "ra")]
+        revoked_at: DbCidV1,
+    },
 }
 
 /// Secrets are recoverable in backups and replication, but diagnostics for

@@ -59,9 +59,9 @@ docker exec -i -t <container name> \
 
 ### Updating a 1.13 Development Build
 
-Servers now keep a record of each API token and synchronisation token that was revoked. Without it, one of these could
-become usable again after replication. The record has the ID and the time, but no other details. Tokens and passwords
-that are in use are stored as before, and the update itself changes no data.
+Servers now keep a record of each API token, synchronisation token and application password that was revoked, deleted or
+replaced. Without it, one of these could become usable again after replication. The record has the ID and the time, but
+no other details. Tokens and passwords that are in use are stored as before, and the update itself changes no data.
 
 Earlier 1.13 development builds can't read these records. If you use one of those builds:
 

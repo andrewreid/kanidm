@@ -273,7 +273,29 @@ impl IdmServerProxyWriteTransaction<'_> {
 
         let ap_uuid = ap.uuid;
         let vap = Value::ApplicationPassword(ap);
-        let modlist = ModifyList::new_append(Attribute::ApplicationPassword, vap);
+
+        // This replaces a password with the same label. Remove that one, so that there is a record
+        // of its removal for the other servers.
+        let replaced: Vec<Uuid> = match self.qs_write.internal_search_uuid(ev.target) {
+            Ok(entry) => entry
+                .get_ava_application_password(Attribute::ApplicationPassword)
+                .and_then(|passwords| passwords.get(&ev.application))
+                .into_iter()
+                .flatten()
+                .filter(|existing| existing.label == ev.label)
+                .map(|existing| existing.uuid)
+                .collect(),
+            // The modification reports this.
+            Err(OperationError::NoMatchingEntries) => Vec::with_capacity(0),
+            Err(err) => return Err(err),
+        };
+        let modlist = ModifyList::new_list(
+            replaced
+                .into_iter()
+                .map(|id| Modify::Removed(Attribute::ApplicationPassword, PartialValue::Uuid(id)))
+                .chain([Modify::Present(Attribute::ApplicationPassword, vap)])
+                .collect(),
+        );
 
         // Apply it
         self.qs_write
@@ -311,7 +333,20 @@ impl IdmServerProxyWriteTransaction<'_> {
                 &modlist,
                 ident,
             )
-            .inspect_err(|err| error!(?err))
+            .inspect_err(|err| error!(?err))?;
+
+        // Without a record of the removal, the password remains. That is so if another server added
+        // it and this one doesn't know of it yet.
+        if self
+            .qs_write
+            .internal_search_uuid(target)?
+            .is_revoked_id(Attribute::ApplicationPassword, &apppwd_id)
+        {
+            Ok(())
+        } else {
+            error!(%apppwd_id, "No application password with this id is known");
+            Err(OperationError::NoMatchingEntries)
+        }
     }
 }
 
