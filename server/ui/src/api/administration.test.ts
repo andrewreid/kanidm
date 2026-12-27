@@ -42,8 +42,12 @@ describe("getAdministration", () => {
     });
   });
 
-  it("reads registration availability from the server", async () => {
-    const administration = { ...permissions, dynamic_registration_available: true };
+  it("reads registration availability and outbound SCIM access from the server", async () => {
+    const administration = {
+      ...permissions,
+      scim_outbound: { view: true, create: true },
+      dynamic_registration_available: true,
+    };
     answerWith(administration);
     await expect(getAdministration(signal)).resolves.toEqual(administration);
   });

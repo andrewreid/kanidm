@@ -175,7 +175,7 @@ const ATTRIBUTES = v.looseObject({});
 
 /** People, groups, OAuth2 clients and service accounts as kanidmd answers them, for the filters that the client uses. */
 export class MockDirectory {
-  administration: Omit<Administration, "custom_field"> = {
+  administration: Omit<Administration, "custom_field" | "dynamic_registration_available"> = {
     person: { view: false, create: false },
     group: { view: false, create: false },
     oauth2_client: { view: false, create: false },
