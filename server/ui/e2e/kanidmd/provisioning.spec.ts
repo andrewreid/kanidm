@@ -1,6 +1,6 @@
 import type { Page } from "@playwright/test";
 import type { Accounts } from "../../dev/accounts.ts";
-import { CLIENT_ORIGIN, LOCK_PORT, type Login } from "../../dev/settings.ts";
+import { CLIENT_ORIGIN, LOCK_PORT, SERVER_ROLE, type Login } from "../../dev/settings.ts";
 import type { Status, Summary } from "../../src/api/scimOutbound.ts";
 import { expect, logins, returnToPage, test, uniqueName } from "./accounts.ts";
 import { button, enterUsername, expectSignedIn, field, heading, signIn, unlock } from "./pages.ts";
@@ -201,6 +201,7 @@ test("shows whose account needs attention, also while editing is locked", async 
   accounts,
   administrator: domainAdministrator,
 }) => {
+  test.skip(SERVER_ROLE === "ReadOnlyReplica", "A read-only replica never sends changes");
   const main = page.getByRole("main");
   const createOperator = async () => {
     const operator = await accounts.createWithPassword(uniqueName(), "Synthetic Operator");
