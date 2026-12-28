@@ -29,7 +29,7 @@ pub(super) fn health(
     }
 }
 
-fn observation(row: &Assignment) -> Observation<'_> {
+pub(super) fn observation(row: &Assignment) -> Observation<'_> {
     let provider = match (row.attempts.last().map(|a| &a.outcome), &row.confirmed) {
         (Some(Outcome::Uncertain | Outcome::Unverified { .. }), _)
             if row.inactive_observed_at.is_none() =>

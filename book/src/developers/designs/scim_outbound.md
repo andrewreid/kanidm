@@ -389,20 +389,40 @@ directory lookup proves removal, such as after purge, the preview omits that per
 reservations for conflicts. The preview is advisory. The actual enable command checks the revision, generation
 and writer activation separately.
 
-Send the JSON string `"details"` to return `details` with the current `revision` and assignment UUID references for
-`outstanding`. Each `pending_suspensions` row also has a nullable Unix timestamp `due_since`. A `held` row has
-`assignment` with nullable `person` and `rule` UUIDs. An `unresolved` row has an opaque string `provider_id`,
-a UUIDv5 `external_id` in the format used for assignment IDs and nullable `active` state. Configuration authority
-is required to see unresolved provider identifiers or held IDs that lack a current assignment candidate. Keep
-provider identifiers out of application logs.
+Send the JSON string `"details"` to return `details` with the current `revision` and four sections. `{"details":null}`
+means that the rules, or something that they use, cannot be disclosed. `rules` in the status is null then too. Each
+section has its own access checks, so what one of them withholds does not affect the others.
 
-`{"details":null}` means the required rules, sources or assignment rows cannot be disclosed. Access includes person
-scope and mapped attributes. A configuration administrator can read confirmed removal history after authoritative
-absence of the person is established. Each optional section requires saved evidence for the current revision,
-the matching health count and visibility of every row. Replicated writer evidence has a separate 64 KiB budget for
-each section. An incomplete inventory also withholds unlinked detail. A `null` section means unavailable or hidden.
-An empty list means the section has zero entries. This reply shows empty outstanding and suspension queues with
-unavailable held and unresolved detail.
+- `outstanding` has assignment UUID references, and `pending_suspensions` has the same with a nullable Unix timestamp
+  `due_since`. Both are null unless the caller sees the scope and mapped attributes of every person in them. A
+  configuration administrator can read confirmed removal history after authoritative absence of the person is
+  established.
+- `unresolved` rows have an opaque string `provider_id`, a UUIDv5 `external_id` in the format used for assignment IDs
+  and nullable `active` state. This needs configuration authority, visibility of every row and an unlocked session.
+  Keep provider identifiers out of application logs.
+- `held` says who the number of held accounts in the status is about.
+
+`held` is one of these:
+
+- `{"listed":{"accounts":[…],"hidden":2}}` has every held account that the caller may identify, and the number of the
+  others. The caller may identify a person if they see that person's entry, with its class and UUID. Nothing else is
+  disclosed about the others, not even their assignment IDs. An account that belongs to nobody in the directory has null
+  for `person` and `rule`, and needs configuration authority. A locked session shows the same as an unlocked one, except
+  that a rule with a deleted source is only visible while the session is unlocked, and `details` is null until then.
+- `"not_reported"` means that the writer has not reported since the configuration changed, or that its report does not
+  match the count.
+- `"too_many"` means that the writer only recorded the count. It records up to 2,048 held accounts.
+
+`reason` of a held account says why it waits: `issues`, `pending_reinstatement` and `failed_attempt`, which is
+`"unknown"` or `{"refused":409}` with the HTTP status of the provider's answer to the last request. It never has the
+text of an answer. The server computes the reasons of all accounts in one evaluation of the directory and the saved
+records, and makes no provider requests. All three can be empty if only the provider shows what is wrong. `reason` is
+null unless the caller sees the scope and mapped attributes of that person, every source of the rules, and everybody
+whose saved claims take part in the evaluation. It never mentions a conflict with somebody whom the caller can't see.
+
+`held` and `unresolved` require saved evidence for the current revision and the matching health count. Replicated writer
+evidence has a separate 64 KiB budget for each section. An incomplete inventory also withholds unlinked detail. An empty
+list means the section has zero entries.
 
 ```json
 {
@@ -410,11 +430,30 @@ unavailable held and unresolved detail.
     "revision": "00000000-0000-4000-8000-000000000003",
     "outstanding": [],
     "pending_suspensions": [],
-    "held": null,
+    "held": {
+      "listed": {
+        "accounts": [
+          {
+            "assignment": "00000000-0000-5000-8000-000000000004",
+            "person": "00000000-0000-4000-8000-000000000005",
+            "rule": "00000000-0000-4000-8000-000000000006",
+            "reason": {
+              "issues": [],
+              "pending_reinstatement": false,
+              "failed_attempt": { "refused": 409 }
+            }
+          }
+        ],
+        "hidden": 2
+      }
+    },
     "unresolved": null
   }
 }
 ```
+
+The client lists up to five of these accounts one by one. It groups more by their first problem, and loads the names of
+only those people that it shows.
 
 `status.health.failure.reason` is `"incomplete_addresses"` when a `managed_aliases` destination encounters missing
 or unusable routing evidence in inventory reads, linked User reads or identified User representations returned by

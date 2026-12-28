@@ -8,8 +8,8 @@ use crate::{
     server::scim_outbound::Snapshot,
 };
 use kanidm_proto::scim_outbound::{
-    DestinationSummary, Details, Explanation, HeldAssignment, LocalActivation, PendingSuspension,
-    UnlinkedAccount,
+    DestinationSummary, Details, Explanation, FailedAttempt, HeldAccount, HeldAccounts, HeldReason,
+    LocalActivation, PendingSuspension, UnlinkedAccount,
 };
 
 fn create_named(tx: &mut QueryServerWriteTransaction, actor: &Identity, name: &str) -> Config {
@@ -38,7 +38,7 @@ fn create_named(tx: &mut QueryServerWriteTransaction, actor: &Identity, name: &s
     config
 }
 
-fn prepare_create(
+pub(super) fn prepare_create(
     tx: &mut QueryServerWriteTransaction,
     config: &Config,
     person: Uuid,
@@ -75,7 +75,10 @@ fn prepare_create(
     )
 }
 
-fn confirm_create(tx: &mut QueryServerWriteTransaction, pending: &Assignment) -> Assignment {
+pub(super) fn confirm_create(
+    tx: &mut QueryServerWriteTransaction,
+    pending: &Assignment,
+) -> Assignment {
     let attempt = pending.attempts.last().unwrap();
     let Request::Create {
         login,
@@ -650,6 +653,7 @@ async fn assignment_details_match_status_and_redact_protected_inputs(server: &Qu
         shown
             .outstanding
             .iter()
+            .flatten()
             .map(|row| (row.assignment, (row.person, row.rule)))
             .collect::<BTreeMap<_, _>>(),
         [
@@ -660,44 +664,66 @@ async fn assignment_details_match_status_and_redact_protected_inputs(server: &Qu
     );
     assert_eq!(
         shown.pending_suspensions,
-        vec![PendingSuspension {
+        Some(vec![PendingSuspension {
             assignment: awaiting_suspension,
             person: ROBIN,
             rule: CONSULTING,
             due_since: Some(due_since),
-        }]
+        }])
     );
-    let held = shown.held.as_ref().unwrap();
-    assert_eq!(held.len(), 3);
-    for (assignment, person, rule) in [
-        (uncertain, Some(SAM), Some(STAFF)),
-        (candidate, Some(ADMIN), Some(STAFF)),
-        (unknown, None, None),
-    ] {
-        assert!(held.contains(&HeldAssignment {
-            assignment,
-            person,
-            rule,
-        }));
-    }
+    let reason = |failed_attempt| {
+        Some(HeldReason {
+            failed_attempt,
+            ..HeldReason::default()
+        })
+    };
+    let mut sam = HeldAccount {
+        assignment: uncertain,
+        person: Some(SAM),
+        rule: Some(STAFF),
+        reason: reason(Some(FailedAttempt::Unknown)),
+    };
+    let admin = HeldAccount {
+        assignment: candidate,
+        person: Some(ADMIN),
+        rule: Some(STAFF),
+        reason: reason(None),
+    };
+    let nobody = HeldAccount {
+        assignment: unknown,
+        person: None,
+        rule: None,
+        reason: None,
+    };
+    let listed = |mut accounts: Vec<HeldAccount>, hidden| {
+        accounts.sort_by_key(|account| account.assignment);
+        HeldAccounts::Listed { accounts, hidden }
+    };
+    assert_eq!(
+        shown.held,
+        listed(vec![sam.clone(), admin, nobody.clone()], 0)
+    );
     assert_eq!(shown.unresolved, Some(vec![unlinked.clone()]));
     let Reply::Status(status) = query(&mut tx, &actor, id, Query::Status, now).unwrap() else {
         unreachable!()
     };
-    assert_eq!(status.outstanding, shown.outstanding.len());
+    assert_eq!(
+        status.outstanding,
+        shown.outstanding.as_ref().unwrap().len()
+    );
     // Robin keeps the account until it is suspended. Sam's isn't confirmed.
     assert_eq!(status.active_people, 1);
     assert_eq!(
         status.active_accounts,
         Some([(STAFF, 0), (CONSULTING, 1)].into())
     );
-    assert_eq!(status.pending_suspensions, shown.pending_suspensions.len());
+    assert_eq!(status.pending_suspensions, 1);
     assert_eq!(status.health.suspension_due_since, Some(due_since));
-    assert_eq!(status.health.held, held.len());
+    assert_eq!(status.health.held, 3);
     assert_eq!(status.health.unresolved, 1);
 
-    let visible_history = Details {
-        held: None,
+    let mut visible_history = Details {
+        held: listed(vec![sam.clone(), nobody], 1),
         unresolved: None,
         ..shown
     };
@@ -719,18 +745,38 @@ async fn assignment_details_match_status_and_redact_protected_inputs(server: &Qu
     health.save(&mut tx, id).unwrap();
     assert_eq!(details(&mut tx), visible_history);
 
-    grant(&mut tx, READ, "scimoutboundrules");
+    // Only those who configure the destination see an account of nobody in the directory.
+    tx.accesscontrols
+        .update_modify(vec![AccessControlModify::from_raw(
+            "edit rules",
+            Uuid::new_v4(),
+            ADMINS,
+            filter_valid!(f_pres(Attribute::Uuid)),
+            "scimoutboundrules",
+            "scimoutboundrules",
+            "",
+            "",
+        )])
+        .unwrap();
+    // The approver of the rule is the same person, who can't approve it any more.
+    sam.reason.as_mut().unwrap().issues = vec![Issue::UnknownScope];
+    visible_history.held = listed(vec![sam], 2);
     assert_eq!(details(&mut tx), visible_history);
     grant(&mut tx, READ, WRITE);
     health.detail_revision = Some(Uuid::new_v4());
     health.save(&mut tx, id).unwrap();
+    visible_history.held = HeldAccounts::NotReported;
     assert_eq!(details(&mut tx), visible_history);
 
     grant(&mut tx, &READ.replace("displayname", ""), WRITE);
-    assert!(matches!(
-        query(&mut tx, &actor, id, Query::Details, now),
-        Ok(Reply::Details(None))
-    ));
+    assert_eq!(
+        details(&mut tx),
+        Details {
+            outstanding: None,
+            pending_suspensions: None,
+            ..visible_history
+        }
+    );
     grant(&mut tx, "uuid class scimoutboundstatus", "");
     assert!(matches!(
         query(&mut tx, &actor, id, Query::Details, now),
