@@ -4,6 +4,7 @@ import {
   useQueries,
   type QueryClient,
 } from "@tanstack/react-query";
+import { useState } from "react";
 import { getDetails, getStatus, listDestinations } from "@/api/scimOutbound";
 import type { Entry } from "@/api/entry";
 import type { AuthenticatedSession } from "@/api/session";
@@ -29,7 +30,7 @@ export const statusQuery = (destination: string, session: AuthenticatedSession) 
     refetchInterval: INTERVAL_MS,
   });
 
-/** Null if the user can't see everybody, so that there are only numbers. */
+/** Null if the user can't see the rules, so that there are only numbers. */
 export const detailsQuery = (destination: string, session: AuthenticatedSession) =>
   queryOptions({
     queryKey: [...PROVISIONING_KEY, "details", destination, viewer(session)],
@@ -61,4 +62,17 @@ export function useEntries(uuids: string[]): Map<string, Entry> {
           .map((entry) => [entry.uuid, entry] as const),
       ),
   });
+}
+
+/**
+ * The same for a list that grows, or that people leave. It only asks about those that it doesn't
+ * know yet, and nobody loses their name while the others load.
+ */
+export function useKnownEntries(uuids: string[]): Map<string, Entry> {
+  const [known, setKnown] = useState(new Map<string, Entry>());
+  const found = useEntries(uuids.filter((uuid) => !known.has(uuid)));
+  if (found.size > 0) {
+    setKnown(new Map([...known, ...found]));
+  }
+  return known;
 }

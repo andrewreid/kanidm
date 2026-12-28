@@ -273,6 +273,11 @@ impl Snapshot {
         self.candidates.get(assignment).copied()
     }
 
+    /// Whether the directory has no entry for a candidate, not even a recycled one.
+    pub(crate) fn is_purged(&self, person: &Uuid) -> bool {
+        matches!(self.people.get(person), Some(None))
+    }
+
     /// The Users of an inventory that carry an assignment's identifier, but aren't linked to it.
     pub fn unresolved<'a>(
         &'a self,
@@ -391,6 +396,7 @@ impl Snapshot {
                     None => self.find(id, inventory),
                 },
             },
+            |_| true,
             decide,
         )
     }
@@ -421,6 +427,37 @@ impl Snapshot {
                     provider,
                 }
             },
+            |_| true,
+            decide,
+        )
+    }
+
+    /// Evaluate these candidates from saved records only. `observation` is what a record says
+    /// about its User. The claims of every record count, also of those that are left out.
+    pub(crate) fn evaluate_records<'s, R>(
+        &'s self,
+        observation: impl Fn(&'s Assignment) -> Observation<'s>,
+        is_included: impl Fn(&Uuid) -> bool,
+        decide: impl FnOnce(BTreeMap<Uuid, Evaluation<'_>>) -> R,
+    ) -> R {
+        let claims: Vec<_> = self
+            .assignments
+            .values()
+            .flat_map(Assignment::claims)
+            .collect();
+        self.evaluate_with_evidence(
+            self.read_at,
+            Some(&claims),
+            |id| {
+                self.assignments.get(id).map_or(
+                    Observation {
+                        link: None,
+                        provider: Provider::Incomplete,
+                    },
+                    &observation,
+                )
+            },
+            is_included,
             decide,
         )
     }
@@ -430,6 +467,7 @@ impl Snapshot {
         now: Duration,
         claims: Option<&'s [(&'s str, Claim<'s>)]>,
         observation: impl Fn(&Uuid) -> Observation<'s>,
+        is_included: impl Fn(&Uuid) -> bool,
         decide: impl FnOnce(BTreeMap<Uuid, Evaluation<'s>>) -> R,
     ) -> R {
         let rules: BTreeMap<_, _> = self
@@ -458,6 +496,7 @@ impl Snapshot {
         let candidates = self
             .candidates
             .iter()
+            .filter(|(id, _)| is_included(id))
             .filter_map(|(id, key @ (person, rule))| {
                 let person = match self.people.get(person) {
                     Some(Some(entry)) => Person::Committed(entry),

@@ -1,6 +1,7 @@
 //! Removal must survive unresolved writes and only follow the assignment's own User.
 use super::fixture::Outage;
 use super::*;
+use kanidm_proto::scim_outbound::HeldAccounts;
 
 #[qs_test]
 async fn uncertain_alias_update_does_not_block_observed_removal(server: &QueryServer) {
@@ -187,7 +188,11 @@ async fn deleted_user_of_a_confirmed_suspension_is_settled(server: &QueryServer)
     health.save(&mut tx, DEST).unwrap();
     tx.commit().unwrap();
     // The operator can't read a recycled person, so nothing says whose account is held.
-    assert_eq!(details(&lab).await.held, None);
+    let listed = |hidden| HeldAccounts::Listed {
+        accounts: Vec::new(),
+        hidden,
+    };
+    assert_eq!(details(&lab).await.held, listed(1));
     lab.fixture.remove(&STAFF_ID.to_string());
 
     // The same evidence settles it after a restart, and once nothing is left of Sam's entry.
@@ -199,7 +204,7 @@ async fn deleted_user_of_a_confirmed_suspension_is_settled(server: &QueryServer)
         assert_eq!(lab.pass().await[&STAFF_ID], Status::Settled);
         let health = Health::read(&mut server.read().await.unwrap(), DEST).unwrap();
         assert_eq!((health.held, health.unresolved), (0, 0));
-        assert_eq!(details(&lab).await.held, Some(Vec::new()));
+        assert_eq!(details(&lab).await.held, listed(0));
         // The link, the attempts and the reserved login all remain.
         assert_eq!(lab.row(STAFF_ID).await.as_ref(), Some(&done));
     }
