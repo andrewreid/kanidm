@@ -126,7 +126,7 @@ routing or disclosure of directory data to that destination.
 
 | Operation                                                           | Authority to check                                                                                                                           |
 | ------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| Configure a destination, change its writer or rotate its credential | Check the relevant destination permission for each operation. Viewing status grants no access to secrets.                                    |
+| Configure a destination, change its writer or rotate its credential | Check the relevant destination permission for each operation. Viewing status shows the address, and grants no access to secrets.             |
 | Define rules, approve their sources or assign people directly       | Check the specific configuration or assignment permission. An assignment operator cannot expand the permitted sources or rewrite a template. |
 | Manage membership or edit a person                                  | Preserve existing group delegation, approval requirements and attribute permissions. These grant no permission to configure provisioning.    |
 | View status, explain or reconcile                                   | Check status and source visibility for explanations. Require separate retry authority for reconciliation.                                    |
@@ -139,7 +139,8 @@ them. Its members can:
 - create, rename and pause destinations, and turn on or recover those with rules whose people and groups they can see
 - change the address and the access token of a destination, and choose the server that sends the changes
 - create, change, approve and retire rules, which decide who gets an account and which data leaves the directory
-- see the status of destinations, and of the accounts of people whom they can see, but never a saved token
+- see the address and the status of destinations, and the status of accounts of people whom they can see, but never a
+  saved token
 
 Treat membership as a high privilege. A member who changes the address of a destination decides where the data of its
 people goes. The group is in `idm_high_privilege`, like other groups for administrators.
@@ -224,7 +225,10 @@ returns HTTP 404. An example response with one visible destination follows.
 ```
 
 These fields have the same values and visibility as in the status, so a list needs no request for each destination.
-`endpoint` is `null` unless the caller can configure the destination or its credential in the current session.
+`endpoint` is the address that changes are sent to. Everybody who can view the destination gets it, also before they
+unlock editing. Changing it needs the rights to configure the destination, manage its credential and choose its writer.
+An address can't have user information, a query or a fragment. The server can't recognise a secret in the path, so never
+put one there.
 
 #### Creation, names and status
 

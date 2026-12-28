@@ -1,12 +1,12 @@
 import type { Page } from "@playwright/test";
-import { CLIENT_ORIGIN, LOCK_PORT } from "../../dev/settings.ts";
+import type { Accounts } from "../../dev/accounts.ts";
+import { CLIENT_ORIGIN, LOCK_PORT, type Login } from "../../dev/settings.ts";
 import type { Status, Summary } from "../../src/api/scimOutbound.ts";
-import { expect, logins, test, uniqueName } from "./accounts.ts";
-import { button, field, heading, signIn, unlock } from "./pages.ts";
+import { expect, logins, returnToPage, test, uniqueName } from "./accounts.ts";
+import { button, enterUsername, expectSignedIn, field, heading, signIn, unlock } from "./pages.ts";
 
-// Run only with a kanidmd that has the schema for outbound SCIM, which is not released. The README
-// says how. No application answers, so nobody gets an account.
-test.skip(process.env["SCIM_OUTBOUND_REHEARSAL"] !== "1", "Requires the rehearsal kanidmd");
+// The last test lets every member of `idm_admins` manage destinations, so it can't run earlier.
+test.describe.configure({ mode: "serial" });
 test.use({ trace: "off" });
 
 const api = "/v1/scim_outbound";
@@ -38,11 +38,166 @@ async function signOut(page: Page) {
   await expect(page.getByRole("heading", { name: "You're signed out" })).toBeVisible();
 }
 
+const menuLink = (page: Page, name: string) =>
+  page.getByRole("navigation").getByRole("link", { name, exact: true });
+
+/** Create a destination that has a rule, and return what could show that it exists. */
+async function createDestination(administrator: Accounts) {
+  const name = uniqueName();
+  const endpoint = `https://${name.replace("_", "-")}.example.com/scim/v2`;
+  const policy = {
+    username_format: "unrestricted",
+    allowed_domains: [],
+    email_mode: "contacts",
+    one_per_person_per_domain: false,
+  };
+  const { destination, revision } = await administrator.changeProvisioning({
+    command: { create: { name, endpoint, policy } },
+  });
+  const rule = crypto.randomUUID();
+  const saved = {
+    name: `${name}_rule`,
+    sources: [],
+    primary: { Template: "{name}" },
+    aliases: {},
+    display_mapping: null,
+    display_ownership: "Authoritative",
+    display_name: true,
+    retired: false,
+  };
+  await administrator.changeProvisioning({
+    destination,
+    command: {
+      apply: {
+        proposal: { revision, rules: { [rule]: saved }, loss_threshold: null },
+        confirmation: null,
+      },
+    },
+  });
+  return { destination, name, endpoint, path: `/ui/provisioning/${destination}`, rule };
+}
+
+/** Sign in to another account after signing out, without loading the client again. */
+async function signInAgain(page: Page, { username, password }: Login) {
+  await signOut(page);
+  await page.getByRole("link", { name: "Sign in again" }).click();
+  await enterUsername(page, username);
+  await field(page, "Password").fill(password);
+  await button(page, "Sign in").click();
+  await expect(page.getByText(`${username}@localhost`, { exact: true })).toBeAttached();
+}
+
+test("only those who can manage destinations are offered them", async ({
+  page,
+  accounts,
+  administrator: domainAdministrator,
+}) => {
+  const { destination, name, endpoint, path, rule } = await createDestination(domainAdministrator);
+  const [person, manager, member] = [
+    await accounts.createWithPassword(uniqueName(), "Ordinary Person"),
+    await accounts.createWithPassword(uniqueName(), "People Administrator"),
+    await accounts.createWithPassword(uniqueName(), "Provisioning Administrator"),
+  ];
+  await accounts.addToGroup(manager, "idm_admins");
+  await domainAdministrator.addToGroup(member, "idm_scim_admins");
+
+  const isLoaded = (context: Page) =>
+    context.waitForResponse((response) => response.url().endsWith("/v1/self/_administration"));
+  const provisioning = menuLink(page, "Provisioning");
+
+  let loaded = isLoaded(page);
+  await signIn(page, member);
+  expect((await (await loaded).json()).scim_outbound).toEqual({ view: true, create: true });
+  await provisioning.click();
+  // The session is still locked.
+  await expect(button(page, "Unlock editing")).toBeVisible();
+  await expect(page.getByRole("row").filter({ hasText: name })).toContainText(endpoint);
+  await page.getByRole("link", { name, exact: true }).click();
+  await expect(heading(page)).toHaveText(name);
+  await expect(page.getByRole("main")).toContainText(endpoint);
+
+  // Nothing of an earlier user stays, although the client is not loaded again.
+  await page.evaluate(() => document.documentElement.setAttribute("data-same-page", ""));
+  loaded = isLoaded(page);
+  await signInAgain(page, manager);
+  expect((await (await loaded).json()).scim_outbound).toEqual({ view: false, create: false });
+  await expect(heading(page)).toHaveText("Destination not found");
+  await expect(menuLink(page, "People")).toBeVisible();
+  await expect(provisioning).toHaveCount(0);
+  await signInAgain(page, member);
+  await expect(heading(page)).toHaveText(name);
+  await expect(provisioning).toBeVisible();
+  loaded = isLoaded(page);
+  await signInAgain(page, person);
+  expect((await (await loaded).json()).scim_outbound).toEqual({ view: false, create: false });
+  await expect(heading(page)).toHaveText("Destination not found");
+  await expect(provisioning).toHaveCount(0);
+  await signInAgain(page, member);
+  await expect(provisioning).toBeVisible();
+
+  // The same if somebody signs in to another account in another tab.
+  const tab = await page.context().newPage();
+  await tab.goto("/ui/");
+  await signInAgain(tab, person);
+  loaded = isLoaded(page);
+  await page.evaluate(returnToPage);
+  await expect(page.getByText(`${person.username}@localhost`, { exact: true })).toBeAttached();
+  await loaded;
+  await expect(heading(page)).toHaveText("Destination not found");
+  await expect(provisioning).toHaveCount(0);
+  await expect(page.locator("html[data-same-page]")).toHaveCount(1);
+
+  // Opening the addresses shows and sends nothing about the destination.
+  for (const user of [person, manager]) {
+    if (user === manager) {
+      await signInAgain(page, manager);
+    }
+    for (const [address, refusal] of [
+      ["/ui/provisioning", "You can't view destinations"],
+      [path, "Destination not found"],
+      [`${path}/rules/${rule}`, "Destination not found"],
+    ] as const) {
+      loaded = isLoaded(page);
+      await page.goto(address);
+      await loaded;
+      await expect(page.getByRole("heading", { name: refusal })).toBeVisible();
+      await expect(menuLink(page, "Profile")).toBeVisible();
+      await expect(provisioning).toHaveCount(0);
+      await expect(button(page, "New destination")).toHaveCount(0);
+      await expect(page.locator("body")).not.toContainText(name);
+    }
+    expect(await readList(page)).toEqual([]);
+    for (const kind of ["status", "details", "preview_enable"]) {
+      expect((await query(page, destination, kind)).status()).toBe(404);
+    }
+  }
+});
+
+test("someone who can't manage destinations any more isn't offered them", async ({
+  page,
+  accounts,
+  administrator: domainAdministrator,
+}) => {
+  const member = await accounts.createWithPassword(uniqueName(), "Former Administrator");
+  await domainAdministrator.addToGroup(member, "idm_scim_admins");
+  await page.clock.install();
+  await signIn(page, member);
+  await expect(menuLink(page, "Provisioning")).toBeVisible();
+  await domainAdministrator.removeFromGroup(member, "idm_scim_admins");
+  expect(await readList(page)).toEqual([]);
+  // The page stays in front, and the user doesn't touch it.
+  await page.clock.fastForward(60_000);
+  await expect(menuLink(page, "Provisioning")).toHaveCount(0);
+  await expectSignedIn(page, member.username);
+});
+
 test("members of idm_scim_admins can manage a destination, and others cannot", async ({
   page,
   accounts,
   administrator: domainAdministrator,
 }) => {
+  // The README says how to run this. No application answers, so nobody gets an account.
+  test.skip(process.env["SCIM_OUTBOUND_REHEARSAL"] !== "1", "Only runs on request");
   const { administrator, person } = logins();
   const dialog = page.getByRole("dialog");
   const inDialog = (name: string) => dialog.getByRole("button", { name, exact: true });
@@ -68,7 +223,6 @@ test("members of idm_scim_admins can manage a destination, and others cannot", a
 
   await signIn(page, administrator);
   await link.click();
-  await expect(main).toContainText("No destinations yet");
   await button(page, "New destination").click();
   await field(page, "Name").fill("Rehearsal");
   await field(page, "SCIM address").fill(endpoint);

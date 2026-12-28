@@ -150,7 +150,7 @@ const Summary = v.object({
   local_activation: v.picklist(["active", "inactive", "not_designated", "unavailable"]),
   /** The server that was chosen to send the changes. */
   designation: v.nullable(v.object({ replica: Id, generation: Id })),
-  endpoint: v.nullable(v.pipe(v.string(), v.url(), v.startsWith("https://"))),
+  endpoint: v.pipe(v.string(), v.url(), v.startsWith("https://")),
 });
 export type Summary = v.InferOutput<typeof Summary>;
 

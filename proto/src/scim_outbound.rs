@@ -465,8 +465,8 @@ pub struct Status {
     /// Last completed credential probe on this process at this revision.
     pub last_credential_test: Option<CredentialTest>,
     pub configured: bool,
-    /// Credential administrators must be able to verify the bound endpoint.
-    pub endpoint: Option<Url>,
+    /// Where changes are sent. It never has user information, a query or a fragment.
+    pub endpoint: Url,
     pub policy: Option<AddressPolicy>,
     pub designation: Option<Designation>,
     pub loss_threshold: u32,
@@ -494,8 +494,7 @@ pub struct DestinationSummary {
     pub revision: Uuid,
     pub enabled: bool,
     pub paused: bool,
-    /// Omitted as in [`Status`].
-    pub endpoint: Option<Url>,
+    pub endpoint: Url,
     pub designation: Option<Designation>,
     pub local_activation: LocalActivation,
     pub health: Health,
@@ -678,7 +677,7 @@ mod tests {
                 revision,
                 enabled: false,
                 paused: true,
-                endpoint: None,
+                endpoint: Url::parse("https://provider.example.test/scim").unwrap(),
                 designation: None,
                 local_activation: LocalActivation::NotDesignated,
                 health: Health::default(),
@@ -690,7 +689,7 @@ mod tests {
             "revision": revision,
             "enabled": false,
             "paused": true,
-            "endpoint": null,
+            "endpoint": "https://provider.example.test/scim",
             "designation": null,
             "local_activation": "not_designated",
             "health": {

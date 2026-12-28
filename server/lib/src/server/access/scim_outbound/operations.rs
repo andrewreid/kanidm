@@ -260,8 +260,8 @@ async fn catalog_is_scoped_to_each_destination_status(server: &QueryServer) {
         None,
     );
     assert!(catalog::access(&mut tx, &limited).view);
-    // Like the status, the list has the address only for a session that can change it.
-    for (actor, endpoint) in [(&actor, Some(named.endpoint.clone())), (&limited, None)] {
+    // Everybody who can see the status sees the address, also in a session that can't change it.
+    for actor in [&actor, &limited] {
         assert_eq!(
             catalog::list(&mut tx, actor).unwrap().destinations,
             vec![DestinationSummary {
@@ -270,18 +270,41 @@ async fn catalog_is_scoped_to_each_destination_status(server: &QueryServer) {
                 revision: named.revision,
                 enabled: false,
                 paused: false,
-                endpoint,
+                endpoint: named.endpoint.clone(),
                 designation: None,
                 local_activation: LocalActivation::Unavailable,
                 health: Default::default(),
             }]
         );
     }
-    // Neither does the right to see the status show where the accounts are sent.
+    // The right to see the status is enough. It doesn't allow changing the address.
     tx.accesscontrols.update_modify(vec![]).unwrap();
     let listed = catalog::list(&mut tx, &actor).unwrap().destinations;
     assert_eq!(listed.len(), 1);
-    assert_eq!(listed[0].endpoint, None);
+    assert_eq!(listed[0].endpoint, named.endpoint);
+    let now = duration_from_epoch_now();
+    let Reply::Status(status) = query(&mut tx, &actor, named.id, Query::Status, now).unwrap()
+    else {
+        unreachable!()
+    };
+    assert_eq!(status.endpoint, named.endpoint);
+    assert!(!status.access.endpoint);
+    let change = Mutation {
+        destination: Some(named.id),
+        command: Command::Endpoint {
+            revision: named.revision,
+            endpoint: Url::parse("https://other.example.org/scim").unwrap(),
+        },
+    };
+    assert!(matches!(
+        mutate(&mut tx, &actor, change),
+        Err(OperationError::AccessDenied)
+    ));
+    assert_eq!(Config::read(&mut tx, named.id).unwrap(), named);
+    // Without that right, there is no address either.
+    for hidden in [unnamed.id, hidden.id] {
+        assert!(query(&mut tx, &actor, hidden, Query::Status, now).is_err());
+    }
     assert!(matches!(
         catalog::list(&mut tx, &actor.project_with_scope(AccessScope::Synchronise)),
         Err(OperationError::AccessDenied)

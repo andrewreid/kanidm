@@ -37,7 +37,7 @@ const status: Status = {
   local_activation: "unavailable",
   last_credential_test: null,
   configured: false,
-  endpoint: null,
+  endpoint: "https://chat.example.com/scim/v2",
   policy: generic,
   designation: null,
   loss_threshold: 1,
