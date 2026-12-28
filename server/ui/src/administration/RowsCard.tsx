@@ -23,7 +23,7 @@ export function CardHeader({
       <div className="flex-[1_1_17.5rem]">
         <h2
           tabIndex={-1}
-          className="flex flex-wrap items-center gap-x-1.5 text-lg font-semibold outline-none"
+          className="flex flex-wrap items-center gap-x-2 text-lg font-semibold outline-none"
         >
           {title} {badge && <Badge {...badge} />}
         </h2>
@@ -66,13 +66,27 @@ export function useMore(step = STEP) {
 }
 
 /** Shown below the rows for as long as there are more. */
-export function MoreRows({ total, limit, showMore }: { total: number } & MoreState) {
+export function MoreRows({
+  total,
+  limit,
+  showMore,
+  isNested = false,
+}: {
+  total: number;
+  /** Whether they belong to one row of a card. */
+  isNested?: boolean;
+} & MoreState) {
   const { t } = useTranslation();
   return (
     total > limit && (
-      <div className="flex items-center justify-between gap-3 border-t px-5 py-3 max-md:px-4">
+      <div
+        className={cn(
+          "flex items-center justify-between gap-3 border-t px-5 py-3 max-md:px-4",
+          isNested && nestedStyle,
+        )}
+      >
         <p className="text-muted-foreground">{t("entries.shown", { shown: limit, total })}</p>
-        <Button variant="outline" onClick={showMore}>
+        <Button variant={isNested ? "ghost" : "outline"} onClick={showMore}>
           {t("entries.showMore")}
         </Button>
       </div>
@@ -129,6 +143,9 @@ export const keepFocus = (row: HTMLLIElement) => () => {
     row.closest(":has(h2)")?.querySelector("h2")?.focus();
   }
 };
+
+/** Added to the rows that belong to one row of a card. */
+export const nestedStyle = "pl-10 max-md:pl-8";
 
 export const rowStyle = "flex min-h-16 flex-wrap items-center gap-3 border-t px-5 py-3 max-md:px-4";
 

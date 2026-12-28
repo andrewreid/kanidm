@@ -2,7 +2,15 @@ import { useId, useState } from "react";
 import { flushSync } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { operate, type HeldAccount } from "@/api/scimOutbound";
-import { MoreRows, Row, RowsCard, keepFocus, rowStyle, useMore } from "@/administration/RowsCard";
+import {
+  MoreRows,
+  Row,
+  RowsCard,
+  keepFocus,
+  nestedStyle,
+  rowStyle,
+  useMore,
+} from "@/administration/RowsCard";
 import { Button } from "@/components/ui/button";
 import { titleOf as entryTitle } from "@/entry/describe";
 import { EntryLink } from "./EntryLink";
@@ -76,11 +84,7 @@ export function HeldCard({ state, count }: { state: DestinationState; count: num
     <RowsCard
       title={t("provisioning.attention")}
       description={t("provisioning.attentionText")}
-      badge={
-        count > 0
-          ? { children: count.toLocaleString(i18n.language), tone: "destructive" }
-          : undefined
-      }
+      badge={count > 0 ? { children: count.toLocaleString(i18n.language) } : undefined}
       button={null}
       none={missing()}
       more={
@@ -156,7 +160,7 @@ function HeldGroup({
           </p>
         </div>
         <Button
-          variant="outline"
+          variant="ghost"
           className="ml-auto"
           aria-expanded={isOpen}
           aria-controls={isOpen ? id : undefined}
@@ -171,18 +175,26 @@ function HeldGroup({
         </Button>
       </div>
       {isOpen && (
-        <div id={id} className="bg-muted/40">
+        <div id={id}>
           <ul ref={list} aria-label={problem}>
-            <HeldRows state={state} retry={retry} accounts={accounts.slice(0, limit)} />
+            <HeldRows state={state} retry={retry} accounts={accounts.slice(0, limit)} isGrouped />
           </ul>
-          <MoreRows total={accounts.length} limit={limit} showMore={showMore} />
+          <MoreRows total={accounts.length} limit={limit} showMore={showMore} isNested />
         </div>
       )}
     </li>
   );
 }
 
-function HeldRows({ state, retry, accounts }: ListProps) {
+function HeldRows({
+  state,
+  retry,
+  accounts,
+  isGrouped = false,
+}: ListProps & {
+  /** Whether the title of a group already says their first problem. */
+  isGrouped?: boolean;
+}) {
   const { t } = useTranslation();
   const { status, app } = state;
   const textsOf = useHeldTexts(app);
@@ -194,13 +206,18 @@ function HeldRows({ state, retry, accounts }: ListProps) {
     }
     const entry = entries.get(person);
     const name = entry ? entryTitle(entry) : person;
+    const problems = textsOf(reason);
     // A person can have an account from each rule.
     const ruleTitle = rule && titleOf({ ...status.rules?.[rule], uuid: rule });
     return (
       <Row
         key={assignment}
+        className={isGrouped ? nestedStyle : ""}
         title={<EntryLink uuid={person} entry={entry} />}
-        text={[ruleTitle && t("provisioning.byRule", { rule: ruleTitle }), ...textsOf(reason)]
+        text={[
+          ruleTitle && t("provisioning.byRule", { rule: ruleTitle }),
+          ...(isGrouped && problems.length === 1 ? [] : problems),
+        ]
           .filter(Boolean)
           .join(" ")}
       >

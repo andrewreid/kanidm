@@ -573,6 +573,7 @@ test.describe("overview", () => {
     await expect(rows.first()).toHaveText(
       `Held 0Rule Staff. ${scope} They have no username.Update now`,
     );
+    await expect(rows.nth(1)).toHaveText("Held 1Rule Staff.Update now");
     await expect(main(page)).toContainText("10 of 300");
     await expect(rows.last()).toContainText("Held 9");
     await checkAccessibility(page);
@@ -1912,5 +1913,9 @@ for (const colorScheme of ["light", "dark"] as const) {
       .click();
     await expect(main(page)).toContainText("10 of 12");
     await checkAccessibility(page);
+    await button(page, "Show more").click();
+    await expect(main(page)).toContainText("Held 11");
+    await expect(main(page)).not.toContainText("of 12");
+    await expect(button(page, "Show more")).toHaveCount(0);
   });
 }
