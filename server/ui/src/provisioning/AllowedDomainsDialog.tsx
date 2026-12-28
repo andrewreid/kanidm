@@ -1,7 +1,5 @@
-import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import { ActionDialog } from "@/administration/ActionDialog";
 import { ApiError } from "@/api/request";
 import {
   applyAllowedDomains,
@@ -9,21 +7,24 @@ import {
   type AddressPolicy,
   type AllowedDomainsReview,
   type Rule,
+  type Status,
 } from "@/api/scimOutbound";
 import { Field } from "@/components/Field";
-import { Button } from "@/components/ui/button";
 import { Detail } from "@/entry/DetailsCard";
-import { Note } from "@/layout/Note";
+import { InfoNote, Note } from "@/layout/Note";
 import { useSession } from "@/session/SessionGate";
-import { domainsIn, isDomain, titleOf } from "./describe";
-import { PeopleList } from "./PeopleList";
-import { refreshProvisioning } from "./queries";
-import { useIssueText } from "./texts";
-import type { DestinationState } from "./useActions";
+import { CheckResult, CommandDialog, readyAfter } from "./CommandDialog";
+import { ListedRows, PeopleList } from "./PeopleList";
+import { domainsIn, isDomain, limitProblem, rulesWithDomain, titleOf } from "./describe";
+import { useDomainEffect } from "./texts";
+import { useCheck, useHasChanged, type DestinationState } from "./useActions";
 
-/** Change the allowed domains after reviewing what the server would do. */
+/** The domains in a form in which two lists are the same if they allow the same. */
+const keyOf = (domains: string[]) => domainsIn(domains.join(" ")).toSorted().join(" ");
+
+/** Asks for the allowed domains, and then shows what they change before the user confirms it. */
 export function AllowedDomainsDialog({
-  state: { status, app, isCurrent, isKnown },
+  state: { status, app, isKnown },
   policy,
   onClose,
 }: {
@@ -32,117 +33,92 @@ export function AllowedDomainsDialog({
   onClose: () => void;
 }) {
   const { t } = useTranslation();
-  const client = useQueryClient();
   const session = useSession();
-  const [opened] = useState(status);
-  const [entered, setEntered] = useState(() => policy.allowed_domains.join(", "));
-  const [review, setReview] = useState<AllowedDomainsReview | null>(null);
-  const [hasConflict, setHasConflict] = useState(false);
-  const [saved, setSaved] = useState(false);
-  const domains = domainsIn(entered).toSorted();
-  const previous = new Set(opened.policy?.allowed_domains.map((domain) => domain.toLowerCase()));
+  const [entered, setEntered] = useState(policy.allowed_domains.join(", "));
+  const [isReview, setIsReview] = useState(false);
+  const [isSaved, setIsSaved] = useState(false);
+  const domains = domainsIn(entered);
+  const now = keyOf(policy.allowed_domains);
   const isManaged = policy.email_mode === "managed_aliases";
-  const firstRestriction = !isManaged && previous.size === 0 && domains.length > 0;
-  const isSame =
-    domains.length === previous.size && domains.every((domain) => previous.has(domain));
-  const hasChanged = !saved && opened.revision !== status.revision;
-  const isDenied = isKnown && !status.access.allowed_domains;
+  const hasMoved = useHasChanged(now) && !isSaved;
+  // The answer to an earlier try was lost, or somebody else did the same.
+  const isThere = hasMoved && keyOf(domains) === now;
+  const isOld = hasMoved && !isThere;
+  const isDenied = isKnown && !status.access.allowed_domains && !hasMoved && !isSaved;
+  const isChecked = isReview && !hasMoved && !isDenied;
+  const check = useCheck(status, isChecked ? `domains ${keyOf(domains)}` : null, (signal) =>
+    previewAllowedDomains(status, session.uuid, domains, signal),
+  );
+  const { result: review, error } = check;
+  const isRefused = error instanceof ApiError && error.status === 409;
   const isBlocked = Boolean(review?.blocked_removals.length);
-  const canReview = !saved && !hasConflict && !hasChanged && !isDenied;
-  const domainProblem = () => {
+  const isStuck = isThere || isDenied || error !== null || isBlocked;
+  const isReady = isStuck ? "never" : readyAfter(check);
+  const isStopped = isOld || isReady === "never";
+  const isHidden = error instanceof ApiError && error.status === 403;
+  const problem = () => {
     if (isManaged && domains.length === 0) {
       return t("provisioning.enterDomains");
     }
     if (!domains.every(isDomain)) {
       return t("provisioning.badDomains");
     }
-    return isSame ? t("provisioning.sameDomains") : null;
+    return keyOf(domains) === now ? t("provisioning.sameDomains") : null;
   };
-  const explain = (error: Error) => {
-    if (!(error instanceof ApiError) || error.status !== 409) {
-      return null;
-    }
-    if (review) {
-      return t("provisioning.domainReviewChanged");
-    }
-    const conflict = t("provisioning.domainPreviewConflict");
-    return firstRestriction ? `${conflict} ${t("provisioning.dynamicDomainConflict")}` : conflict;
-  };
+  const describe = useDescription(status, app);
   return (
-    <ActionDialog
-      title={review ? t("provisioning.reviewDomains") : t("provisioning.changeDomains")}
-      description={
-        review
-          ? t("provisioning.reviewDomainsText", { app })
-          : t("provisioning.changeDomainsText", { app })
-      }
-      step={review ? "review" : "edit"}
-      action={review ? t("provisioning.applyDomains") : t("provisioning.previewDomains")}
-      isReady={
-        !canReview || isBlocked ? "never" : isCurrent || session.privilege.state !== "active"
-      }
-      check={() => (review ? {} : { domains: domainProblem() })}
-      change={async () => {
-        try {
-          if (review) {
-            await applyAllowedDomains(opened, review);
-            return null;
-          }
-          return await previewAllowedDomains(opened, session.uuid, domains);
-        } catch (error) {
-          if (error instanceof ApiError && error.status === 409) {
-            setHasConflict(true);
-            void refreshProvisioning(client);
-          }
-          if (review && error instanceof ApiError && error.status === 403) {
-            // The server no longer permits what was reviewed. Keep the draft for a new preview.
-            setReview(null);
-          }
-          throw error;
-        }
-      }}
-      refused={t("provisioning.domainsRefused")}
-      invalid={t("provisioning.badDomains")}
-      explain={explain}
-      {...(review && { done: t("profile.saved") })}
-      onDone={async (next) => {
-        if (next) {
-          setReview(next);
-        } else {
-          setSaved(true);
-          await refreshProvisioning(client);
-          onClose();
-        }
-      }}
+    <CommandDialog
+      app={app}
+      hasChanged={isOld}
       onClose={onClose}
+      unconfirmed={isThere ? undefined : t("provisioning.domainsMaybe")}
+      {...(isReview || isThere || isDenied
+        ? {
+            // The user has to look again, so the focus leaves the main button whenever this loads.
+            step: isStopped ? "stopped" : review ? "review" : "loading",
+            title: t("provisioning.changeDomainsTitle"),
+            description: isChecked && review ? describe(review) : "",
+            action: t("actions.change"),
+            isReady,
+            done: t("profile.saved"),
+            onBack: hasMoved || isDenied || isHidden ? undefined : () => setIsReview(false),
+          }
+        : {
+            step: "edit",
+            title: t("provisioning.changeDomains"),
+            description: t("provisioning.changeDomainsText", { app }),
+            action: t("login.continue"),
+            check: () => ({ domains: problem() }),
+            onNext: () => setIsReview(true),
+          })}
+      change={async () => {
+        if (review) {
+          // Exactly what the user has seen. The server refuses it if that is not right any more.
+          await check.submit(() => applyAllowedDomains(status, review));
+          setIsSaved(true);
+        }
+      }}
     >
-      {({ problems, isPending }) => (
-        <>
-          {hasChanged && !hasConflict && <Note>{t("provisioning.changedMeanwhile")}</Note>}
-          {isDenied && <Note>{t("provisioning.domainsRefused")}</Note>}
-          {review ? (
-            <>
-              {!isDenied && (
-                <DomainChanges
-                  app={app}
-                  isManaged={isManaged}
-                  review={review}
-                  rules={opened.rules ?? {}}
-                />
-              )}
-              {canReview && (
-                <Button
-                  variant="outline"
-                  className="self-start"
-                  data-main-action
-                  disabled={isPending}
-                  onClick={() => setReview(null)}
-                >
-                  {t("provisioning.editDomains")}
-                </Button>
-              )}
-            </>
-          ) : (
+      {({ problems, isPending }) => {
+        if (isThere) {
+          return (
+            <InfoNote>
+              {domains.length > 0
+                ? t("provisioning.domainsNow", { domains: domains.join(", ") })
+                : t("provisioning.domainsNowAll")}
+            </InfoNote>
+          );
+        }
+        if (isDenied) {
+          // Somebody whom the user can't see also hides the rules.
+          return (
+            <Note>
+              {status.rules ? t("provisioning.refused") : t("provisioning.domainsHidden")}
+            </Note>
+          );
+        }
+        if (!isReview) {
+          return (
             <Field
               label={t("provisioning.allowedDomains")}
               hint={
@@ -153,92 +129,164 @@ export function AllowedDomainsDialog({
               autoComplete="off"
               autoCapitalize="none"
               spellCheck={false}
-              readOnly={isPending || !canReview}
+              readOnly={isPending}
               value={entered}
               onChange={({ target }) => setEntered(target.value)}
             />
-          )}
-        </>
-      )}
-    </ActionDialog>
+          );
+        }
+        if (isOld) {
+          return null;
+        }
+        if (isRefused) {
+          return <LimitProblem status={status} policy={policy} app={app} domains={domains} />;
+        }
+        return (
+          <CheckResult app={app} check={check} hidden={t("provisioning.domainsHidden")}>
+            {(result) =>
+              isBlocked ? (
+                <BlockedDomains domains={result.blocked_removals} rules={status.rules ?? {}} />
+              ) : (
+                <Changes app={app} policy={policy} review={result} rules={status.rules ?? {}} />
+              )
+            }
+          </CheckResult>
+        );
+      }}
+    </CommandDialog>
   );
 }
 
-function DomainChanges({
+const changedDomains = ({ previous_domains: previous, change }: AllowedDomainsReview) => {
+  const before = new Set(domainsIn(previous.join(" ")));
+  const after = new Set(change.allowed_domains);
+  return {
+    added: [...after].filter((domain) => !before.has(domain)),
+    removed: [...before].filter((domain) => !after.has(domain)),
+  };
+};
+
+/** Every domain is allowed if there is no list, unless extra addresses are managed here. */
+const allowsAll = (domains: string[], { email_mode: mode }: Pick<AddressPolicy, "email_mode">) =>
+  domains.length === 0 && mode === "contacts";
+
+function useDescription(status: Status, app: string): (review: AllowedDomainsReview) => string {
+  const { t } = useTranslation();
+  return (review) => {
+    const { blocked_removals: blocked, assignments, previous_domains: previous } = review;
+    if (blocked.length > 0) {
+      return t("provisioning.domainsInUseText", { count: blocked.length });
+    }
+    const count = assignments.length;
+    if (count > 0) {
+      return status.enabled && !status.paused
+        ? t("provisioning.domainsChange", { count, app })
+        : t("provisioning.domainsChangeOff", { count, app });
+    }
+    const isNew = previous.length > 0 && changedDomains(review).added.length > 0;
+    return [t("provisioning.domainsChangeNone", { app }), isNew && t("provisioning.domainsNew")]
+      .filter(Boolean)
+      .join(" ");
+  };
+}
+
+function Changes({
   app,
-  isManaged,
-  review: { previous_domains: previous, change, blocked_removals: blocked, assignments },
+  policy,
+  review,
   rules,
 }: {
   app: string;
-  isManaged: boolean;
+  policy: AddressPolicy;
   review: AllowedDomainsReview;
   rules: Record<string, Rule>;
 }) {
   const { t } = useTranslation();
-  const issueText = useIssueText(app);
-  const next = change.allowed_domains;
-  const oldDomains = new Set(previous.map((domain) => domain.toLowerCase()));
-  const newDomains = new Set(next);
-  const added = next.filter((domain) => !oldDomains.has(domain));
-  const removed = previous.filter((domain) => !newDomains.has(domain.toLowerCase()));
-  const accounts = assignments.map(
-    ({
-      before_issues: before,
-      after_issues: after,
-      before_alias_additions,
-      after_alias_additions,
-      possible_alias_removals,
-      ...account
-    }) => {
-      const note = [
-        ...after.filter((issue) => !before.includes(issue)).map(issueText),
-        ...before
-          .filter((issue) => !after.includes(issue))
-          .map((issue) => t("provisioning.resolvedDomainIssue", { issue: issueText(issue) })),
-        before_alias_additions !== after_alias_additions &&
-          t("provisioning.domainAliasChange", {
-            before: before_alias_additions,
-            after: after_alias_additions,
-          }),
-        possible_alias_removals > 0 &&
-          t("provisioning.domainAliasRemovals", { count: possible_alias_removals, app }),
-      ]
-        .filter(Boolean)
-        .join(" ");
-      const rule = titleOf({ name: rules[account.rule]?.name, uuid: account.rule });
-      return {
-        ...account,
-        note: [
-          t("provisioning.byRule", { rule }),
-          note || t("provisioning.domainRoutingChanged"),
-        ].join(" "),
-      };
-    },
-  );
+  const effectOf = useDomainEffect(app);
+  const { added, removed } = changedDomains(review);
+  const { allowed_domains: next } = review.change;
+  const accounts = review.assignments.map(({ assignment, person, rule, ...impact }) => {
+    const { text, isHeld } = effectOf(impact);
+    const by = t("provisioning.byRule", { rule: titleOf({ ...rules[rule], uuid: rule }) });
+    return { assignment, person, rule, note: `${by} ${text}`, isHeld };
+  });
+  const isLimit = allowsAll(review.previous_domains, policy);
   return (
     <>
-      <dl>
-        <Detail name={t("provisioning.addedDomains")}>
-          {added.join(", ") || t("profile.none")}
-        </Detail>
-        <Detail name={t("provisioning.removedDomains")}>
-          {removed.join(", ") || t("profile.none")}
-        </Detail>
-      </dl>
-      {!isManaged && next.length === 0 && <Note>{t("provisioning.willAllowAllDomains")}</Note>}
-      {!isManaged && previous.length === 0 && <Note>{t("provisioning.willRestrictDomains")}</Note>}
-      {blocked.length > 0 && (
-        <Note>{t("provisioning.blockedDomainRemovals", { domains: blocked.join(", ") })}</Note>
-      )}
-      {accounts.length > 0 ? (
-        <PeopleList
-          title={t("provisioning.affectedAssignments", { count: accounts.length })}
-          accounts={accounts}
-        />
+      {isLimit || allowsAll(next, policy) ? (
+        <InfoNote>
+          {isLimit
+            ? t("provisioning.domainsFirst", { domains: next.join(", ") })
+            : t("provisioning.domainsAll")}
+        </InfoNote>
       ) : (
-        <p className="text-muted-foreground">{t("provisioning.noAffectedAssignments")}</p>
+        <dl>
+          {added.length > 0 && <Detail name={t("entries.added")}>{added.join(", ")}</Detail>}
+          {removed.length > 0 && <Detail name={t("entries.removed")}>{removed.join(", ")}</Detail>}
+        </dl>
       )}
+      <PeopleList
+        title={t("provisioning.accounts", { count: accounts.length })}
+        // Those that somebody has to do something about are first.
+        accounts={accounts
+          .toSorted((a, b) => Number(b.isHeld) - Number(a.isHeld))
+          .map(({ isHeld, ...account }) => ({
+            ...account,
+            ...(isHeld && {
+              badge: { tone: "destructive" as const, children: t("provisioning.attention") },
+            }),
+          }))}
+      />
     </>
   );
+}
+
+/** The domains that can't be removed, and what still has them. */
+function BlockedDomains({ domains, rules }: { domains: string[]; rules: Record<string, Rule> }) {
+  const { t } = useTranslation();
+  return (
+    <ListedRows
+      title={t("provisioning.domainsInUse")}
+      rows={domains.map((domain) => {
+        const names = rulesWithDomain(rules, domain).map(titleOf);
+        return {
+          key: domain,
+          title: domain,
+          text:
+            names.length > 0
+              ? t("provisioning.domainByRule", { count: names.length, rules: names.join(", ") })
+              : t("provisioning.domainByAddress"),
+        };
+      })}
+    />
+  );
+}
+
+/** Why the server can't say what a shorter list changes. It doesn't tell, so this is from the status. */
+function LimitProblem({
+  status,
+  policy,
+  app,
+  domains,
+}: {
+  status: Status;
+  policy: AddressPolicy;
+  app: string;
+  domains: string[];
+}) {
+  const { t } = useTranslation();
+  const problem = limitProblem(status, policy, domains);
+  if (!problem) {
+    return <Note>{t("provisioning.domainsUnknown")}</Note>;
+  }
+  const names = problem.rules.map(titleOf);
+  const texts = {
+    noServer: t("provisioning.domainsNoServer", { app }),
+    recovery: t("provisioning.domainsRecovery", { app }),
+    unlinked: t("provisioning.domainsUnlinked", { count: status.health?.unresolved ?? 0, app }),
+    addresses: t("provisioning.domainsAddresses", { app }),
+    elsewhere: t("provisioning.blockedElsewhere"),
+    values: t("provisioning.domainsValues", { count: names.length, rules: names.join(", ") }),
+  };
+  return <Note>{`${t("provisioning.domainsLimited")} ${texts[problem.reason]}`}</Note>;
 }

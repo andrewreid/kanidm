@@ -47,6 +47,7 @@ const status: Status = {
   active_accounts: {},
   access: {
     configure: true,
+    allowed_domains: true,
     enable: true,
     endpoint: false,
     group: false,

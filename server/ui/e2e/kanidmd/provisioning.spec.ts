@@ -404,11 +404,11 @@ test("members of idm_scim_admins can manage a destination, and others cannot", a
   await button(page, "Change allowed domains").click();
   await expect(field(page, "Allowed domains")).toHaveValue("example.com");
   await field(page, "Allowed domains").fill("example.com, example.org");
-  await inDialog("Review changes").click();
-  await expect(dialog).toContainText("Added domainsexample.org");
-  await expect(dialog).toContainText("No assignments are affected.");
+  await inDialog("Continue").click();
+  await expect(dialog).toContainText("Addedexample.org");
+  await expect(dialog).toContainText("No account in Renamed changes.");
   expect(await readStatus(page, destination)).toEqual(beforeDomains);
-  await inDialog("Apply changes").click();
+  await inDialog("Change").click();
   await expect(dialog).toHaveCount(0);
   await expect(main).toContainText("Allowed domainsexample.com, example.org");
 

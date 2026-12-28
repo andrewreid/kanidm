@@ -99,7 +99,7 @@ const AddressPolicyReply = v.union([
 /** What the user can do. The server says that this is nothing until editing is unlocked. */
 const Access = v.object({
   configure: v.boolean(),
-  allowed_domains: v.optional(v.boolean()),
+  allowed_domains: v.boolean(),
   enable: v.boolean(),
   endpoint: v.boolean(),
   group: v.boolean(),
@@ -452,7 +452,12 @@ export function preview(status: Status, actor: string, rules: Record<string, Rul
 const domainSet = (domains: string[]) => JSON.stringify(domains.toSorted());
 
 /** What a list of allowed domains would change at a destination. */
-export function previewAllowedDomains(status: Status, actor: string, domains: string[]) {
+export function previewAllowedDomains(
+  status: Status,
+  actor: string,
+  domains: string[],
+  signal: AbortSignal,
+) {
   const { destination, revision, policy } = status;
   const body = { preview_allowed_domains: { revision, allowed_domains: domains } };
   return request(
@@ -470,7 +475,7 @@ export function previewAllowedDomains(status: Status, actor: string, domains: st
       ),
       v.transform(({ allowed_domains_preview }): AllowedDomainsReview => allowed_domains_preview),
     ),
-    { body },
+    { body, signal },
   );
 }
 
@@ -591,7 +596,7 @@ export async function change(status: Status, command: Change): Promise<string> {
 export const applyReview = (status: Status, review: Review): Promise<string> =>
   change(status, { apply: { proposal: review.proposal, confirmation: review } });
 
-/** Save the reviewed domains and their effects together. */
+/** Save the domains, if they still do exactly what the user has seen. */
 export const applyAllowedDomains = (
   status: Status,
   review: AllowedDomainsReview,

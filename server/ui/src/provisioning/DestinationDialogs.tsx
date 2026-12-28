@@ -49,7 +49,8 @@ export function DestinationDialogs({
   action,
   ...props
 }: Props & { action: DestinationAction | null }) {
-  const { policy } = props.state.status;
+  // Somebody whom the user can't see can hide it meanwhile. The dialog then has to say so.
+  const policy = props.state.status.policy ?? props.seen?.policy;
   switch (action) {
     case "setDomains":
       return policy && <AllowedDomainsDialog {...props} policy={policy} />;

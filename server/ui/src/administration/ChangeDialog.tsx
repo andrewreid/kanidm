@@ -9,6 +9,7 @@ import type { Change } from "@/entry/useChange";
 interface Props {
   title: string;
   description: string;
+  /** Which of several steps this is. The focus moves whenever it changes. */
   step?: string | undefined;
   /** What the main button does. */
   action: string;
@@ -23,6 +24,11 @@ interface Props {
   note?: ReactNode;
   onSubmit: () => void;
   onClose: () => void;
+  /**
+   * Returns to the step before, in place of closing the dialog. The main button doesn't get the
+   * focus then, so that holding Enter in that step can't confirm what this one shows.
+   */
+  onBack?: (() => void) | undefined;
   /** The fields. */
   children?: ReactNode;
   /**
@@ -44,12 +50,14 @@ export function ChangeDialog({
   note,
   onSubmit,
   onClose,
+  onBack,
   children,
   result,
 }: Props) {
   const { t } = useTranslation();
   // The result is shown here.
   const close = () => !isPending && onClose();
+  const leave = isReady === "never" ? t("actions.close") : t("actions.cancel");
   const submit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
     onSubmit();
@@ -78,15 +86,17 @@ export function ChangeDialog({
           <Button
             variant="outline"
             data-main-action={isDestructive || isReady === "never" || undefined}
+            // It can get the focus while the last request ends.
+            focusableWhenDisabled
             disabled={isPending}
-            onClick={onClose}
+            onClick={onBack ?? onClose}
           >
-            {isReady === "never" ? t("actions.close") : t("actions.cancel")}
+            {onBack ? t("actions.back") : leave}
           </Button>
           {isReady !== "never" && (
             <Button
               type="submit"
-              data-main-action={!isDestructive || undefined}
+              data-main-action={(!isDestructive && !onBack) || undefined}
               variant={isDestructive ? "destructive" : "default"}
               focusableWhenDisabled
               disabled={isPending || !isReady}

@@ -70,21 +70,22 @@ function Details({
             {policy?.username_format === "email" && (
               <>
                 <Detail name={t("provisioning.allowedDomains")}>
-                  <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-                    <span>
+                  <span className="flex flex-wrap items-center gap-x-1.5">
+                    <span className="min-w-0">
                       {domains.join(", ") ||
                         (allowsNoDomain(policy) ? t("profile.none") : t("provisioning.allDomains"))}
                     </span>
                     {isOffered("setDomains") && (
                       <Button
                         variant="ghost"
+                        className="-my-2"
                         aria-label={t("provisioning.changeDomains")}
                         onClick={() => open("setDomains")}
                       >
                         {t("actions.change")}
                       </Button>
                     )}
-                  </div>
+                  </span>
                 </Detail>
                 <Detail name={t("provisioning.extra")}>
                   {texts.email_mode[policy.email_mode]}

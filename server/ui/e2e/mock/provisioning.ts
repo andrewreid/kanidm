@@ -426,7 +426,8 @@ export class MockProvisioning {
     return {
       actor: ACTOR,
       destination: found.destination,
-      change,
+      // The server has them in a set.
+      change: { ...change, allowed_domains: change.allowed_domains.toSorted() },
       previous_domains,
       blocked_removals: this.blockedDomainRemovals,
       assignments: this.domainAssignments,

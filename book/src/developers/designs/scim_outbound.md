@@ -371,6 +371,12 @@ addresses the writer may remove after verifying the provider. In contact mode an
 valid email domain. Replacing it with an explicit list restricts logins. Managed aliases require at least
 one domain when saving a change.
 
+The browser asks for the list first and then shows this preview before the user confirms it. It names each person whose
+account changes, with those that would need attention first, and loads long lists ten at a time. For a blocked removal it
+names the live rules that use the domain. A preview that the server withholds is reported as such, without a number of
+hidden people. The server answers `409` for every reason that it cannot preview a shorter list, so the browser derives
+the most likely one from the status and says what to do about it.
+
 A removal cannot invalidate a live rule, even when its source group is empty. Linked accounts and retained
 address claims can block removal after a rule is retired. A [settled deletion](#deletion-at-the-provider-after-suspension)
 still retains the login reservation. Removing a domain is never a way to suspend accounts or release addresses.
