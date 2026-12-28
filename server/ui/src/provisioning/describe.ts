@@ -164,8 +164,6 @@ export function patternOf(mapping: Mapping): string {
 }
 
 const VALUE = /\{([^{}]*)\}/g;
-const VALUE_IN_DOMAIN = /(\{[^{}]*\})/;
-const UUID = "[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}";
 const UUID_TOKEN = "{uuid}";
 const SAMPLE_UUID = "00000000-0000-0000-0000-000000000000";
 const TRANSFORMS: Record<string, (value: string) => string> = {
@@ -281,80 +279,6 @@ export function patternProblem(
 
 export const isDomain = (text: string): boolean =>
   text.length <= 253 && text.includes(".") && EMAIL.test(`x@${text}`);
-
-/** The domain of an address that a pattern makes. A value in it is still in braces. */
-const domainOf = (mapping: Mapping): string => {
-  const pattern = patternOf(mapping);
-  return pattern.slice(pattern.lastIndexOf("@") + 1).toLowerCase();
-};
-
-/** The rules that give accounts, each with the domains of its username and extra addresses. */
-const domainsOfRules = (rules: Record<string, Rule>) =>
-  sortedRules(rules)
-    .filter(([, { retired }]) => !retired)
-    .map(([uuid, rule]) => ({
-      uuid,
-      name: rule.name,
-      domains: [rule.primary, ...Object.values(rule.aliases).map(({ value }) => value)].map(
-        domainOf,
-      ),
-    }));
-
-type NamedRule = Parameters<typeof titleOf>[0];
-
-/** The rules that make addresses in a domain, or can do that with a value of a person. */
-export const rulesWithDomain = (rules: Record<string, Rule>, domain: string): NamedRule[] =>
-  domainsOfRules(rules).filter(({ domains }) =>
-    domains.some((used) => {
-      const parts = used
-        .split(VALUE_IN_DOMAIN)
-        .map((part) =>
-          part.startsWith("{") ? (hasUuid(part) ? UUID : ".+") : part.replaceAll(".", "\\."),
-        );
-      return new RegExp(`^${parts.join("")}$`).test(domain);
-    }),
-  );
-
-/**
- * Why the server can't say what a shorter list of allowed domains changes, as far as the status
- * shows. Null if it doesn't, or if the list isn't shorter.
- */
-export function limitProblem(
-  { designation, local_activation: activation, health, rules }: Status,
-  { allowed_domains: before, email_mode: mode }: AddressPolicy,
-  after: string[],
-): {
-  reason: "noServer" | "recovery" | "unlinked" | "addresses" | "elsewhere" | "values";
-  rules: NamedRule[];
-} | null {
-  const isFirst = before.length === 0 && mode === "contacts";
-  const isShorter =
-    after.length > 0 && (isFirst || before.some((domain) => !after.includes(domain.toLowerCase())));
-  if (!isShorter) {
-    return null;
-  }
-  if (!designation) {
-    return { reason: "noServer", rules: [] };
-  }
-  if (health?.recovery_required) {
-    return { reason: "recovery", rules: [] };
-  }
-  if (health && health.unresolved > 0) {
-    return { reason: "unlinked", rules: [] };
-  }
-  if (health?.failure?.reason === "incomplete_addresses") {
-    return { reason: "addresses", rules: [] };
-  }
-  if (activation === "not_designated" && !health?.drained) {
-    return { reason: "elsewhere", rules: [] };
-  }
-  const open = isFirst
-    ? domainsOfRules(rules ?? {}).filter(({ domains }) =>
-        domains.some((domain) => domain.includes("{")),
-      )
-    : [];
-  return open.length > 0 ? { reason: "values", rules: open } : null;
-}
 
 /** The usual ways to make a username, or a pattern of the user's own. */
 export type UsernameFormat = "name" | "domain" | "pattern";

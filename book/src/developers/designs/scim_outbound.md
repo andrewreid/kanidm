@@ -371,15 +371,39 @@ addresses the writer may remove after verifying the provider. In contact mode an
 valid email domain. Replacing it with an explicit list restricts logins. Managed aliases require at least
 one domain when saving a change.
 
+`blocked_removals` names each domain that has to stay allowed, with the live rules that can make an address in it. A
+domain without such a rule is one that an account has or had an address in.
+
 The browser asks for the list first and then shows this preview before the user confirms it. It names each person whose
 account changes, with those that would need attention first, and loads long lists ten at a time. For a blocked removal it
 names the live rules that use the domain. A preview that the server withholds is reported as such, without a number of
-hidden people. The server answers `409` for every reason that it cannot preview a shorter list, so the browser derives
-the most likely one from the status and says what to do about it.
+hidden people.
+
+If the server cannot tell what a shorter list would do, it answers `allowed_domains_blocked` with the first of these
+reasons that applies, and the browser says what to do about it. Each one follows from the status or from the rules,
+which the caller can see.
+
+| Reason | Meaning |
+|--------|---------|
+| `not_designated` | No server is designated to send the changes. |
+| `recovery_required` | An earlier writer may have sent something that the records don't show. |
+| `{"unlinked_accounts": 2}` | The provider has Users that no assignment is linked to. |
+| `incomplete_addresses` | The provider doesn't say which addresses each User has. |
+| `designated_elsewhere` | Another server is designated, and its work isn't recorded as drained. |
+| `{"dynamic_domains": ["…"]}` | A first list can't include every domain that these rules make from a person's values. |
+
+An old revision still gets `409`, and a caller who may not see everybody involved gets `403`. Applying a review that
+could no longer be made gets `409`. Another preview then gives the reason.
 
 A removal cannot invalidate a live rule, even when its source group is empty. Linked accounts and retained
 address claims can block removal after a rule is retired. A [settled deletion](#deletion-at-the-provider-after-suspension)
 still retains the login reservation. Removing a domain is never a way to suspend accounts or release addresses.
+
+The addresses of a deleted person never block a removal, because nobody can see whom they belonged to. They stay
+reserved, also if the domain is removed and added again, and an outstanding suspension is still sent. If somebody else
+would get such an address, the preview says that it is reserved, as `enable_preview` does. That doesn't depend on
+whether the domain is allowed. If the person is restored and their rule still gives them an address in a domain that
+was removed, their account needs attention until the domain is added again.
 
 Widening the allowlist works before writer designation. To restrict it, designate a writer first, even
 for a new destination. Preview and apply on that replica. A matching recorded drain of the current writer

@@ -450,7 +450,7 @@ impl Config {
             }
             Change::AllowedDomains(domains) => {
                 let (policy, blocked) = self.review_domains(tx, &domains)?;
-                if !blocked.is_empty() {
+                if !blocked.is_ok_and(|blocked| blocked.is_empty()) {
                     return Err(OperationError::InvalidState);
                 }
                 next.policy = policy;

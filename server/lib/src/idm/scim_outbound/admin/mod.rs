@@ -197,7 +197,10 @@ pub(crate) fn people_access<'a>(
 
 /// Only an authoritative lookup distinguishes a removed source from a live
 /// entry hidden by ACPs. This proof authorises repair, never export.
-fn source_removed<'a>(tx: &mut impl QueryServerTransaction<'a>, source: Source) -> Result<bool> {
+pub(super) fn source_removed<'a>(
+    tx: &mut impl QueryServerTransaction<'a>,
+    source: Source,
+) -> Result<bool> {
     let id = match source {
         Source::Person(id) | Source::Group(id) => id,
     };
@@ -273,7 +276,9 @@ pub fn query<'a>(
         }
         Query::PreviewAllowedDomains(change) => target
             .review_allowed_domains(tx, ident, change, now)
-            .map(Reply::AllowedDomainsPreview),
+            .map(|found| {
+                found.map_or_else(Reply::AllowedDomainsBlocked, Reply::AllowedDomainsPreview)
+            }),
         Query::PreviewEnable => target.preview_enable(tx, ident, now),
     }
 }
@@ -457,12 +462,10 @@ pub fn mutate(
             return Ok(applied(&next));
         }
         Command::ApplyAllowedDomains { review } => {
-            let current = target.review_allowed_domains(
-                tx,
-                ident,
-                review.change.clone(),
-                tx.get_curtime(),
-            )?;
+            // Another preview says why, if this can't be reviewed any more.
+            let current = target
+                .review_allowed_domains(tx, ident, review.change.clone(), tx.get_curtime())?
+                .map_err(|_| OperationError::InvalidState)?;
             if current != review || !current.blocked_removals.is_empty() {
                 return Err(OperationError::InvalidState);
             }

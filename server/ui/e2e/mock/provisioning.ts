@@ -1,6 +1,6 @@
 import type { Request, Route } from "@playwright/test";
 import * as v from "valibot";
-import type { AllowedDomainsReview } from "../../src/api/scimOutbound.ts";
+import type { AllowedDomainsBlock, AllowedDomainsReview } from "../../src/api/scimOutbound.ts";
 
 type Handler = (route: Route) => Promise<void>;
 type Json = (body: unknown, status?: number) => Handler;
@@ -214,7 +214,9 @@ export class MockProvisioning {
   /** The user can't see everybody that the rules are about. */
   hasHidden = false;
   domainAssignments: AllowedDomainsReview["assignments"] = [];
-  blockedDomainRemovals: string[] = [];
+  blockedDomainRemovals: AllowedDomainsReview["blocked_removals"] = {};
+  /** Why the server can't say what a list of domains changes. */
+  domainsBlock: AllowedDomainsBlock | null = null;
   /** Every request for a change, in order. */
   readonly commands: unknown[] = [];
   /** Every other request, in order. */
@@ -323,6 +325,9 @@ export class MockProvisioning {
           query,
         );
         const review = this.#domainReview(found, change);
+        if (review && this.domainsBlock) {
+          return this.#json({ allowed_domains_blocked: this.domainsBlock });
+        }
         return review
           ? this.#json({ allowed_domains_preview: review })
           : this.#json("invalidstate", 409);
@@ -555,7 +560,8 @@ export class MockProvisioning {
         const review = this.#domainReview(found, change);
         if (
           !review ||
-          review.blocked_removals.length ||
+          this.domainsBlock ||
+          Object.keys(review.blocked_removals).length > 0 ||
           JSON.stringify(review) !== JSON.stringify(submitted)
         ) {
           return this.#json("invalidstate", 409);

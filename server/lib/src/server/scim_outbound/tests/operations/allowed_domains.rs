@@ -1,6 +1,8 @@
 use super::*;
 use fixture::Outage;
-use kanidm_proto::scim_outbound::{AllowedDomainsChange, AllowedDomainsReview, FailureReason};
+use kanidm_proto::scim_outbound::{
+    AllowedDomainsBlock, AllowedDomainsChange, AllowedDomainsReview, FailureReason,
+};
 
 const STAFF_DOMAIN: &str = "example.org";
 const CONSULTING_DOMAIN: &str = "consulting.example.org";
@@ -10,14 +12,14 @@ async fn config(lab: &Lab) -> Config {
     Config::read(&mut lab.server.read().await.unwrap(), DEST).unwrap()
 }
 
-pub(super) async fn preview_domains(
+async fn query_domains(
     lab: &Lab,
     actor: &Identity,
     revision: Uuid,
     domains: &[&str],
-) -> Result<AllowedDomainsReview, OperationError> {
+) -> Result<Reply, OperationError> {
     let mut tx = lab.server.read().await.unwrap();
-    let reply = admin::query(
+    admin::query(
         &mut tx,
         actor,
         DEST,
@@ -26,11 +28,34 @@ pub(super) async fn preview_domains(
             allowed_domains: domains.iter().map(|domain| (*domain).into()).collect(),
         }),
         duration_from_epoch_now(),
-    )?;
+    )
+}
+
+pub(super) async fn preview_domains(
+    lab: &Lab,
+    actor: &Identity,
+    revision: Uuid,
+    domains: &[&str],
+) -> Result<AllowedDomainsReview, OperationError> {
+    let reply = query_domains(lab, actor, revision, domains).await?;
     let Reply::AllowedDomainsPreview(review) = reply else {
         panic!("Expected a domain change review, got {reply:?}");
     };
     Ok(review)
+}
+
+/// Why there is no review.
+pub(super) async fn domains_block(
+    lab: &Lab,
+    actor: &Identity,
+    revision: Uuid,
+    domains: &[&str],
+) -> AllowedDomainsBlock {
+    let reply = query_domains(lab, actor, revision, domains).await;
+    let Ok(Reply::AllowedDomainsBlocked(block)) = reply else {
+        panic!("Expected a reason without a review, got {reply:?}");
+    };
+    block
 }
 
 pub(super) async fn with_extra_domain(server: &QueryServer) -> Lab {
@@ -313,6 +338,7 @@ async fn scim_allowed_domains_require_complete_evidence_after_an_outage(server: 
     let actor = lab.operator().await;
     let revision = lab.revision().await;
     let preview = || preview_domains(&lab, &actor, revision, &retained);
+    let block = || domains_block(&lab, &actor, revision, &retained);
     let original = preview().await.unwrap();
     assert!(original.blocked_removals.is_empty());
 
@@ -321,7 +347,7 @@ async fn scim_allowed_domains_require_complete_evidence_after_an_outage(server: 
         .set_local_primary_email(&id, "different@example.org");
     let report = lab.writer.reconcile(DEST).await;
     assert!(report.incomplete_addresses);
-    assert_eq!(preview().await, Err(OperationError::InvalidState));
+    assert_eq!(block().await, AllowedDomainsBlock::IncompleteAddresses);
 
     lab.fixture
         .set_behaviour(|behaviour| behaviour.outage = Outage::Everything);
@@ -333,7 +359,7 @@ async fn scim_allowed_domains_require_complete_evidence_after_an_outage(server: 
         lab.status(&actor).await.health.failure.unwrap().reason,
         FailureReason::Unavailable
     );
-    assert_eq!(preview().await, Err(OperationError::InvalidState));
+    assert_eq!(block().await, AllowedDomainsBlock::IncompleteAddresses);
     assert!(matches!(
         lab.administer(&actor, Command::ApplyAllowedDomains { review: original })
             .await,
@@ -344,6 +370,7 @@ async fn scim_allowed_domains_require_complete_evidence_after_an_outage(server: 
     lab.leave_staff().await;
     let revision = lab.revision().await;
     let preview = || preview_domains(&lab, &actor, revision, &retained);
+    let block = || domains_block(&lab, &actor, revision, &retained);
     lab.fixture.set_local_primary_email(&id, "sam@example.org");
     lab.fixture.set_behaviour(|behaviour| {
         behaviour.outage = Outage::None;
@@ -352,7 +379,7 @@ async fn scim_allowed_domains_require_complete_evidence_after_an_outage(server: 
     let partial = lab.writer.reconcile(DEST).await;
     assert_eq!(partial.assignments[&STAFF_ID], Status::Settled);
     assert!(!partial.complete);
-    assert_eq!(preview().await, Err(OperationError::InvalidState));
+    assert_eq!(block().await, AllowedDomainsBlock::IncompleteAddresses);
     assert_eq!(
         lab.status(&actor).await.health.failure.unwrap().reason,
         FailureReason::IncompleteAddresses
@@ -374,6 +401,7 @@ async fn scim_allowed_domains_keep_unlinked_accounts_during_an_incomplete_scan(
     let actor = lab.operator().await;
     let revision = lab.revision().await;
     let preview = || preview_domains(&lab, &actor, revision, &retained);
+    let block = || domains_block(&lab, &actor, revision, &retained);
     let orphan = assignment_id(DEST, Uuid::new_v4(), STAFF).to_string();
     lab.fixture
         .add_local_user("orphan@new.example.org", Some(&orphan));
@@ -385,7 +413,7 @@ async fn scim_allowed_domains_keep_unlinked_accounts_during_an_incomplete_scan(
     assert_eq!(report.stopped, Some(Stopped::CredentialRejected));
     assert_eq!(report.unresolved, 1);
     assert_eq!(lab.status(&actor).await.health.unresolved, 1);
-    assert_eq!(preview().await, Err(OperationError::InvalidState));
+    assert_eq!(block().await, AllowedDomainsBlock::UnlinkedAccounts(1));
 
     lab.fixture.set_behaviour(|behaviour| {
         behaviour.rejected_read_id = None;
@@ -394,7 +422,7 @@ async fn scim_allowed_domains_keep_unlinked_accounts_during_an_incomplete_scan(
     assert_eq!(lab.writer.check_destination(DEST).await, Ok(()));
     assert!(!lab.writer.reconcile(DEST).await.complete);
     assert_eq!(lab.status(&actor).await.health.unresolved, 1);
-    assert_eq!(preview().await, Err(OperationError::InvalidState));
+    assert_eq!(block().await, AllowedDomainsBlock::UnlinkedAccounts(1));
 
     lab.fixture.remove(&orphan);
     lab.fixture
@@ -432,8 +460,8 @@ async fn scim_allowed_domains_keep_incomplete_address_evidence_from_recovery(ser
     let actor = lab.operator().await;
     let revision = lab.revision().await;
     assert_eq!(
-        preview_domains(&lab, &actor, revision, &[STAFF_DOMAIN, CONSULTING_DOMAIN]).await,
-        Err(OperationError::InvalidState)
+        domains_block(&lab, &actor, revision, &[STAFF_DOMAIN, CONSULTING_DOMAIN]).await,
+        AllowedDomainsBlock::IncompleteAddresses
     );
 }
 
@@ -611,7 +639,10 @@ async fn scim_allowed_domains_preview_reports_uses_and_blocks_removal(server: &Q
     )
     .await
     .unwrap();
-    assert_eq!(primary.blocked_removals, [STAFF_DOMAIN.into()].into());
+    assert_eq!(
+        primary.blocked_removals,
+        [(STAFF_DOMAIN.into(), [STAFF].into())].into()
+    );
     let [affected] = primary.assignments.as_slice() else {
         panic!("Expected an impact for the linked Staff account");
     };
@@ -648,7 +679,11 @@ async fn scim_allowed_domains_preview_reports_uses_and_blocks_removal(server: &Q
     // The saved Consulting rule still names its domain, even without any assigned account.
     assert_eq!(
         removal.blocked_removals,
-        [CONSULTING_DOMAIN.into(), NEW_DOMAIN.into()].into()
+        [
+            (CONSULTING_DOMAIN.into(), [CONSULTING].into()),
+            (NEW_DOMAIN.into(), BTreeSet::new()),
+        ]
+        .into()
     );
     assert!(matches!(
         lab.administer(&actor, Command::ApplyAllowedDomains { review: removal })
@@ -661,76 +696,157 @@ async fn scim_allowed_domains_preview_reports_uses_and_blocks_removal(server: &Q
     assert_eq!(lab.proxy.events().len(), requests);
 }
 
-#[qs_test(domain_level = DOMAIN_LEVEL_1_14)]
-async fn scim_allowed_domains_first_contacts_list_preserves_opaque_history(server: &QueryServer) {
-    let domains = [STAFF_DOMAIN, CONSULTING_DOMAIN];
+/// Nobody can see whom the reservation of a deleted person is about. A preview must not tell in which
+/// domain it is, and it keeps the address and the suspension without the domain.
+async fn deleted_person_is_never_told(server: &QueryServer, policy: AddressPolicy) {
+    const ROBIN: Uuid = uuid!("a2b6cc4a-4259-4699-8439-49928631cdd1");
+    const NEXT: Uuid = uuid!("a2b6cc4a-4259-4699-8439-49928631cdd2");
+    let all = [STAFF_DOMAIN, CONSULTING_DOMAIN, NEW_DOMAIN];
+    let is_first = policy.allowed_domains.is_empty();
     let lab = Lab::configured(
         server,
         Behaviour {
-            domains: domains.map(str::to_owned).into(),
+            domains: all.map(str::to_owned).into(),
+            emails_are_aliases: policy.email_mode == EmailMode::ManagedAliases,
             ..Behaviour::default()
         },
-        AddressPolicy {
-            username_format: UsernameFormat::Email,
-            ..AddressPolicy::default()
-        },
+        policy,
         ["@example.org", "@consulting.example.org"],
     )
     .await;
     lab.only_staff().await;
     lab.designate_and_activate().await;
     assert_eq!(lab.pass().await[&STAFF_ID], Status::Settled);
+
+    // The account isn't suspended yet.
     lab.leave_staff().await;
+    let mut tx = write(server).await;
+    let retired = RuleConfig {
+        retired: true,
+        ..rule([Source::Group(STAFF_GROUP)], "@example.org")
+    };
+    apply_rule(&mut tx, STAFF, retired);
+    tx.internal_delete_uuid(SAM).unwrap();
+    tx.commit().unwrap();
+    let actor = lab.operator().await;
+    let check = async || {
+        let revision = lab.revision().await;
+        // Sam only had an address in the first of these.
+        for removed in [STAFF_DOMAIN, NEW_DOMAIN] {
+            let without = |other: &str| -> Vec<_> {
+                let kept = all.into_iter();
+                kept.filter(|d| *d != removed && *d != other).collect()
+            };
+            let review = preview_domains(&lab, &actor, revision, &without(""))
+                .await
+                .unwrap();
+            assert!(review.blocked_removals.is_empty(), "{removed}");
+            assert!(review.assignments.is_empty(), "{removed}");
+            // The same goes for a list that cannot be saved for another reason.
+            let review = preview_domains(&lab, &actor, revision, &without(CONSULTING_DOMAIN))
+                .await
+                .unwrap();
+            assert_eq!(
+                review.blocked_removals,
+                [(CONSULTING_DOMAIN.into(), [CONSULTING].into())].into(),
+                "{removed}"
+            );
+        }
+        revision
+    };
+    let apply = async |domains: &[&str]| {
+        let revision = lab.revision().await;
+        let review = preview_domains(&lab, &actor, revision, domains)
+            .await
+            .unwrap();
+        let reply = lab
+            .administer(&actor, Command::ApplyAllowedDomains { review })
+            .await;
+        assert!(matches!(reply, Ok(Reply::Applied { .. })), "{reply:?}");
+        assert_eq!(
+            config(&lab).await.policy.allowed_domains,
+            domains.iter().map(|domain| (*domain).into()).collect()
+        );
+    };
+
+    check().await;
+    apply(&[CONSULTING_DOMAIN, NEW_DOMAIN]).await;
     assert_eq!(lab.pass().await[&STAFF_ID], Status::Settled);
     let suspended = lab.row(STAFF_ID).await.unwrap();
     assert!(suspended.is_suspended());
+    assert_eq!((lab.forwarded("POST"), lab.forwarded("PATCH")), (1, 1));
 
-    let mut tx = write(server).await;
-    apply_rule(
-        &mut tx,
-        STAFF,
-        RuleConfig {
-            retired: true,
-            ..rule([Source::Group(STAFF_GROUP)], "@example.org")
-        },
-    );
-    tx.internal_delete_uuid(SAM).unwrap();
-    tx.commit().unwrap();
     purge_sam(server).await;
+    apply(&all).await;
+    check().await;
+    if is_first {
+        apply(&[]).await;
+        check().await;
+        apply(&all).await;
+    }
 
-    let actor = lab.operator().await;
-    let saved = config(&lab).await;
-    // The retired rule no longer blocks the change, but the purged person's login still does.
-    assert!(matches!(
-        preview_domains(&lab, &actor, saved.revision, &[CONSULTING_DOMAIN]).await,
-        Err(OperationError::InvalidState)
-    ));
-    assert_eq!(config(&lab).await, saved);
-
-    let other_blocker = preview_domains(&lab, &actor, saved.revision, &[STAFF_DOMAIN])
-        .await
-        .unwrap();
-    assert_eq!(
-        other_blocker.blocked_removals,
-        [CONSULTING_DOMAIN.into()].into()
+    // Somebody who would get the address is told that it is reserved, whether or not the domain is
+    // allowed. So the preview says nothing about it that the caller doesn't know already.
+    // The rule is only saved because its sample address is allowed.
+    let sample = "sample.org";
+    apply(&[CONSULTING_DOMAIN, NEW_DOMAIN, sample]).await;
+    let mut tx = write(server).await;
+    tx.internal_create(vec![crate::server::access::scim_outbound::person(
+        ROBIN, "example",
+    )])
+    .unwrap();
+    let next = RuleConfig {
+        primary: Mapping::Template("sam@{name}.org".into()),
+        ..rule([Source::Person(ROBIN)], "@example.org")
+    };
+    apply_rule(&mut tx, NEXT, next);
+    tx.commit().unwrap();
+    let id = assignment_id(DEST, ROBIN, NEXT);
+    let revision = lab.revision().await;
+    let all = [STAFF_DOMAIN, CONSULTING_DOMAIN, NEW_DOMAIN, sample];
+    let review = preview_domains(&lab, &actor, revision, &all).await.unwrap();
+    let [impact] = &review.assignments.into_iter().collect::<Vec<_>>()[..] else {
+        panic!("Expected only the new person");
+    };
+    assert_eq!(impact.assignment, id);
+    assert!(impact.before_issues.contains(&Issue::DomainNotAllowed));
+    assert!(!impact.after_issues.contains(&Issue::DomainNotAllowed));
+    for issues in [&impact.before_issues, &impact.after_issues] {
+        assert!(issues.contains(&Issue::ReservedLogin), "{issues:?}");
+    }
+    let reply = admin::query(
+        &mut server.read().await.unwrap(),
+        &actor,
+        DEST,
+        Query::PreviewEnable,
+        duration_from_epoch_now(),
     );
+    let Ok(Reply::EnablePreview(Some(known))) = reply else {
+        panic!("Expected a preview, got {reply:?}");
+    };
+    assert_eq!(known.accounts[0].assignment, id);
+    assert!(known.accounts[0].issues.contains(&Issue::ReservedLogin));
 
-    let review = preview_domains(&lab, &actor, saved.revision, &domains)
-        .await
-        .unwrap();
-    assert!(review.blocked_removals.is_empty());
-    assert!(review.assignments.is_empty());
-    assert!(matches!(
-        lab.administer(&actor, Command::ApplyAllowedDomains { review })
-            .await,
-        Ok(Reply::Applied {
-            destination: DEST,
-            ..
-        })
-    ));
-    assert_eq!(
-        config(&lab).await.policy.allowed_domains,
-        domains.map(str::to_owned).into()
-    );
+    // Nobody else gets the address after the domain was gone for a while.
+    apply(&all).await;
+    // The first is for the suspended account, the second for the record.
+    let issues = vec![Issue::LoginConflict, Issue::ReservedLogin];
+    assert_eq!(lab.pass().await[&id], Status::Held(Hold::Issues(issues)));
     assert_eq!(lab.row(STAFF_ID).await, Some(suspended));
+    assert_eq!(lab.forwarded("POST"), 1);
+}
+
+#[qs_test(domain_level = DOMAIN_LEVEL_1_14)]
+async fn scim_allowed_domains_first_list_never_tells_of_a_deleted_person(server: &QueryServer) {
+    let policy = AddressPolicy {
+        username_format: UsernameFormat::Email,
+        ..AddressPolicy::default()
+    };
+    deleted_person_is_never_told(server, policy).await;
+}
+
+#[qs_test(domain_level = DOMAIN_LEVEL_1_14)]
+async fn scim_allowed_domains_removal_never_tells_of_a_deleted_person(server: &QueryServer) {
+    let policy = routing_policy(&[STAFF_DOMAIN, CONSULTING_DOMAIN, NEW_DOMAIN]);
+    deleted_person_is_never_told(server, policy).await;
 }

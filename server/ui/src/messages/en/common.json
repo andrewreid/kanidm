@@ -1241,7 +1241,6 @@
     "domainsNow": "These are the allowed domains now: {{domains}}.",
     "domainsNowAll": "Every domain is allowed now.",
     "domainsRecovery": "Somebody has to check the accounts in {{app}} first. The overview offers this once {{app}} is on and nothing else is wrong.",
-    "domainsUnknown": "The server can't say what this changes right now. Go back, and try again in a moment.",
     "domainsUnlinked_one": "Nobody here is linked to {{count}} account in {{app}}. Check it there first.",
     "domainsUnlinked_other": "Nobody here is linked to {{count}} accounts in {{app}}. Check them there first.",
     "domainsValues_one": "The rule {{rules}} takes the domain from a value of each person. Give it a fixed domain, or retire it first.",

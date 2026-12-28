@@ -251,7 +251,8 @@ const AllowedDomainsReview = v.strictObject({
   destination: Id,
   change: AllowedDomainsChange,
   previous_domains: v.array(v.string()),
-  blocked_removals: v.array(v.string()),
+  /** The domains that have to stay, with the rules that use them. An account has or had the others. */
+  blocked_removals: v.record(v.string(), v.array(Id)),
   assignments: v.array(
     v.strictObject({
       ...Assignment.entries,
@@ -264,6 +265,19 @@ const AllowedDomainsReview = v.strictObject({
   ),
   evidence: v.pipe(v.string(), v.nonEmpty()),
 });
+const AllowedDomainsBlock = v.union([
+  v.picklist([
+    "not_designated",
+    "designated_elsewhere",
+    "recovery_required",
+    "incomplete_addresses",
+  ]),
+  /** How many accounts nobody here is linked to. */
+  v.strictObject({ unlinked_accounts: Count }),
+  /** The rules that take a domain from a value of each person. */
+  v.strictObject({ dynamic_domains: v.array(Id) }),
+]);
+export type AllowedDomainsBlock = v.InferOutput<typeof AllowedDomainsBlock>;
 export type Alias = v.InferOutput<typeof Alias>;
 export type Mapping = v.InferOutput<typeof Mapping>;
 export type Rule = v.InferOutput<typeof Rule>;
@@ -449,20 +463,29 @@ export function preview(status: Status, actor: string, rules: Record<string, Rul
   );
 }
 
+/** The server can't say what a shorter list of domains changes. */
+export class AllowedDomainsError extends Error {
+  override name = "AllowedDomainsError";
+  readonly block: AllowedDomainsBlock;
+
+  constructor(block: AllowedDomainsBlock) {
+    super(`The domains can't be limited: ${JSON.stringify(block)}`);
+    this.block = block;
+  }
+}
+
 const domainSet = (domains: string[]) => JSON.stringify(domains.toSorted());
 
 /** What a list of allowed domains would change at a destination. */
-export function previewAllowedDomains(
+export async function previewAllowedDomains(
   status: Status,
   actor: string,
   domains: string[],
   signal: AbortSignal,
-) {
+): Promise<AllowedDomainsReview> {
   const { destination, revision, policy } = status;
   const body = { preview_allowed_domains: { revision, allowed_domains: domains } };
-  return request(
-    "POST",
-    queryPath(destination),
+  const Reply = v.union([
     v.pipe(
       v.strictObject({ allowed_domains_preview: AllowedDomainsReview }),
       v.check(
@@ -473,10 +496,14 @@ export function previewAllowedDomains(
           domainSet(review.change.allowed_domains) === domainSet(domains) &&
           domainSet(review.previous_domains) === domainSet(policy?.allowed_domains ?? []),
       ),
-      v.transform(({ allowed_domains_preview }): AllowedDomainsReview => allowed_domains_preview),
     ),
-    { body, signal },
-  );
+    v.strictObject({ allowed_domains_blocked: AllowedDomainsBlock }),
+  ]);
+  const reply = await request("POST", queryPath(destination), Reply, { body, signal });
+  if ("allowed_domains_blocked" in reply) {
+    throw new AllowedDomainsError(reply.allowed_domains_blocked);
+  }
+  return reply.allowed_domains_preview;
 }
 
 /** All that this server found in the application. */

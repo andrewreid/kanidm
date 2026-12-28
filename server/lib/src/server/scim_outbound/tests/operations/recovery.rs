@@ -1,7 +1,7 @@
 //! The public recovery commands use the ordinary caller and a fresh full inventory.
-use super::allowed_domains::{preview_domains, with_extra_domain};
+use super::allowed_domains::{domains_block, with_extra_domain};
 use super::*;
-use kanidm_proto::scim_outbound::RecoveryReview;
+use kanidm_proto::scim_outbound::{AllowedDomainsBlock, RecoveryReview};
 use std::sync::{
     atomic::{AtomicUsize, Ordering},
     Arc,
@@ -130,14 +130,14 @@ async fn finished_recovery_preserves_allowed_domain_blockers(server: &QueryServe
     let status = lab.status(&actor).await;
     assert!(!status.health.recovery_required);
     assert_eq!(
-        preview_domains(
+        domains_block(
             &lab,
             &actor,
             status.revision,
             &["example.org", "consulting.example.org"],
         )
         .await,
-        Err(OperationError::InvalidState)
+        AllowedDomainsBlock::UnlinkedAccounts(1)
     );
     assert_eq!(status.health.unresolved, 1);
 }

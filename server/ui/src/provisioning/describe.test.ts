@@ -10,12 +10,10 @@ import {
   heldAccounts,
   heldCount,
   isDomain,
-  limitProblem,
   mappingOf,
   mappingOfUsername,
   patternOf,
   patternProblem,
-  rulesWithDomain,
   serviceAddress,
   sortedRules,
   troubleOf,
@@ -229,58 +227,6 @@ describe("usernames", () => {
     expect(mappingOfUsername(draftOfUsername(null, EMAIL))).toEqual({
       Template: "{name}@example.com",
     });
-  });
-});
-
-describe("allowed domains", () => {
-  const rules: Record<string, Rule> = {
-    a: { ...RULE, name: "Staff" },
-    b: {
-      ...RULE,
-      name: "Partners",
-      primary: { LowercaseName: { suffix: "@Example.org" } },
-      aliases: { [ID]: { value: { Fixed: "help@example.net" }, required: true, sources: null } },
-    },
-    c: { ...RULE, name: "Offices", primary: { Template: "{name}@{ext_office}.example.org" } },
-    d: { ...RULE, name: "Interns", retired: true },
-  };
-  const namesOf = (found: { name?: string | null | undefined }[]) => found.map(({ name }) => name);
-
-  it("finds the rules that make addresses in a domain", () => {
-    expect(namesOf(rulesWithDomain(rules, "example.com"))).toEqual(["Staff"]);
-    expect(namesOf(rulesWithDomain(rules, "example.org"))).toEqual(["Partners"]);
-    expect(namesOf(rulesWithDomain(rules, "example.net"))).toEqual(["Partners"]);
-    expect(namesOf(rulesWithDomain(rules, "berlin.example.org"))).toEqual(["Offices"]);
-    expect(rulesWithDomain(rules, "ample.com")).toEqual([]);
-    const only = (address: string) => ({ a: { ...RULE, primary: { Template: address } } });
-    expect(rulesWithDomain(only("staff@{uuid}.example.org"), "old.example.org")).toEqual([]);
-    expect(rulesWithDomain(only("staff@{uuid}.example.org"), `${ID}.example.org`)).toHaveLength(1);
-    const two = only("staff@{name}.corp.{name}.example.org");
-    expect(rulesWithDomain(two, "old.example.org")).toEqual([]);
-    expect(rulesWithDomain(two, "a.corp.b.example.org")).toHaveLength(1);
-  });
-
-  it("says why the server can't limit them", () => {
-    const reasonOf = (more: Partial<Status>, policy = EMAIL, after = ["example.com"]) =>
-      limitProblem({ ...STATUS, ...more }, policy, after)?.reason ?? null;
-    const elsewhere = { local_activation: "not_designated" } as const;
-    expect(reasonOf({})).toBeNull();
-    expect(reasonOf({ designation: null })).toBe("noServer");
-    expect(reasonOf({ health: { ...HEALTH, recovery_required: true } })).toBe("recovery");
-    expect(reasonOf({ health: { ...HEALTH, unresolved: 1 } })).toBe("unlinked");
-    const failure = { reason: "incomplete_addresses", since: 1, quarantined_until: 1 } as const;
-    expect(reasonOf({ health: { ...HEALTH, failure } })).toBe("addresses");
-    expect(reasonOf(elsewhere)).toBe("elsewhere");
-    expect(reasonOf({ ...elsewhere, health: { ...HEALTH, drained: true } })).toBeNull();
-    // Nothing keeps the user from adding one.
-    expect(reasonOf(elsewhere, EMAIL, ["example.org", "example.com", "new.test"])).toBeNull();
-    const all: AddressPolicy = { ...EMAIL, email_mode: "contacts", allowed_domains: [] };
-    expect(reasonOf(elsewhere, all)).toBe("elsewhere");
-    expect(limitProblem({ ...STATUS, rules }, all, ["example.com"])).toMatchObject({
-      reason: "values",
-      rules: [{ name: "Offices" }],
-    });
-    expect(reasonOf({ rules })).toBeNull();
   });
 });
 

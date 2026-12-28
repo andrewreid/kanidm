@@ -419,7 +419,7 @@ async fn provider_alias_drift_blocks_allowed_domain_removal(server: &QueryServer
     assert_eq!(observed.completed_revision, before.completed_revision);
     assert_eq!(
         preview(revision).await.blocked_removals,
-        BTreeSet::from([domains[2].into()])
+        BTreeMap::from([(domains[2].into(), BTreeSet::new())])
     );
     assert!(matches!(
         lab.administer(&actor, Command::ApplyAllowedDomains { review: original })
@@ -440,7 +440,7 @@ async fn provider_alias_drift_blocks_allowed_domain_removal(server: &QueryServer
     let revision = lab.revision().await;
     assert_eq!(
         preview(revision).await.blocked_removals,
-        BTreeSet::from([domains[2].into()])
+        BTreeMap::from([(domains[2].into(), BTreeSet::new())])
     );
 
     let provider = direct(&lab);
@@ -504,7 +504,7 @@ async fn allowed_domain_removal_uses_current_addresses_if_suspension_was_not_set
     let preview = || preview_domains(&lab, &actor, revision, &domains);
     assert_eq!(
         preview().await.unwrap().blocked_removals,
-        BTreeSet::from(["new.example.org".into()])
+        BTreeMap::from([("new.example.org".into(), BTreeSet::new())])
     );
     let edit_request = json!([{"op": "remove", "path": format!(r#"emails[value eq "{alias}"]"#)}]);
     assert!(!edit(&direct(&lab), &id, edit_request)

@@ -1,5 +1,5 @@
 import type { Page } from "@playwright/test";
-import type { AllowedDomainsReview } from "../../src/api/scimOutbound.ts";
+import type { AllowedDomainsBlock, AllowedDomainsReview } from "../../src/api/scimOutbound.ts";
 import {
   ALICE,
   CODE,
@@ -2029,7 +2029,7 @@ test.describe("allowed domains", () => {
             destination: MAIL.destination,
             change,
             previous_domains: policy.allowed_domains,
-            blocked_removals: [],
+            blocked_removals: {},
             assignments: provisioning.domainAssignments,
             evidence: "synthetic-domain-review",
           },
@@ -2096,7 +2096,10 @@ test.describe("allowed domains", () => {
   });
 
   test("says why a domain has to stay", async ({ page, api }) => {
-    api.directory.provisioning.blockedDomainRemovals = ["example.com", "example.org"];
+    api.directory.provisioning.blockedDomainRemovals = {
+      "example.com": [STAFF_RULE],
+      "example.org": [STAFF_RULE],
+    };
     await openEditor(page);
     await next(page, "new.test");
     await expect(review(page)).toContainText(
@@ -2110,7 +2113,7 @@ test.describe("allowed domains", () => {
     await expect(inDialog(page, "Back")).toBeFocused();
     await checkAccessibility(page);
     api.directory.provisioning.get("Mail").rules[STAFF_RULE]!.retired = true;
-    api.directory.provisioning.blockedDomainRemovals = ["example.org"];
+    api.directory.provisioning.blockedDomainRemovals = { "example.org": [] };
     await inDialog(page, "Back").click();
     await expect(field(page, "Allowed domains")).toHaveValue("new.test");
     await expect(field(page, "Allowed domains")).toBeFocused();
@@ -2183,6 +2186,29 @@ test.describe("allowed domains", () => {
     expect(commandsOf(api)).toEqual([]);
   });
 
+  test("says so if the permission is gone when the server checks it", async ({ page, api }) => {
+    await openEditor(page);
+    api.directory.provisioning.access.allowed_domains = false;
+    await next(page, NEW_LIST);
+    await expect(alert(page)).toHaveText(
+      "You don't have permission to do all of this. Nothing was changed.",
+    );
+    await expect(inDialog(page, "Change")).toHaveCount(0);
+    await expect(inDialog(page, "Close")).toBeFocused();
+    expect(commandsOf(api)).toEqual([]);
+  });
+
+  test("keeps a domain that the server accepted in another way", async ({ page, api }) => {
+    const mail = api.directory.provisioning.get("Mail");
+    mail.policy = { ...MANAGED, allowed_domains: ["example.com", "intranet"] };
+    await openEditor(page);
+    await next(page, "example.com, intranet, other");
+    await expect(field(page, "Allowed domains")).toHaveAttribute("aria-invalid", "true");
+    await next(page, "example.com, intranet, new.test");
+    await expect(review(page)).toContainText("Addednew.test");
+    expect(commandsOf(api)).toEqual([]);
+  });
+
   test("keeps the list if editing locks before the server has checked it", async ({
     page,
     api,
@@ -2208,25 +2234,36 @@ test.describe("allowed domains", () => {
 
   test("says what to do if the domains can't be limited", async ({ page, api }) => {
     const { provisioning } = api.directory;
-    const mail = provisioning.get("Mail");
-    provisioning.queryAnswers["preview_allowed_domains"] = json("invalidstate", 409);
-    mail.designation = { replica: OTHER_SERVER, generation: STAFF_RULE };
-    mail.isActive = false;
     await openEditor(page);
-    await next(page, "example.com");
-    await expect(alert(page)).toHaveText(
-      "The domains can't be limited right now. Another server sends the changes. Open this page there.",
-    );
-    await expect(inDialog(page, "Change")).toHaveCount(0);
-    await expect(inDialog(page, "Back")).toBeFocused();
+    const reasons: [AllowedDomainsBlock, string][] = [
+      ["not_designated", "Choose the server that sends the changes to Mail first."],
+      ["designated_elsewhere", "Another server sends the changes. Open this page there."],
+      [
+        "recovery_required",
+        "Somebody has to check the accounts in Mail first. The overview offers this once Mail is on and nothing else is wrong.",
+      ],
+      [
+        { unlinked_accounts: 2 },
+        "Nobody here is linked to 2 accounts in Mail. Check them there first.",
+      ],
+      ["incomplete_addresses", "Mail doesn't say which addresses each account has."],
+      [
+        { dynamic_domains: [STAFF_RULE] },
+        "The rule Staff takes the domain from a value of each person. Give it a fixed domain, or retire it first.",
+      ],
+    ];
+    for (const [block, text] of reasons) {
+      provisioning.domainsBlock = block;
+      await next(page, "example.com");
+      await expect(alert(page)).toHaveText(`The domains can't be limited right now. ${text}`);
+      await expect(inDialog(page, "Change")).toHaveCount(0);
+      await expect(inDialog(page, "Back")).toBeFocused();
+      await inDialog(page, "Back").click();
+    }
+    await inDialog(page, "Continue").click();
+    await expect(alert(page)).toBeVisible();
     await checkAccessibility(page);
-    await inDialog(page, "Back").click();
-    // Adding one has no such reason.
-    await next(page, NEW_LIST);
-    await expect(alert(page)).toHaveText(
-      "The server can't say what this changes right now. Go back, and try again in a moment.",
-    );
-    delete provisioning.queryAnswers["preview_allowed_domains"];
+    provisioning.domainsBlock = null;
     await inDialog(page, "Back").click();
     await inDialog(page, "Continue").click();
     await expect(inDialog(page, "Change")).toBeEnabled();

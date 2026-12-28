@@ -2,9 +2,11 @@ import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ApiError } from "@/api/request";
 import {
+  AllowedDomainsError,
   applyAllowedDomains,
   previewAllowedDomains,
   type AddressPolicy,
+  type AllowedDomainsBlock,
   type AllowedDomainsReview,
   type Rule,
   type Status,
@@ -15,7 +17,7 @@ import { InfoNote, Note } from "@/layout/Note";
 import { useSession } from "@/session/SessionGate";
 import { CheckResult, CommandDialog, readyAfter } from "./CommandDialog";
 import { ListedRows, PeopleList } from "./PeopleList";
-import { domainsIn, isDomain, limitProblem, rulesWithDomain, titleOf } from "./describe";
+import { domainsIn, isDomain, titleOf } from "./describe";
 import { useDomainEffect } from "./texts";
 import { useCheck, useHasChanged, type DestinationState } from "./useActions";
 
@@ -50,8 +52,7 @@ export function AllowedDomainsDialog({
     previewAllowedDomains(status, session.uuid, domains, signal),
   );
   const { result: review, error } = check;
-  const isRefused = error instanceof ApiError && error.status === 409;
-  const isBlocked = Boolean(review?.blocked_removals.length);
+  const isBlocked = review !== undefined && Object.keys(review.blocked_removals).length > 0;
   const isStuck = isThere || isDenied || error !== null || isBlocked;
   const isReady = isStuck ? "never" : readyAfter(check);
   const isStopped = isOld || isReady === "never";
@@ -60,7 +61,9 @@ export function AllowedDomainsDialog({
     if (isManaged && domains.length === 0) {
       return t("provisioning.enterDomains");
     }
-    if (!domains.every(isDomain)) {
+    // The server accepts more than this form, so one that is already there can stay.
+    const known = domainsIn(policy.allowed_domains.join(" "));
+    if (!domains.every((domain) => isDomain(domain) || known.includes(domain))) {
       return t("provisioning.badDomains");
     }
     return keyOf(domains) === now ? t("provisioning.sameDomains") : null;
@@ -138,8 +141,8 @@ export function AllowedDomainsDialog({
         if (isOld) {
           return null;
         }
-        if (isRefused) {
-          return <LimitProblem status={status} policy={policy} app={app} domains={domains} />;
+        if (error instanceof AllowedDomainsError) {
+          return <LimitProblem block={error.block} rules={status.rules ?? {}} app={app} />;
         }
         return (
           <CheckResult app={app} check={check} hidden={t("provisioning.domainsHidden")}>
@@ -174,8 +177,9 @@ function useDescription(status: Status, app: string): (review: AllowedDomainsRev
   const { t } = useTranslation();
   return (review) => {
     const { blocked_removals: blocked, assignments, previous_domains: previous } = review;
-    if (blocked.length > 0) {
-      return t("provisioning.domainsInUseText", { count: blocked.length });
+    const inUse = Object.keys(blocked).length;
+    if (inUse > 0) {
+      return t("provisioning.domainsInUseText", { count: inUse });
     }
     const count = assignments.length;
     if (count > 0) {
@@ -241,14 +245,23 @@ function Changes({
   );
 }
 
+const namesOf = (uuids: string[], rules: Record<string, Rule>) =>
+  uuids.map((uuid) => titleOf({ ...rules[uuid], uuid })).toSorted((a, b) => a.localeCompare(b));
+
 /** The domains that can't be removed, and what still has them. */
-function BlockedDomains({ domains, rules }: { domains: string[]; rules: Record<string, Rule> }) {
+function BlockedDomains({
+  domains,
+  rules,
+}: {
+  domains: AllowedDomainsReview["blocked_removals"];
+  rules: Record<string, Rule>;
+}) {
   const { t } = useTranslation();
   return (
     <ListedRows
       title={t("provisioning.domainsInUse")}
-      rows={domains.map((domain) => {
-        const names = rulesWithDomain(rules, domain).map(titleOf);
+      rows={Object.entries(domains).map(([domain, users]) => {
+        const names = namesOf(users, rules);
         return {
           key: domain,
           title: domain,
@@ -262,31 +275,32 @@ function BlockedDomains({ domains, rules }: { domains: string[]; rules: Record<s
   );
 }
 
-/** Why the server can't say what a shorter list changes. It doesn't tell, so this is from the status. */
+/** Why the server can't say what a shorter list changes. */
 function LimitProblem({
-  status,
-  policy,
+  block,
+  rules,
   app,
-  domains,
 }: {
-  status: Status;
-  policy: AddressPolicy;
+  block: AllowedDomainsBlock;
+  rules: Record<string, Rule>;
   app: string;
-  domains: string[];
 }) {
   const { t } = useTranslation();
-  const problem = limitProblem(status, policy, domains);
-  if (!problem) {
-    return <Note>{t("provisioning.domainsUnknown")}</Note>;
-  }
-  const names = problem.rules.map(titleOf);
-  const texts = {
-    noServer: t("provisioning.domainsNoServer", { app }),
-    recovery: t("provisioning.domainsRecovery", { app }),
-    unlinked: t("provisioning.domainsUnlinked", { count: status.health?.unresolved ?? 0, app }),
-    addresses: t("provisioning.domainsAddresses", { app }),
-    elsewhere: t("provisioning.blockedElsewhere"),
-    values: t("provisioning.domainsValues", { count: names.length, rules: names.join(", ") }),
+  const explain = () => {
+    if (typeof block === "string") {
+      const texts = {
+        not_designated: t("provisioning.domainsNoServer", { app }),
+        designated_elsewhere: t("provisioning.blockedElsewhere"),
+        recovery_required: t("provisioning.domainsRecovery", { app }),
+        incomplete_addresses: t("provisioning.domainsAddresses", { app }),
+      };
+      return texts[block];
+    }
+    if ("unlinked_accounts" in block) {
+      return t("provisioning.domainsUnlinked", { count: block.unlinked_accounts, app });
+    }
+    const names = namesOf(block.dynamic_domains, rules);
+    return t("provisioning.domainsValues", { count: names.length, rules: names.join(", ") });
   };
-  return <Note>{`${t("provisioning.domainsLimited")} ${texts[problem.reason]}`}</Note>;
+  return <Note>{`${t("provisioning.domainsLimited")} ${explain()}`}</Note>;
 }

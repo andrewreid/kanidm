@@ -143,7 +143,8 @@ export function useCheck<Result>(
           // The status is old. With the new one, this begins again.
           void refreshProvisioning(client);
         } else if (reason instanceof ApiError && reason.status === 403) {
-          // Editing can have locked since the last check.
+          // Editing can have locked since the last check, or somebody took away the permission.
+          void refreshProvisioning(client);
           await refreshSession(client).catch(() => null);
         }
         throw reason;

@@ -1,11 +1,12 @@
 use super::*;
 use crate::{
-    idm::scim_outbound::{policy, storage::Assignment, Evaluation},
+    idm::scim_outbound::{storage::Assignment, Evaluation},
     server::scim_outbound::Snapshot,
 };
 use crypto_glue::{s256::Sha256, traits::Digest};
 use kanidm_proto::scim_outbound::{
-    Action, AllowedDomainsChange, AllowedDomainsImpact, AllowedDomainsReview, Issue, UsernameFormat,
+    Action, AllowedDomainsBlock, AllowedDomainsChange, AllowedDomainsImpact, AllowedDomainsReview,
+    Issue, UsernameFormat,
 };
 use serde::Serialize;
 
@@ -103,7 +104,7 @@ impl Target {
         ident: &Identity,
         mut change: AllowedDomainsChange,
         now: Duration,
-    ) -> Result<AllowedDomainsReview> {
+    ) -> Result<std::result::Result<AllowedDomainsReview, AllowedDomainsBlock>> {
         require(self.can_edit_allowed_domains(ident) && self.visible(RULES))?;
         self.revision(change.revision)?;
 
@@ -114,14 +115,16 @@ impl Target {
         )?;
         let (next_policy, blocked_removals) =
             self.config.review_domains(tx, &change.allowed_domains)?;
+        let blocked_removals = match blocked_removals {
+            Ok(blocked) => blocked,
+            Err(block) => return Ok(Err(block)),
+        };
         change
             .allowed_domains
             .clone_from(&next_policy.allowed_domains);
         let actor = ident.get_uuid();
         let destination = self.config.id;
         let previous_domains = &self.config.policy.allowed_domains;
-        let restricting_implicit_domains =
-            previous_domains.is_empty() && !self.config.policy.manages_aliases();
 
         let (assignments, evidence) = snapshot.evaluate_local(|before| {
             snapshot.evaluate_local_with_policy(&next_policy, |after| {
@@ -173,20 +176,6 @@ impl Target {
                     &snapshot.assignments,
                     |assignment, _| visible.contains(assignment),
                 )?)?;
-                if restricting_implicit_domains && !blocked_removals.is_empty() {
-                    // A first explicit list can expose historical domains that were
-                    // never in the visible policy. Keep opaque reservations out of the reply.
-                    for (assignment, row) in &snapshot.assignments {
-                        if !visible.contains(assignment)
-                            && row
-                                .address_domains()
-                                .any(|domain| !policy::allows_domain(&next_policy, domain))
-                            && !self.preview_subject_visible(tx, ident, row.person, row.rule)
-                        {
-                            return Err(OperationError::InvalidState);
-                        }
-                    }
-                }
                 let encoded = serde_json::to_vec(&(
                     actor,
                     destination,
@@ -200,7 +189,7 @@ impl Target {
             })
         })?;
 
-        Ok(AllowedDomainsReview {
+        Ok(Ok(AllowedDomainsReview {
             actor,
             destination,
             change,
@@ -208,6 +197,6 @@ impl Target {
             blocked_removals,
             assignments,
             evidence,
-        })
+        }))
     }
 }
