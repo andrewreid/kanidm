@@ -383,12 +383,18 @@ a removed domain even when nobody currently qualifies. Use a fixed domain before
 from unrestricted contacts to a finite list.
 
 For an approved, unblocked change, post the destination UUID and `command.apply_allowed_domains.review` to
-`POST /v1/scim_outbound`. Echo the full preview object unchanged, including its opaque evidence. The server
-checks configuration and routing authority, checks the revision and recomputes the impact in the write
-transaction. If the review is stale, refresh and review again. Like a rule preview, this covers the local
-directory snapshot. Wait for replication after configuration changes or failover and avoid concurrent edits
-on different replicas. The preview uses the last recorded provider evidence. Reconcile first if someone
-edited addresses at the provider. The writer still checks provider state before provisioning.
+`POST /v1/scim_outbound`. Echo the full preview object unchanged, including its opaque evidence. The server checks
+configuration and routing authority, checks the revision and recomputes the impact in the write transaction. If the
+review is stale, refresh and review again. The preview uses the local directory and the writer's last committed provider
+evidence. Wait for replication after configuration changes or failover and avoid concurrent edits on different replicas.
+Pausing the destination can end an in-flight pass before it records its observations.
+
+After someone edits addresses at the provider, reconcile and check the destination's last completed pass. An inventory
+or recovery review can identify work for follow-up. The writer records changed addresses after verifying the linked User
+and receiving usable address data. A pass with only policy holds can skip inventory, and a failed linked read leaves the
+previously recorded addresses in place. If the writer could not verify the change, check the linked User's login and
+aliases in the provider's account administration before tightening. The writer still checks provider state before
+provisioning.
 
 #### Assignment review and details
 

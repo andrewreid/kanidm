@@ -1989,7 +1989,23 @@ test.describe("allowed domains", () => {
     await checkAccessibility(page);
     expect(commandsOf(api)).toEqual([]);
     expect(mail.policy).toEqual(policy);
-    await inDialog(page, "Apply changes").click();
+    const details = Promise.withResolvers<void>();
+    await page.route(`**/v1/scim_outbound/${MAIL.destination}/_query`, async (route) => {
+      if (route.request().postDataJSON() === "details") {
+        await details.promise;
+      }
+      await route.fallback();
+    });
+    try {
+      await inDialog(page, "Apply changes").click();
+      await expect(page.locator("main")).toContainText(
+        "Allowed domainsexample.com, example.org, new.test",
+      );
+      await expect(preview).toBeVisible();
+      await expect(preview).not.toContainText("Somebody changed this after you opened it.");
+    } finally {
+      details.resolve();
+    }
     await expect(dialog(page)).toHaveCount(0);
     await expect(button(page, "Change allowed domains")).toBeFocused();
     await expect(main(page)).toContainText("Allowed domainsexample.com, example.org, new.test");

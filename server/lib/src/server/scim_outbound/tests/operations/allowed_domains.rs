@@ -1,5 +1,6 @@
 use super::*;
-use kanidm_proto::scim_outbound::{AllowedDomainsChange, AllowedDomainsReview};
+use fixture::Outage;
+use kanidm_proto::scim_outbound::{AllowedDomainsChange, AllowedDomainsReview, FailureReason};
 
 const STAFF_DOMAIN: &str = "example.org";
 const CONSULTING_DOMAIN: &str = "consulting.example.org";
@@ -9,7 +10,7 @@ async fn config(lab: &Lab) -> Config {
     Config::read(&mut lab.server.read().await.unwrap(), DEST).unwrap()
 }
 
-async fn preview_domains(
+pub(super) async fn preview_domains(
     lab: &Lab,
     actor: &Identity,
     revision: Uuid,
@@ -30,6 +31,24 @@ async fn preview_domains(
         panic!("Expected a domain change review, got {reply:?}");
     };
     Ok(review)
+}
+
+pub(super) async fn with_extra_domain(server: &QueryServer) -> Lab {
+    let domains = [STAFF_DOMAIN, CONSULTING_DOMAIN, NEW_DOMAIN];
+    let lab = Lab::configured(
+        server,
+        Behaviour {
+            domains: domains.map(str::to_owned).into(),
+            emails_are_aliases: true,
+            ..Behaviour::default()
+        },
+        routing_policy(&domains),
+        ["@example.org", "@consulting.example.org"],
+    )
+    .await;
+    lab.only_staff().await;
+    lab.designate_and_activate().await;
+    lab
 }
 
 #[qs_test]
@@ -207,6 +226,15 @@ async fn scim_allowed_domains_preview_warns_about_replaced_aliases(server: &Quer
         "nick@{name|lowercase}.example.org".into(),
     ));
     staff.primary = Mapping::Fixed("sam@example.org".into());
+    let existing_alias = "office@example.org";
+    staff.aliases.insert(
+        Uuid::new_v4(),
+        AliasConfig {
+            value: Mapping::Fixed(existing_alias.into()),
+            required: true,
+            sources: None,
+        },
+    );
     let mut tx = write(server).await;
     apply_rule(&mut tx, STAFF, staff);
     tx.commit().unwrap();
@@ -272,9 +300,141 @@ async fn scim_allowed_domains_preview_warns_about_replaced_aliases(server: &Quer
     let user = provider.get(link.provider_id).await.user.unwrap();
     assert_eq!(
         user.aliases,
-        BTreeSet::from(["nick@samantha.example.org".to_string()])
+        BTreeSet::from(["nick@samantha.example.org".into(), existing_alias.into()])
     );
     assert_eq!((lab.forwarded("POST"), lab.forwarded("PATCH")), (1, 1));
+}
+
+#[qs_test]
+async fn scim_allowed_domains_require_complete_evidence_after_an_outage(server: &QueryServer) {
+    let retained = [STAFF_DOMAIN, CONSULTING_DOMAIN];
+    let lab = with_extra_domain(server).await;
+    assert_eq!(lab.pass().await[&STAFF_ID], Status::Settled);
+    let actor = lab.operator().await;
+    let revision = lab.revision().await;
+    let preview = || preview_domains(&lab, &actor, revision, &retained);
+    let original = preview().await.unwrap();
+    assert!(original.blocked_removals.is_empty());
+
+    let id = provider_id(&lab.row(STAFF_ID).await);
+    lab.fixture
+        .set_local_primary_email(&id, "different@example.org");
+    let report = lab.writer.reconcile(DEST).await;
+    assert!(report.incomplete_addresses);
+    assert_eq!(preview().await, Err(OperationError::InvalidState));
+
+    lab.fixture
+        .set_behaviour(|behaviour| behaviour.outage = Outage::Everything);
+    assert_eq!(
+        lab.writer.reconcile(DEST).await.stopped,
+        Some(Stopped::Unavailable)
+    );
+    assert_eq!(
+        lab.status(&actor).await.health.failure.unwrap().reason,
+        FailureReason::Unavailable
+    );
+    assert_eq!(preview().await, Err(OperationError::InvalidState));
+    assert!(matches!(
+        lab.administer(&actor, Command::ApplyAllowedDomains { review: original })
+            .await,
+        Err(OperationError::InvalidState)
+    ));
+    assert_eq!(lab.revision().await, revision);
+
+    lab.leave_staff().await;
+    let revision = lab.revision().await;
+    let preview = || preview_domains(&lab, &actor, revision, &retained);
+    lab.fixture.set_local_primary_email(&id, "sam@example.org");
+    lab.fixture.set_behaviour(|behaviour| {
+        behaviour.outage = Outage::None;
+        behaviour.list_fault = Some(ListFault::Malformed);
+    });
+    let partial = lab.writer.reconcile(DEST).await;
+    assert_eq!(partial.assignments[&STAFF_ID], Status::Settled);
+    assert!(!partial.complete);
+    assert_eq!(preview().await, Err(OperationError::InvalidState));
+    assert_eq!(
+        lab.status(&actor).await.health.failure.unwrap().reason,
+        FailureReason::IncompleteAddresses
+    );
+    lab.fixture
+        .set_behaviour(|behaviour| behaviour.list_fault = None);
+    assert!(lab.writer.reconcile(DEST).await.complete);
+    assert!(lab.status(&actor).await.health.failure.is_none());
+    assert!(preview().await.unwrap().blocked_removals.is_empty());
+}
+
+#[qs_test]
+async fn scim_allowed_domains_keep_unlinked_accounts_during_an_incomplete_scan(
+    server: &QueryServer,
+) {
+    let retained = [STAFF_DOMAIN, CONSULTING_DOMAIN];
+    let lab = with_extra_domain(server).await;
+    assert_eq!(lab.pass().await[&STAFF_ID], Status::Settled);
+    let actor = lab.operator().await;
+    let revision = lab.revision().await;
+    let preview = || preview_domains(&lab, &actor, revision, &retained);
+    let orphan = assignment_id(DEST, Uuid::new_v4(), STAFF).to_string();
+    lab.fixture
+        .add_local_user("orphan@new.example.org", Some(&orphan));
+    let linked = provider_id(&lab.row(STAFF_ID).await);
+    lab.fixture.add_local_alias(&linked, "office@example.org");
+    lab.fixture
+        .set_behaviour(|behaviour| behaviour.rejected_read_id = Some(linked));
+    let report = lab.writer.reconcile(DEST).await;
+    assert_eq!(report.stopped, Some(Stopped::CredentialRejected));
+    assert_eq!(report.unresolved, 1);
+    assert_eq!(lab.status(&actor).await.health.unresolved, 1);
+    assert_eq!(preview().await, Err(OperationError::InvalidState));
+
+    lab.fixture.set_behaviour(|behaviour| {
+        behaviour.rejected_read_id = None;
+        behaviour.list_fault = Some(ListFault::Malformed);
+    });
+    assert_eq!(lab.writer.check_destination(DEST).await, Ok(()));
+    assert!(!lab.writer.reconcile(DEST).await.complete);
+    assert_eq!(lab.status(&actor).await.health.unresolved, 1);
+    assert_eq!(preview().await, Err(OperationError::InvalidState));
+
+    lab.fixture.remove(&orphan);
+    lab.fixture
+        .set_behaviour(|behaviour| behaviour.list_fault = None);
+    assert!(lab.writer.reconcile(DEST).await.complete);
+    assert_eq!(lab.status(&actor).await.health.unresolved, 0);
+    assert!(preview().await.unwrap().blocked_removals.is_empty());
+}
+
+#[qs_test]
+async fn scim_allowed_domains_keep_incomplete_address_evidence_from_recovery(server: &QueryServer) {
+    let lab = with_extra_domain(server).await;
+    // A one-User page can hide the recovered User from the inventory without breaking either
+    // filtered lookup for it.
+    lab.fixture.add_local_user("other@example.org", None);
+    lab.proxy.inject(Fault::DelayRequest);
+    assert_eq!(lab.pass().await[&STAFF_ID], OUTSTANDING);
+    assert_eq!(
+        lab.proxy.release_delayed().await,
+        hyper::StatusCode::CREATED
+    );
+    let id = lab.proxy.forwarded_creates()[0]
+        .resource_id
+        .clone()
+        .unwrap();
+    lab.fixture
+        .set_local_primary_email(&id, "different@example.org");
+    lab.fixture
+        .set_behaviour(|behaviour| behaviour.list_fault = Some(ListFault::ShortAfter(1)));
+
+    let report = lab.writer.reconcile(DEST).await;
+    assert_eq!(provider_id(&lab.row(STAFF_ID).await), id);
+    assert!(report.incomplete_read);
+    assert!(report.incomplete_addresses);
+    let actor = lab.operator().await;
+    let revision = lab.revision().await;
+    assert_eq!(
+        preview_domains(&lab, &actor, revision, &[STAFF_DOMAIN, CONSULTING_DOMAIN]).await,
+        Err(OperationError::InvalidState)
+    );
 }
 
 #[qs_test]

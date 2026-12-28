@@ -158,12 +158,12 @@ pub struct Attempt {
 }
 
 impl Attempt {
-    fn outstanding_addresses(&self) -> impl Iterator<Item = &str> {
+    fn outstanding_addresses(&self, pending_suspension: bool) -> impl Iterator<Item = &str> {
         let (aliases, linked) = match &self.request {
-            Request::UpdateAliases { before, remove, .. } => {
-                (Some(before.iter().chain(remove)), None)
+            Request::UpdateAliases { remove, .. } => (Some(remove), None),
+            Request::Suspend { preflight, .. } if pending_suspension => {
+                (None, preflight.as_ref().map(|read| &read.user))
             }
-            Request::Suspend { preflight, .. } => (None, preflight.as_ref().map(|read| &read.user)),
             _ => (None, None),
         };
         let recovered = self.recovery.iter().flat_map(|evidence| {
@@ -463,6 +463,13 @@ impl Assignment {
             Desired::Present { login, aliases, .. } => (Some(login), Some(aliases.values())),
             Desired::Suspended => (None, None),
         };
+        // Use preflight evidence only while the last attempt is unresolved. A read can confirm
+        // inactivity independently of the request's outcome. Claims still cover old reservations.
+        let outstanding = self
+            .attempts
+            .last()
+            .filter(|attempt| self.inactive_observed_at.is_none() && attempt.outcome.outstanding());
+        let pending_suspension = self.pending_suspension() && self.confirmed_removal();
         self.claims()
             .map(|(address, _)| address)
             .chain(desired_login.into_iter().map(String::as_str))
@@ -470,10 +477,9 @@ impl Assignment {
             .chain(self.managed_aliases.values().map(String::as_str))
             .chain(self.confirmed.iter().flat_map(User::addresses))
             .chain(
-                self.attempts
-                    .iter()
-                    .filter(|attempt| attempt.outcome.outstanding())
-                    .flat_map(Attempt::outstanding_addresses),
+                outstanding
+                    .into_iter()
+                    .flat_map(move |attempt| attempt.outstanding_addresses(pending_suspension)),
             )
     }
 

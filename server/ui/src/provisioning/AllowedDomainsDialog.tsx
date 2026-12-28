@@ -38,16 +38,17 @@ export function AllowedDomainsDialog({
   const [entered, setEntered] = useState(() => policy.allowed_domains.join(", "));
   const [review, setReview] = useState<AllowedDomainsReview | null>(null);
   const [hasConflict, setHasConflict] = useState(false);
+  const [saved, setSaved] = useState(false);
   const domains = domainsIn(entered).toSorted();
   const previous = new Set(opened.policy?.allowed_domains.map((domain) => domain.toLowerCase()));
   const isManaged = policy.email_mode === "managed_aliases";
   const firstRestriction = !isManaged && previous.size === 0 && domains.length > 0;
   const isSame =
     domains.length === previous.size && domains.every((domain) => previous.has(domain));
-  const hasChanged = opened.revision !== status.revision;
+  const hasChanged = !saved && opened.revision !== status.revision;
   const isDenied = isKnown && !status.access.allowed_domains;
   const isBlocked = Boolean(review?.blocked_removals.length);
-  const canReview = !hasConflict && !hasChanged && !isDenied;
+  const canReview = !saved && !hasConflict && !hasChanged && !isDenied;
   const domainProblem = () => {
     if (isManaged && domains.length === 0) {
       return t("provisioning.enterDomains");
@@ -108,6 +109,7 @@ export function AllowedDomainsDialog({
         if (next) {
           setReview(next);
         } else {
+          setSaved(true);
           await refreshProvisioning(client);
           onClose();
         }

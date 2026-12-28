@@ -107,10 +107,7 @@ impl Config {
         let health = Health::read(tx, self.id)?;
         if health.restored
             || health.unresolved != 0
-            || health
-                .failure
-                .as_ref()
-                .is_some_and(|failure| failure.reason == FailureReason::IncompleteAddresses)
+            || health.incomplete_addresses_since().is_some()
         {
             return Err(OperationError::InvalidState);
         }

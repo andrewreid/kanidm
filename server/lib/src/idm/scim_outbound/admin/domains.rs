@@ -16,11 +16,11 @@ struct RoutingState<'a> {
     warnings: &'a [Issue],
     primary: Option<&'a str>,
     aliases: BTreeSet<String>,
-    alias_additions: &'a BTreeSet<String>,
+    alias_additions: BTreeSet<&'a str>,
 }
 
-impl<'a> From<&'a Evaluation<'_>> for RoutingState<'a> {
-    fn from(row: &'a Evaluation<'_>) -> Self {
+impl<'a> RoutingState<'a> {
+    fn new(row: &'a Evaluation<'_>, confirmed_managed_aliases: &BTreeSet<String>) -> Self {
         Self {
             action: &row.action,
             issues: &row.issues,
@@ -31,9 +31,38 @@ impl<'a> From<&'a Evaluation<'_>> for RoutingState<'a> {
                 row.login.as_deref()
             },
             aliases: row.aliases.rendered(),
-            alias_additions: &row.aliases.add,
+            alias_additions: row
+                .aliases
+                .add
+                .iter()
+                .filter(|address| {
+                    !confirmed_managed_aliases.contains(&address.to_ascii_lowercase())
+                })
+                .map(String::as_str)
+                .collect(),
         }
     }
+}
+
+/// Local evaluation has no fresh provider read. Omit already confirmed managed aliases from its
+/// estimate of possible additions. The writer still checks the provider before doing anything.
+fn confirmed_managed_aliases(row: Option<&Assignment>) -> BTreeSet<String> {
+    let Some(row) = row else {
+        return BTreeSet::new();
+    };
+    let Some(confirmed) = &row.confirmed else {
+        return BTreeSet::new();
+    };
+    let observed: BTreeSet<_> = confirmed
+        .aliases
+        .iter()
+        .map(|address| address.to_ascii_lowercase())
+        .collect();
+    row.managed_aliases
+        .values()
+        .map(|address| address.to_ascii_lowercase())
+        .filter(|address| observed.contains(address))
+        .collect()
 }
 
 fn routing_issues(row: &Evaluation<'_>) -> Vec<Issue> {
@@ -112,6 +141,9 @@ impl Target {
                     ))?;
                     visible.insert(*assignment);
                     let stored = snapshot.assignments.get(assignment);
+                    let confirmed_managed_aliases = confirmed_managed_aliases(stored);
+                    let before_routing = RoutingState::new(previous, &confirmed_managed_aliases);
+                    let after_routing = RoutingState::new(next, &confirmed_managed_aliases);
                     let mut alias_removals = BTreeSet::new();
                     if previous != next {
                         alias_removals = possible_alias_removals(stored, next);
@@ -121,8 +153,8 @@ impl Target {
                             rule: previous.rule,
                             before_issues: routing_issues(previous),
                             after_issues: routing_issues(next),
-                            before_alias_additions: previous.aliases.add.len(),
-                            after_alias_additions: next.aliases.add.len(),
+                            before_alias_additions: before_routing.alias_additions.len(),
+                            after_alias_additions: after_routing.alias_additions.len(),
                             possible_alias_removals: alias_removals.len(),
                         });
                     }
@@ -130,8 +162,8 @@ impl Target {
                         assignment,
                         stored.map(|row| row.revision),
                         &previous.paths,
-                        RoutingState::from(previous),
-                        RoutingState::from(next),
+                        before_routing,
+                        after_routing,
                         alias_removals,
                     ));
                 }

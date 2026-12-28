@@ -662,7 +662,8 @@ impl Writer {
             }
         }
 
-        // A destination with only policy holds needs no inventory request.
+        // A destination with only policy holds needs no inventory request unless earlier
+        // provider evidence still needs resolving.
         // Recovery and independently confirmed suspensions take priority.
         let snapshot = Snapshot::read_at(
             &mut self.check(session).await?,
@@ -672,7 +673,9 @@ impl Writer {
         let now = snapshot.read_at;
         let needs_inventory = snapshot.evaluate(now, &BTreeMap::new(), None, |all| {
             // Even with no current assignments an unreplicated link may exist.
-            let mut needed = all.is_empty();
+            let mut needed = all.is_empty()
+                || snapshot.health.unresolved != 0
+                || snapshot.health.incomplete_addresses_since().is_some();
             for (id, found) in all {
                 let issues: Vec<_> = found
                     .issues
@@ -1000,6 +1003,9 @@ impl Writer {
                 .client
                 .lookup_checked(query, || async { self.check(session).await.map(drop) })
                 .await?;
+            if lookup.incomplete_addresses {
+                session.read_failed(&ReadError::IncompleteAddresses)?;
+            }
             if let Err(error) = &lookup.users {
                 session.read_failed(error)?;
             }
