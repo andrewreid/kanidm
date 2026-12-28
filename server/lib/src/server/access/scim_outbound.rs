@@ -398,8 +398,9 @@ async fn status_secrets_retry_and_filtered_explanation(server: &QueryServer) {
         unreachable!()
     };
     assert!(status.configured && !status.enabled && !status.access.retry);
-    assert!(status.endpoint.is_none());
-    // Status access is enough to see that the destination fails.
+    // Status access is enough to see where the accounts are sent, and that this fails.
+    assert_eq!(status.endpoint, current.endpoint);
+    assert!(!status.access.endpoint);
     assert_eq!(status.health.seen_at, Some(100));
     assert_eq!(
         status.health.failure,

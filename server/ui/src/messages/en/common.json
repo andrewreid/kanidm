@@ -1130,7 +1130,6 @@
     "address": "Address",
     "addressesText": "{{app}} doesn't say which addresses each account has. New accounts and changed addresses wait until it does. Suspending accounts still works.",
     "addressesTitle": "Can't check the addresses in {{app}}",
-    "addressHidden": "You don't have permission to see it.",
     "addressText": "This turns {{app}} off and removes the access token. Use it only if the same accounts moved to a new address. For other accounts, create a new destination.",
     "addressTitle": "Change the address?",
     "addToken": "Add an access token",

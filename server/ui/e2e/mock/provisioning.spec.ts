@@ -128,6 +128,18 @@ test.describe("list", () => {
     await expect(page).toHaveURL("/ui/provisioning");
   });
 
+  test("shows the address before editing is unlocked", async ({ page, api }) => {
+    api.lock();
+    await page.goto("/ui/provisioning");
+    await expect(button(page, "Unlock editing")).toBeVisible();
+    await expect(page.getByRole("row").nth(1)).toContainText("https://chat.example.com/scim/v2");
+    await link(page, "Chat").click();
+    await expect(heading(page)).toHaveText("Chat");
+    await tab(page, "Connection").click();
+    await expect(main(page)).toContainText("Addresshttps://chat.example.com/scim/v2");
+    expect(commandsOf(api)).toEqual([]);
+  });
+
   test("isn't offered by a server without it", async ({ page, api }) => {
     api.directory.provisioning.administration = undefined;
     await page.goto("/ui/people");
