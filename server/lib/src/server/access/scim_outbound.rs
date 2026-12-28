@@ -4,7 +4,9 @@ use super::profiles::{
 };
 use crate::{
     idm::scim_outbound::{
-        admin::{mutate_without_writer as mutate, query, MutationResult},
+        admin::{
+            mutate_without_writer as mutate, people_access, query, source_access, MutationResult,
+        },
         assignment_id,
         storage::{
             tests::{install, managed_alias_policy},
@@ -18,7 +20,7 @@ use kanidm_proto::scim_outbound::{
     AliasConfig, AssignmentRef, Command, EmailMode, Failure, FailureReason, Mutation, Proposal,
     Query, Reply, Review, UsernameFormat,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub(in crate::server) const ADMIN: Uuid = uuid!("d0a2c7c4-6847-4b42-81ea-2dcc1db6b291");
 pub(crate) const ADMINS: Uuid = uuid!("ff00ba02-e336-4c73-b046-2de4014e5f23");

@@ -550,20 +550,23 @@ pub enum HeldAccounts {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HeldAccount {
-    pub assignment: Uuid,
-    /// This and `rule` are omitted if the directory has nobody with this assignment.
+    /// This and `rule` say which groups the person is in, so they are omitted unless the caller sees
+    /// that. If nobody has the account, this is only there after a confirmed removal.
+    pub assignment: Option<Uuid>,
+    /// Omitted if the directory has nobody with this account.
     pub person: Option<Uuid>,
     pub rule: Option<Uuid>,
     /// Omitted unless the caller sees everything that it can disclose.
     pub reason: Option<HeldReason>,
 }
 
-/// Why an account is held, from the directory and the saved records. All of this can be empty,
-/// because the provider isn't read again.
+/// Why an account is held, from the directory, the saved records and the writer's report. All of this
+/// can be empty, because the provider isn't read again.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HeldReason {
     pub issues: Vec<Issue>,
-    /// The person qualifies, but the account is suspended at the provider.
+    /// The person qualifies, but the account is suspended at the provider. This is false until the
+    /// writer has reported whether the account still exists.
     pub pending_reinstatement: bool,
     pub failed_attempt: Option<FailedAttempt>,
 }
@@ -796,7 +799,8 @@ mod tests {
                     { "assignment": assignment, "person": person, "rule": rule, "reason": {
                         "issues": ["LoginConflict"], "pending_reinstatement": false,
                         "failed_attempt": { "refused": 409 } } },
-                    { "assignment": rule, "person": null, "rule": null, "reason": null },
+                    { "assignment": assignment, "person": null, "rule": null, "reason": null },
+                    { "assignment": null, "person": person, "rule": null, "reason": null },
                 ],
                 "hidden": 2,
             } },

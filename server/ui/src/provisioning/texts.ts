@@ -142,10 +142,12 @@ export function useAccountText(
     { action, eligibility, issues, warnings, outstanding, observed_at: observedAt },
     held,
   ) => {
+    // The report also knows whether the account still exists, so it says more than the records.
+    const reason = held?.reason;
     const problems = problemsOf({
-      issues,
-      pending_reinstatement: action === "PendingReinstatement",
-      failed_attempt: held?.reason?.failed_attempt ?? null,
+      issues: [...new Set([...issues, ...(reason?.issues ?? [])])],
+      pending_reinstatement: reason?.pending_reinstatement ?? action === "PendingReinstatement",
+      failed_attempt: reason?.failed_attempt ?? null,
     });
     if (problems.length > 0) {
       return { state: "attention", text: problems.join(" ") };

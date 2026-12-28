@@ -282,8 +282,9 @@ const HeldReason = v.object({
 export type HeldReason = v.InferOutput<typeof HeldReason>;
 
 const HeldAccount = v.object({
-  assignment: Id,
-  /** Both are null if nobody here has this account. */
+  /** This and the rule are null if the user can't see which groups the person is in. */
+  assignment: v.nullable(Id),
+  /** Null if nobody here has this account. Then there is no rule either. */
   person: v.nullable(Id),
   rule: v.nullable(Id),
   /** Null if the user can't see everything that it depends on. */

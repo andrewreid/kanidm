@@ -54,6 +54,7 @@ export interface MockDestination {
   /** The people whose accounts wait for somebody. */
   held: {
     person: string | null;
+    /** Null if nobody has the account, or if the user can't see the groups of the person. */
     rule: string | null;
     /** Null if the user can't see everything that it depends on. */
     issues: string[] | null;
@@ -407,7 +408,8 @@ export class MockProvisioning {
       const isKnown = paths.length > 0 && found.health?.completed_at != null;
       // It answers without reading the application, so it can't rule out other claims.
       const issues = [
-        ...(held?.issues ?? []),
+        // Only the report of the server that sends the changes has this.
+        ...(held?.issues ?? []).filter((issue) => issue !== "MissingLinkedUser"),
         ...(paths.length > 0 ? ["UnknownClaims"] : []),
         ...(isKnown ? [] : ["IncompleteProvider"]),
       ];
@@ -585,14 +587,15 @@ const details = ({
   })),
   held: notListed ?? {
     listed: {
-      accounts: held.map(({ person, rule: uuid, issues, action, failed }, index) => ({
-        assignment: person && uuid ? assignment(person, uuid).assignment : id(800 + index),
+      accounts: held.map(({ person, rule: uuid, issues, action, failed }) => ({
+        assignment: person && uuid && assignment(person, uuid).assignment,
         person,
         rule: uuid,
         reason: person &&
           issues && {
             issues,
-            pending_reinstatement: action === "PendingReinstatement",
+            pending_reinstatement:
+              action === "PendingReinstatement" && !issues.includes("MissingLinkedUser"),
             failed_attempt: failed ?? null,
           },
       })),

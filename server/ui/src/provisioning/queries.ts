@@ -9,6 +9,7 @@ import { getDetails, getStatus, listDestinations } from "@/api/scimOutbound";
 import type { Entry } from "@/api/entry";
 import type { AuthenticatedSession } from "@/api/session";
 import { ENTRIES_KEY, listQuery, refresh, viewer } from "@/entry/queries";
+import { inBatches, nextBatches } from "./batches";
 
 const PROVISIONING_KEY = [...ENTRIES_KEY, "provisioning"];
 /** The server that sends the changes reports about this often while it has work. */
@@ -45,15 +46,11 @@ export const refreshProvisioning = (client: QueryClient): Promise<void> =>
 /** The server limits how many conditions a filter can have, and how deep they are. */
 const AT_ONCE = 8;
 
-/** The entries with these UUIDs that the user can see. */
-export function useEntries(uuids: string[]): Map<string, Entry> {
-  const all = [...new Set(uuids)].toSorted();
-  const parts = Array.from({ length: Math.ceil(all.length / AT_ONCE) }, (_, index) =>
-    all.slice(index * AT_ONCE, (index + 1) * AT_ONCE),
-  );
-  return useQueries({
-    queries: parts.map((part) =>
-      listQuery("any", { filter: part.map((uuid) => `uuid eq "${uuid}"`).join(" or ") }),
+/** The entries that the user can see, with one request for each batch of UUIDs. */
+const useBatches = (batches: string[][]): Map<string, Entry> =>
+  useQueries({
+    queries: batches.map((batch) =>
+      listQuery("any", { filter: batch.map((uuid) => `uuid eq "${uuid}"`).join(" or ") }),
     ),
     combine: (results) =>
       new Map(
@@ -62,17 +59,21 @@ export function useEntries(uuids: string[]): Map<string, Entry> {
           .map((entry) => [entry.uuid, entry] as const),
       ),
   });
-}
+
+/** The entries with these UUIDs that the user can see. */
+export const useEntries = (uuids: string[]): Map<string, Entry> =>
+  useBatches(inBatches([...new Set(uuids)].toSorted(), AT_ONCE));
 
 /**
- * The same for a list that grows, or that people leave. It only asks about those that it doesn't
- * know yet, and nobody loses their name while the others load.
+ * The same for a list that grows, or that people leave. Those that are shown stay in their batch, so
+ * they keep their name while the others load, and only new ones need another request. What a batch
+ * finds when it is loaded again replaces what it found before.
  */
-export function useKnownEntries(uuids: string[]): Map<string, Entry> {
-  const [known, setKnown] = useState(new Map<string, Entry>());
-  const found = useEntries(uuids.filter((uuid) => !known.has(uuid)));
-  if (found.size > 0) {
-    setKnown(new Map([...known, ...found]));
+export function useChangingEntries(uuids: string[]): Map<string, Entry> {
+  const [batches, setBatches] = useState<string[][]>([]);
+  const next = nextBatches(batches, uuids, AT_ONCE);
+  if (next !== batches) {
+    setBatches(next);
   }
-  return known;
+  return useBatches(next);
 }

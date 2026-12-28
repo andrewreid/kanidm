@@ -36,6 +36,10 @@ pub struct Health {
     /// Exact held assignments from that report, when available.
     #[serde(default)]
     pub held_ids: Option<BTreeSet<Uuid>>,
+    /// Those of `held_ids` that are linked to a User which the provider no longer has. Only the
+    /// writer sees that. Unknown if there are too many, or if an earlier version wrote the report.
+    #[serde(default)]
+    pub missing_ids: Option<BTreeSet<Uuid>>,
     /// Exact unlinked provider Users from its inventory, when available.
     #[serde(default)]
     pub unlinked: Option<Vec<UnlinkedAccount>>,
@@ -119,6 +123,7 @@ impl Health {
     pub fn clear_details(&mut self) {
         self.detail_revision = None;
         self.held_ids = None;
+        self.missing_ids = None;
         self.unlinked = None;
     }
 
@@ -456,6 +461,33 @@ mod tests {
         assert_eq!((health.held, health.unresolved), (2, 1));
         assert_eq!(health.detail_revision, None);
         assert_eq!(health.held_ids, None);
+        assert_eq!(health.missing_ids, None);
         assert_eq!(health.unlinked, None);
+    }
+
+    #[test]
+    fn an_earlier_version_reads_a_report_of_missing_users() {
+        /// The report before `missing_ids`.
+        #[derive(Deserialize)]
+        struct Earlier {
+            held: usize,
+            held_ids: Option<BTreeSet<Uuid>>,
+            failure: Option<Failure>,
+        }
+        let ids = BTreeSet::from([Uuid::new_v4()]);
+        let health = Health {
+            held: 1,
+            held_ids: Some(ids.clone()),
+            missing_ids: Some(ids.clone()),
+            ..Health::default()
+        };
+        let bytes = encode(&health).unwrap();
+        let (version, earlier): (u8, Earlier) = serde_cbor::from_slice(&bytes).unwrap();
+        assert_eq!((version, earlier.held), (FORMAT, 1));
+        assert_eq!((earlier.held_ids, earlier.failure), (Some(ids), None));
+
+        // The writer counts on this for its budget.
+        let many: BTreeSet<_> = (0..3_000).map(|_| Uuid::new_v4()).collect();
+        assert!(encode(&many).unwrap().len() <= 3_000 * 18);
     }
 }

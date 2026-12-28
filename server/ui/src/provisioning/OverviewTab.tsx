@@ -10,7 +10,14 @@ import { Detail } from "@/entry/DetailsCard";
 import { titleOf as entryTitle } from "@/entry/describe";
 import { CheckPersonDialog } from "./CheckPersonDialog";
 import { HeldCard } from "./HeldCard";
-import { canHaveAccounts, isActive, isStuck, sortedRules, type Trouble } from "./describe";
+import {
+  canHaveAccounts,
+  heldCount,
+  isActive,
+  isStuck,
+  sortedRules,
+  type Trouble,
+} from "./describe";
 import { useEntries } from "./queries";
 import type { DestinationActions } from "./rights";
 import { formatSeconds } from "./texts";
@@ -31,13 +38,15 @@ export function OverviewTab(props: Props) {
   if (!enabled) {
     return <Steps {...props} />;
   }
+  // The list can be newer than the number.
+  const isHeld = health && (health.held > 0 || heldCount(state.details, 0) > 0);
   const isUpToDate = !state.trouble && outstanding === 0 && health?.completed_at !== null;
   return (
     <>
       <TroubleAlert {...props} />
       <StatusCard {...props} />
-      {!isStuck(state.trouble) && !paused && health && (health.held > 0 || isUpToDate) && (
-        <HeldCard state={state} count={health.held} />
+      {!isStuck(state.trouble) && !paused && health && (isHeld || isUpToDate) && (
+        <HeldCard state={state} reported={health.held} />
       )}
     </>
   );

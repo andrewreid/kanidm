@@ -14,8 +14,8 @@ import {
 import { Button } from "@/components/ui/button";
 import { titleOf as entryTitle } from "@/entry/describe";
 import { EntryLink } from "./EntryLink";
-import { canOperate, groupHeld, heldAccounts, titleOf } from "./describe";
-import { useKnownEntries } from "./queries";
+import { canOperate, groupHeld, heldAccounts, heldCount, heldKeys, titleOf } from "./describe";
+import { useChangingEntries } from "./queries";
 import { useHeldTexts } from "./texts";
 import { useOperation, type DestinationState } from "./useActions";
 
@@ -40,18 +40,19 @@ interface ListProps {
 }
 
 /** The accounts that wait until somebody does something. */
-export function HeldCard({ state, count }: { state: DestinationState; count: number }) {
+export function HeldCard({ state, reported }: { state: DestinationState; reported: number }) {
   const { t, i18n } = useTranslation();
   const { details, status, app } = state;
   const textsOf = useHeldTexts(app);
   const accounts = heldAccounts(details);
+  const count = heldCount(details, reported);
   const hidden = typeof details?.held === "object" ? details.held.listed.hidden : 0;
   // Those of nobody here are a group without a problem.
   const groups =
     accounts.length > UNGROUPED
       ? groupHeld(accounts, ({ person, reason }) => (person ? (textsOf(reason)[0] ?? "") : ""))
       : [];
-  const names = useKnownEntries(
+  const names = useChangingEntries(
     groups.flatMap(({ accounts: members }) => peopleOf(members.slice(0, NAMED))),
   );
   const retry = useOperation(
@@ -123,6 +124,16 @@ export function HeldCard({ state, count }: { state: DestinationState; count: num
 
 const peopleOf = (accounts: HeldAccount[]) => accounts.flatMap(({ person }) => person ?? []);
 
+/**
+ * The ref of what is below the people of a group. It is removed once everybody is shown, which can
+ * happen while it has the focus because the group got smaller.
+ */
+const keepFocusInGroup = (more: HTMLDivElement) => () => {
+  if (more.contains(document.activeElement)) {
+    more.closest("li")?.querySelector("button")?.focus();
+  }
+};
+
 /** The people whose accounts have the same problem. */
 function HeldGroup({
   state,
@@ -179,7 +190,13 @@ function HeldGroup({
           <ul ref={list} aria-label={problem}>
             <HeldRows state={state} retry={retry} accounts={accounts.slice(0, limit)} isGrouped />
           </ul>
-          <MoreRows total={accounts.length} limit={limit} showMore={showMore} isNested />
+          <MoreRows
+            ref={keepFocusInGroup}
+            total={accounts.length}
+            limit={limit}
+            showMore={showMore}
+            isNested
+          />
         </div>
       )}
     </li>
@@ -198,11 +215,12 @@ function HeldRows({
   const { t } = useTranslation();
   const { status, app } = state;
   const textsOf = useHeldTexts(app);
-  const entries = useKnownEntries(peopleOf(accounts));
+  const entries = useChangingEntries(peopleOf(accounts));
+  const keys = heldKeys(accounts);
   const canRetry = canOperate(status) && (!state.isKnown || status.access.retry);
-  return accounts.map(({ assignment, person, rule, reason }) => {
+  return accounts.map(({ person, rule, reason }, index) => {
     if (!person) {
-      return <UnknownPeople key={assignment} app={app} count={1} />;
+      return <UnknownPeople key={keys[index]} app={app} count={1} />;
     }
     const entry = entries.get(person);
     const name = entry ? entryTitle(entry) : person;
@@ -211,7 +229,7 @@ function HeldRows({
     const ruleTitle = rule && titleOf({ ...status.rules?.[rule], uuid: rule });
     return (
       <Row
-        key={assignment}
+        key={keys[index]}
         className={isGrouped ? nestedStyle : ""}
         title={<EntryLink uuid={person} entry={entry} />}
         text={[

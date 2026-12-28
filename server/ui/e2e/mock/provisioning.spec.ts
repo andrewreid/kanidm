@@ -607,6 +607,80 @@ test.describe("overview", () => {
     await expect(show).toBeFocused();
   });
 
+  test("follows names that change or that the user may not see any more", async ({ page, api }) => {
+    const { entries, filters } = api.directory;
+    holdPeople(api, 3);
+    await page.goto(pathOf(MAIL));
+    const rows = main(page).getByRole("listitem");
+    await expect(rows).toContainText(["Held 0", "Held 1", "Held 2"]);
+    const uuid = person(1001, "", "").id;
+    const index = entries.findIndex((entry) => entry.id === uuid);
+    entries[index] = person(1001, "held1", "New Name");
+    await reload(page);
+    await expect(rows).toContainText(["Held 0", "New Name", "Held 2"]);
+    entries.splice(index, 1);
+    await reload(page);
+    await expect(rows).toContainText(["Held 0", uuid, "Held 2"]);
+    // The same request each time, for everybody.
+    const asked = filters.filter((filter) => filter.startsWith("uuid eq"));
+    expect(new Set(asked).size).toBe(1);
+    expect(asked.length).toBeLessThanOrEqual(3);
+  });
+
+  test("names people whose groups the user can't see, without their rules", async ({
+    page,
+    api,
+  }) => {
+    const mail = api.directory.provisioning.get("Mail");
+    holdPeople(api, 1);
+    // One person can have an account from each of two rules.
+    const uuid = person(1000, "", "").id;
+    mail.held = [1, 2].map(() => ({ person: uuid, rule: null, issues: null }));
+    mail.health!.held = 2;
+    await page.goto(pathOf(MAIL));
+    const text = "Held 0You can't see everything that this depends on, so the reason isn't shown.";
+    await expect(main(page).getByRole("listitem")).toHaveText([text, text]);
+    await expect(page.getByRole("button", { name: /^Update now/ })).toHaveCount(0);
+    await checkAccessibility(page);
+  });
+
+  test("counts the accounts that it lists, not those of another moment", async ({ page, api }) => {
+    const mail = api.directory.provisioning.get("Mail");
+    holdPeople(api, 2);
+    mail.hiddenHeld = 1;
+    mail.health!.held = 0;
+    await page.goto(pathOf(MAIL));
+    await expect(page.getByRole("heading", { name: "Needs attention 3" })).toBeVisible();
+    await expect(main(page).getByRole("listitem")).toHaveCount(2);
+    await expect(main(page)).not.toContainText("Every account is up to date.");
+    mail.held = [];
+    mail.hiddenHeld = 0;
+    mail.health!.held = 2;
+    await reload(page);
+    await expect(main(page)).toContainText("Nobody. Every account is up to date.");
+    await expect(page.getByRole("heading", { name: "Needs attention", exact: true })).toBeVisible();
+  });
+
+  test("keeps the focus in a group that gets smaller", async ({ page, api }) => {
+    const mail = api.directory.provisioning.get("Mail");
+    holdPeople(api, 12);
+    await page.goto(pathOf(MAIL));
+    await page.getByRole("button", { name: /^Show people/ }).click();
+    const more = button(page, "Show more");
+    await more.focus();
+    await expect(more).toBeFocused();
+    mail.held = mail.held.slice(0, 11);
+    mail.health!.held = 11;
+    await reload(page);
+    await expect(main(page)).toContainText("10 of 11");
+    await expect(more).toBeFocused();
+    mail.held = mail.held.slice(0, 9);
+    mail.health!.held = 9;
+    await reload(page);
+    await expect(more).toHaveCount(0);
+    await expect(page.getByRole("button", { name: /^Hide people/ })).toBeFocused();
+  });
+
   test("counts the people that the user can't see", async ({ page, api }) => {
     const mail = api.directory.provisioning.get("Mail");
     holdPeople(api, 1);
@@ -782,6 +856,12 @@ test.describe("overview", () => {
     await check("dave");
     await expect(dialog(page).getByRole("listitem")).toContainText(
       /turn .* back on.*Needs attention$/i,
+    );
+    // The saved account is suspended, but the application doesn't have it any more.
+    mail.held[0]!.issues = ["MissingLinkedUser"];
+    await check("dave");
+    await expect(dialog(page).getByRole("listitem")).toContainText(
+      /Staff\. [^.]*\. Their account was deleted in Mail\.Needs attention$/,
     );
     mail.held = [];
     mail.health = { ...HEALTHY(), completed_at: null };

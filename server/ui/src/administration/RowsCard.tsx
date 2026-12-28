@@ -67,11 +67,13 @@ export function useMore(step = STEP) {
 
 /** Shown below the rows for as long as there are more. */
 export function MoreRows({
+  ref,
   total,
   limit,
   showMore,
   isNested = false,
 }: {
+  ref?: Ref<HTMLDivElement>;
   total: number;
   /** Whether they belong to one row of a card. */
   isNested?: boolean;
@@ -80,6 +82,7 @@ export function MoreRows({
   return (
     total > limit && (
       <div
+        ref={ref}
         className={cn(
           "flex items-center justify-between gap-3 border-t px-5 py-3 max-md:px-4",
           isNested && nestedStyle,

@@ -648,6 +648,7 @@ async fn assignment_details_match_status_and_redact_protected_inputs(server: &Qu
         detail_revision: Some(config.revision),
         held: 3,
         held_ids: Some([uncertain, candidate, unknown].into()),
+        missing_ids: Some([].into()),
         unresolved: 1,
         unlinked: Some(vec![unlinked.clone()]),
         ..Health::default()
@@ -701,25 +702,25 @@ async fn assignment_details_match_status_and_redact_protected_inputs(server: &Qu
         })
     };
     let mut sam = HeldAccount {
-        assignment: uncertain,
+        assignment: Some(uncertain),
         person: Some(SAM),
         rule: Some(STAFF),
         reason: reason(Some(FailedAttempt::Unknown)),
     };
     let admin = HeldAccount {
-        assignment: candidate,
+        assignment: Some(candidate),
         person: Some(ADMIN),
         rule: Some(STAFF),
         reason: reason(None),
     };
     let nobody = HeldAccount {
-        assignment: unknown,
+        assignment: None,
         person: None,
         rule: None,
         reason: None,
     };
     let listed = |mut accounts: Vec<HeldAccount>, hidden| {
-        accounts.sort_by_key(|account| account.assignment);
+        accounts.sort_by_key(|account| (account.assignment.is_none(), account.assignment));
         HeldAccounts::Listed { accounts, hidden }
     };
     assert_eq!(

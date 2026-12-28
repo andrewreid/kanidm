@@ -5,9 +5,13 @@ import type { Status, Summary } from "../../src/api/scimOutbound.ts";
 import { expect, logins, returnToPage, test, uniqueName } from "./accounts.ts";
 import { button, enterUsername, expectSignedIn, field, heading, signIn, unlock } from "./pages.ts";
 
-// The last test lets every member of `idm_admins` manage destinations, so it can't run earlier.
 test.describe.configure({ mode: "serial" });
 test.use({ trace: "off" });
+// The last test lets every member of `idm_admins` manage destinations. If that stayed after a failure,
+// the first one would fail too when they are tried again.
+test.afterEach(({ administrator }) =>
+  administrator.removeFromGroup({ username: "idm_admins" }, "idm_scim_admins"),
+);
 
 const api = "/v1/scim_outbound";
 const headers = { Origin: CLIENT_ORIGIN, "Content-Type": "application/json" };

@@ -18,6 +18,12 @@ use crate::{
 #[cfg(test)]
 mod tests;
 
+#[cfg(test)]
+thread_local! {
+    /// How often this thread searched the whole directory for the people of assignments.
+    pub(crate) static CORRELATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Forgets that this host is an active writer. After an error it may still be one.
 pub type Invalidate = dyn Fn() -> Result<(), OperationError> + Send + Sync;
 
@@ -304,6 +310,8 @@ impl Snapshot {
         if wanted.is_empty() {
             return Ok(known);
         }
+        #[cfg(test)]
+        CORRELATIONS.with(|count| count.set(count.get() + 1));
         let people = tx.internal_search(filter_all!(f_or!([
             f_eq(Attribute::Class, EntryClass::Person.into()),
             f_eq(Attribute::Class, EntryClass::Recycled.into()),

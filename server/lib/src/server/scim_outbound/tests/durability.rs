@@ -1,7 +1,7 @@
 //! Removal must survive unresolved writes and only follow the assignment's own User.
 use super::fixture::Outage;
 use super::*;
-use kanidm_proto::scim_outbound::HeldAccounts;
+use kanidm_proto::scim_outbound::{HeldAccounts, HeldReason};
 
 #[qs_test]
 async fn uncertain_alias_update_does_not_block_observed_removal(server: &QueryServer) {
@@ -381,6 +381,17 @@ async fn settled_deletion_is_held_again_for_a_revived_person(server: &QueryServe
     for _ in 0..2 {
         lab.restart();
         assert_eq!(lab.pass().await[&STAFF_ID], issue(Issue::MissingLinkedUser));
+        // The saved User is suspended, but there is none that somebody could turn back on.
+        let HeldAccounts::Listed { accounts, hidden } = details(&lab).await.held else {
+            panic!("Expected a list");
+        };
+        assert_eq!((accounts.len(), hidden), (1, 0));
+        assert_eq!(accounts[0].person, Some(SAM));
+        let expected = HeldReason {
+            issues: vec![Issue::MissingLinkedUser],
+            ..HeldReason::default()
+        };
+        assert_eq!(accounts[0].reason, Some(expected));
     }
     lab.modify(STAFF_GROUP, m_purge(Attribute::Member)).await;
     assert_eq!(lab.pass().await[&STAFF_ID], Status::Settled);

@@ -62,6 +62,8 @@ const RECORD_ATTEMPTS: usize = 5;
 /// each encoded item, including CBOR keys and headers.
 const DETAIL_BYTES: usize = 64 * 1024;
 const HELD_ID_BYTES: usize = 32;
+/// The most that a UUID takes in the saved report.
+const UUID_BYTES: usize = 18;
 const UNLINKED_ACCOUNT_BYTES: usize = 128;
 
 /// Why nothing more was sent to a destination.

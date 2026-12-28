@@ -29,6 +29,23 @@ pub(super) fn failure(error: &ReadError) -> Option<FailureReason> {
     }
 }
 
+/// The held assignments whose User the provider no longer has. This list and that of all held
+/// assignments share one budget, so there is none if both don't fit.
+fn missing(held: &BTreeSet<Uuid>, assignments: &BTreeMap<Uuid, Status>) -> Option<BTreeSet<Uuid>> {
+    let missing: BTreeSet<_> = held
+        .iter()
+        .filter(|id| {
+            matches!(
+                assignments.get(id),
+                Some(Status::Held(Hold::Issues(issues)))
+                    if issues.contains(&Issue::MissingLinkedUser)
+            )
+        })
+        .copied()
+        .collect();
+    ((held.len() + missing.len()) * UUID_BYTES <= DETAIL_BYTES).then_some(missing)
+}
+
 impl Writer {
     /// Check the credential and connection with a read, even during a quarantine. This changes
     /// nothing at the provider.
@@ -192,6 +209,10 @@ impl Writer {
                 health.held_ids = ((!report.incomplete_read || !report.assignments.is_empty())
                     && health.held <= DETAIL_BYTES / HELD_ID_BYTES)
                     .then(|| held.collect());
+                health.missing_ids = health
+                    .held_ids
+                    .as_ref()
+                    .and_then(|held| missing(held, &report.assignments));
                 health.unlinked.clone_from(&report.unlinked);
                 if report.incomplete_addresses {
                     health.fail(FailureReason::IncompleteAddresses, &config, now);
@@ -206,5 +227,31 @@ impl Writer {
             tx.commit()?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_users_are_only_reported_if_they_fit() {
+        let most = DETAIL_BYTES / HELD_ID_BYTES;
+        for (count, expected) in [(0, true), (1, true), (1500, true), (most, false)] {
+            let mut assignments: BTreeMap<_, _> = (0..most)
+                .map(|index| {
+                    let hold = if index < count {
+                        Hold::Issues(vec![Issue::MissingLinkedUser])
+                    } else {
+                        Hold::PendingReinstatement
+                    };
+                    (Uuid::new_v4(), Status::Held(hold))
+                })
+                .collect();
+            let held = assignments.keys().copied().collect();
+            assignments.insert(Uuid::new_v4(), Status::Settled);
+            let found = missing(&held, &assignments);
+            assert_eq!(found.map(|ids| ids.len()), expected.then_some(count));
+        }
     }
 }

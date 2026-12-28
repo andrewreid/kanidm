@@ -102,6 +102,32 @@ export const isStuck = (trouble: Trouble | null): boolean =>
 export const heldAccounts = (details: Details | null | undefined): HeldAccount[] =>
   typeof details?.held === "object" ? details.held.listed.accounts : [];
 
+/**
+ * How many accounts need attention. The list and the number in the status come from two requests, so
+ * the number can be from another moment. The list also has to fit what is shown of it.
+ */
+export function heldCount(details: Details | null | undefined, reported: number): number {
+  if (typeof details?.held !== "object") {
+    return reported;
+  }
+  const { accounts, hidden } = details.held.listed;
+  return accounts.length + hidden;
+}
+
+/** A key for each account. Not all have an ID, and one person can have several. */
+export function heldKeys(accounts: HeldAccount[]): string[] {
+  const seen = new Map<string, number>();
+  return accounts.map(({ assignment, person }) => {
+    if (assignment) {
+      return assignment;
+    }
+    const owner = person ?? "nobody";
+    const number = seen.get(owner) ?? 0;
+    seen.set(owner, number + 1);
+    return `${owner} ${number}`;
+  });
+}
+
 /** The accounts with the same first problem, the most common one first. */
 export function groupHeld(
   accounts: HeldAccount[],
