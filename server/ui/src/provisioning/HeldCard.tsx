@@ -14,7 +14,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { titleOf as entryTitle } from "@/entry/describe";
 import { EntryLink } from "./EntryLink";
-import { canOperate, groupHeld, heldAccounts, heldCount, heldKeys, titleOf } from "./describe";
+import { canOperate, groupHeld, heldAccounts, heldCount, titleOf } from "./describe";
 import { useChangingEntries } from "./queries";
 import { useHeldTexts } from "./texts";
 import { useOperation, type DestinationState } from "./useActions";
@@ -216,11 +216,10 @@ function HeldRows({
   const { status, app } = state;
   const textsOf = useHeldTexts(app);
   const entries = useChangingEntries(peopleOf(accounts));
-  const keys = heldKeys(accounts);
   const canRetry = canOperate(status) && (!state.isKnown || status.access.retry);
-  return accounts.map(({ person, rule, reason }, index) => {
+  return accounts.map(({ assignment, person, rule, reason }, index) => {
     if (!person) {
-      return <UnknownPeople key={keys[index]} app={app} count={1} />;
+      return <UnknownPeople key={assignment ?? index} app={app} count={1} />;
     }
     const entry = entries.get(person);
     const name = entry ? entryTitle(entry) : person;
@@ -229,7 +228,7 @@ function HeldRows({
     const ruleTitle = rule && titleOf({ ...status.rules?.[rule], uuid: rule });
     return (
       <Row
-        key={keys[index]}
+        key={assignment}
         className={isGrouped ? nestedStyle : ""}
         title={<EntryLink uuid={person} entry={entry} />}
         text={[

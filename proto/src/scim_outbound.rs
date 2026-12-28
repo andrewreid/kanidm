@@ -550,10 +550,9 @@ pub enum HeldAccounts {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HeldAccount {
-    /// This and `rule` say which groups the person is in, so they are omitted unless the caller sees
-    /// that. If nobody has the account, this is only there after a confirmed removal.
+    /// If nobody has the account, this is only there after a confirmed removal.
     pub assignment: Option<Uuid>,
-    /// Omitted if the directory has nobody with this account.
+    /// This and `rule` are omitted if the directory has nobody with this account.
     pub person: Option<Uuid>,
     pub rule: Option<Uuid>,
     /// Omitted unless the caller sees everything that it can disclose.
@@ -800,7 +799,7 @@ mod tests {
                         "issues": ["LoginConflict"], "pending_reinstatement": false,
                         "failed_attempt": { "refused": 409 } } },
                     { "assignment": assignment, "person": null, "rule": null, "reason": null },
-                    { "assignment": null, "person": person, "rule": null, "reason": null },
+                    { "assignment": null, "person": null, "rule": null, "reason": null },
                 ],
                 "hidden": 2,
             } },

@@ -36,8 +36,9 @@ pub struct Health {
     /// Exact held assignments from that report, when available.
     #[serde(default)]
     pub held_ids: Option<BTreeSet<Uuid>>,
-    /// Those of `held_ids` that are linked to a User which the provider no longer has. Only the
-    /// writer sees that. Unknown if there are too many, or if an earlier version wrote the report.
+    /// Those of `held_ids` that are linked to a User which the provider no longer has. Only a pass
+    /// with a complete inventory shows that. Unknown without one, after a retry or recovery, if there
+    /// are too many, or if an earlier version wrote the report.
     #[serde(default)]
     pub missing_ids: Option<BTreeSet<Uuid>>,
     /// Exact unlinked provider Users from its inventory, when available.
@@ -166,8 +167,10 @@ impl Health {
         }
     }
 
-    /// Let a generation create Users.
+    /// Let a generation create Users. If this ends a recovery, that found the state of all Users
+    /// again, so the report about missing ones is outdated.
     pub fn begin(&mut self, generation: Uuid) {
+        self.missing_ids = None;
         self.ready = Some(generation);
         self.drained = false;
         self.restored = false;

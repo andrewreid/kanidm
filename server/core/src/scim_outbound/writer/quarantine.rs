@@ -29,17 +29,23 @@ pub(super) fn failure(error: &ReadError) -> Option<FailureReason> {
     }
 }
 
-/// The held assignments whose User the provider no longer has. This list and that of all held
-/// assignments share one budget, so there is none if both don't fit.
-fn missing(held: &BTreeSet<Uuid>, assignments: &BTreeMap<Uuid, Status>) -> Option<BTreeSet<Uuid>> {
+/// The held assignments whose User the provider no longer has. Only a complete inventory shows that
+/// the others still have theirs. This list and that of all held assignments share one budget, so
+/// there is none if both don't fit.
+fn missing(held: &BTreeSet<Uuid>, report: &Report) -> Option<BTreeSet<Uuid>> {
+    if !report.complete {
+        return None;
+    }
     let missing: BTreeSet<_> = held
         .iter()
         .filter(|id| {
-            matches!(
-                assignments.get(id),
-                Some(Status::Held(Hold::Issues(issues)))
-                    if issues.contains(&Issue::MissingLinkedUser)
-            )
+            // It can also be deleted after the inventory was read.
+            report.missing.contains(id)
+                || matches!(
+                    report.assignments.get(id),
+                    Some(Status::Held(Hold::Issues(issues)))
+                        if issues.contains(&Issue::MissingLinkedUser)
+                )
         })
         .copied()
         .collect();
@@ -212,7 +218,7 @@ impl Writer {
                 health.missing_ids = health
                     .held_ids
                     .as_ref()
-                    .and_then(|held| missing(held, &report.assignments));
+                    .and_then(|held| missing(held, report));
                 health.unlinked.clone_from(&report.unlinked);
                 if report.incomplete_addresses {
                     health.fail(FailureReason::IncompleteAddresses, &config, now);
@@ -238,19 +244,15 @@ mod tests {
     fn missing_users_are_only_reported_if_they_fit() {
         let most = DETAIL_BYTES / HELD_ID_BYTES;
         for (count, expected) in [(0, true), (1, true), (1500, true), (most, false)] {
-            let mut assignments: BTreeMap<_, _> = (0..most)
-                .map(|index| {
-                    let hold = if index < count {
-                        Hold::Issues(vec![Issue::MissingLinkedUser])
-                    } else {
-                        Hold::PendingReinstatement
-                    };
-                    (Uuid::new_v4(), Status::Held(hold))
-                })
-                .collect();
-            let held = assignments.keys().copied().collect();
-            assignments.insert(Uuid::new_v4(), Status::Settled);
-            let found = missing(&held, &assignments);
+            let held: BTreeSet<_> = (0..most).map(|_| Uuid::new_v4()).collect();
+            let mut report = Report {
+                complete: true,
+                missing: held.iter().take(count).copied().collect(),
+                ..Report::default()
+            };
+            // A settled assignment isn't held.
+            report.missing.insert(Uuid::new_v4());
+            let found = missing(&held, &report);
             assert_eq!(found.map(|ids| ids.len()), expected.then_some(count));
         }
     }

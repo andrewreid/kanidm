@@ -452,7 +452,7 @@ it("tells hidden details from none", async () => {
     { ...loss, reason: { ...reason, failed_attempt: { refused: 409 } } },
     { ...loss, reason: { ...reason, failed_attempt: "unknown" } },
     { ...loss, person: null, rule: null, reason: null },
-    { ...loss, assignment: null, rule: null, reason: null },
+    { assignment: null, person: null, rule: null, reason: null },
   ];
   for (const details of [
     {

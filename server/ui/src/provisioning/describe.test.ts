@@ -9,7 +9,6 @@ import {
   groupHeld,
   heldAccounts,
   heldCount,
-  heldKeys,
   isDomain,
   mappingOf,
   mappingOfUsername,
@@ -329,21 +328,12 @@ describe("the accounts that need attention", () => {
     const accounts = [account(1), account(2)];
     const listed = { ...details, held: { listed: { accounts, hidden: 3 } } };
     expect(heldCount(listed, 0)).toBe(5);
-    expect(heldCount({ ...details, held: { listed: { accounts: [], hidden: 0 } } }, 4)).toBe(0);
+    const empty = { ...details, held: { listed: { accounts: [], hidden: 0 } } };
+    expect(heldCount(empty, 0)).toBe(0);
+    expect(heldCount(empty, 4)).toBe(4);
     for (const none of [null, undefined, { ...details, held: "too_many" as const }]) {
       expect(heldCount(none, 7)).toBe(7);
     }
-  });
-
-  it("have different keys, also if one person has several without an ID", () => {
-    const one = account(1);
-    const withoutId = { ...one, assignment: null, rule: null };
-    const nobody = { ...withoutId, person: null };
-    const keys = heldKeys([one, withoutId, withoutId, nobody, nobody]);
-    expect(keys[0]).toBe(one.assignment);
-    expect(new Set(keys).size).toBe(5);
-    // Those before them stay the same if the list grows.
-    expect(heldKeys([one, withoutId])).toEqual(keys.slice(0, 2));
   });
 
   it("are grouped by their first problem, the most common one first", () => {

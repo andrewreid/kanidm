@@ -1,7 +1,7 @@
 //! Removal must survive unresolved writes and only follow the assignment's own User.
 use super::fixture::Outage;
 use super::*;
-use kanidm_proto::scim_outbound::{HeldAccounts, HeldReason};
+use kanidm_proto::scim_outbound::{HeldAccounts, HeldReason, WriterBlock};
 
 #[qs_test]
 async fn uncertain_alias_update_does_not_block_observed_removal(server: &QueryServer) {
@@ -382,20 +382,70 @@ async fn settled_deletion_is_held_again_for_a_revived_person(server: &QueryServe
         lab.restart();
         assert_eq!(lab.pass().await[&STAFF_ID], issue(Issue::MissingLinkedUser));
         // The saved User is suspended, but there is none that somebody could turn back on.
-        let HeldAccounts::Listed { accounts, hidden } = details(&lab).await.held else {
-            panic!("Expected a list");
-        };
-        assert_eq!((accounts.len(), hidden), (1, 0));
-        assert_eq!(accounts[0].person, Some(SAM));
         let expected = HeldReason {
             issues: vec![Issue::MissingLinkedUser],
             ..HeldReason::default()
         };
-        assert_eq!(accounts[0].reason, Some(expected));
+        assert_eq!(reason(&lab).await, expected);
     }
     lab.modify(STAFF_GROUP, m_purge(Attribute::Member)).await;
     assert_eq!(lab.pass().await[&STAFF_ID], Status::Settled);
     assert_eq!((lab.forwarded("POST"), lab.forwarded("PATCH")), (1, 1));
+}
+
+/// The only reason in the details, for Sam, who qualifies again while the User is suspended.
+async fn reason(lab: &Lab) -> HeldReason {
+    let HeldAccounts::Listed { accounts, hidden } = details(lab).await.held else {
+        panic!("Expected a list");
+    };
+    assert_eq!((accounts.len(), hidden), (1, 0));
+    assert_eq!(accounts[0].person, Some(SAM));
+    accounts[0].reason.clone().unwrap()
+}
+
+async fn suspended_and_qualified(server: &QueryServer) -> Lab {
+    let (lab, _) = suspended(server).await;
+    lab.modify(STAFF_GROUP, m_pres(Attribute::Member, &Value::ReferN(SAM)))
+        .await;
+    let held = Status::Held(Hold::PendingReinstatement);
+    assert_eq!(lab.pass().await[&STAFF_ID], held);
+    assert!(reason(&lab).await.pending_reinstatement);
+    lab
+}
+
+/// Without a list of all Users, nothing shows that the suspended one still exists.
+#[qs_test]
+async fn an_incomplete_inventory_does_not_show_that_a_user_exists(server: &QueryServer) {
+    let lab = suspended_and_qualified(server).await;
+    lab.fixture.remove(&STAFF_ID.to_string());
+    lab.fixture
+        .set_behaviour(|behaviour| behaviour.list_fault = Some(ListFault::Malformed));
+    assert!(lab.writer.reconcile(DEST).await.incomplete_read);
+    let health = lab.health().await;
+    assert_eq!(health.held_ids, Some([STAFF_ID].into()));
+    assert_eq!(health.missing_ids, None);
+    assert_eq!(reason(&lab).await, HeldReason::default());
+}
+
+/// The retry finds out that the User is gone, so what the last pass knew doesn't count any more.
+#[qs_test]
+async fn a_retry_replaces_what_was_known_about_the_user(server: &QueryServer) {
+    let lab = suspended_and_qualified(server).await;
+    lab.fixture.remove(&STAFF_ID.to_string());
+    let actor = lab.operator().await;
+    let retry = Command::Retry {
+        revision: lab.status(&actor).await.revision,
+        person: SAM,
+        rule: STAFF,
+    };
+    assert!(matches!(
+        lab.administer(&actor, retry).await,
+        Ok(Reply::WriterBlocked(WriterBlock::Held))
+    ));
+    assert_eq!(lab.health().await.missing_ids, None);
+    assert_eq!(reason(&lab).await, HeldReason::default());
+    assert_eq!(lab.pass().await[&STAFF_ID], issue(Issue::MissingLinkedUser));
+    assert_eq!(reason(&lab).await.issues, [Issue::MissingLinkedUser]);
 }
 
 /// The backup shows the suspension, but not what the writer saw afterwards.
@@ -413,8 +463,10 @@ async fn restored_suspension_needs_recovery_before_a_deletion_is_settled(server:
     restore_backup(&mut lab, &backup).await;
     lab.designate_and_activate().await;
     assert_eq!(lab.pass().await[&STAFF_ID], issue(Issue::MissingLinkedUser));
+    assert_eq!(lab.health().await.missing_ids, Some([STAFF_ID].into()));
     let review = lab.writer.review_recovery(DEST).await.unwrap().unwrap();
     lab.writer.finish_recovery(DEST, &review).await.unwrap();
+    assert_eq!(lab.health().await.missing_ids, None);
     assert_eq!(lab.pass().await[&STAFF_ID], Status::Settled);
     assert_eq!(lab.row(STAFF_ID).await, Some(done));
 }

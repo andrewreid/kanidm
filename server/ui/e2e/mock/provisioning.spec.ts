@@ -627,23 +627,6 @@ test.describe("overview", () => {
     expect(asked.length).toBeLessThanOrEqual(3);
   });
 
-  test("names people whose groups the user can't see, without their rules", async ({
-    page,
-    api,
-  }) => {
-    const mail = api.directory.provisioning.get("Mail");
-    holdPeople(api, 1);
-    // One person can have an account from each of two rules.
-    const uuid = person(1000, "", "").id;
-    mail.held = [1, 2].map(() => ({ person: uuid, rule: null, issues: null }));
-    mail.health!.held = 2;
-    await page.goto(pathOf(MAIL));
-    const text = "Held 0You can't see everything that this depends on, so the reason isn't shown.";
-    await expect(main(page).getByRole("listitem")).toHaveText([text, text]);
-    await expect(page.getByRole("button", { name: /^Update now/ })).toHaveCount(0);
-    await checkAccessibility(page);
-  });
-
   test("counts the accounts that it lists, not those of another moment", async ({ page, api }) => {
     const mail = api.directory.provisioning.get("Mail");
     holdPeople(api, 2);
@@ -657,8 +640,12 @@ test.describe("overview", () => {
     mail.hiddenHeld = 0;
     mail.health!.held = 2;
     await reload(page);
+    await expect(page.getByRole("heading", { name: "Needs attention 2" })).toBeVisible();
+    await expect(main(page).getByRole("listitem")).toHaveCount(0);
+    await expect(main(page)).not.toContainText("Every account is up to date.");
+    mail.health!.held = 0;
+    await reload(page);
     await expect(main(page)).toContainText("Nobody. Every account is up to date.");
-    await expect(page.getByRole("heading", { name: "Needs attention", exact: true })).toBeVisible();
   });
 
   test("keeps the focus in a group that gets smaller", async ({ page, api }) => {

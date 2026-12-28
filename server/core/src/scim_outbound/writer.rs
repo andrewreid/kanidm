@@ -169,6 +169,8 @@ pub struct Report {
     /// How many Users carry an assignment's identifier without a link to it.
     pub unresolved: usize,
     unlinked: Option<Vec<UnlinkedAccount>>,
+    /// The assignments whose linked User isn't in the inventory.
+    missing: BTreeSet<Uuid>,
     /// A read failed without establishing a destination-wide failure.
     pub incomplete_read: bool,
     /// Managed alias mode requires address evidence the provider did not supply.
@@ -180,6 +182,16 @@ pub struct Report {
 impl Report {
     fn observe_inventory(&mut self, snapshot: &Snapshot, inventory: &[User]) {
         self.complete = true;
+        let users: BTreeSet<_> = inventory.iter().map(|user| user.id.as_str()).collect();
+        self.missing = snapshot
+            .assignments
+            .iter()
+            .filter(|(_, row)| {
+                row.link()
+                    .is_some_and(|link| !users.contains(link.provider_id))
+            })
+            .map(|(id, _)| *id)
+            .collect();
         let mut remaining = Some(DETAIL_BYTES);
         let mut unlinked = Vec::new();
         for (external_id, user) in snapshot.unresolved(inventory) {

@@ -409,14 +409,13 @@ section has its own access checks, so what one of them withholds does not affect
 `held` is one of these:
 
 - `{"listed":{"accounts":[…],"hidden":2}}` has every held account that the caller may identify, and the number of the
-  others. The caller may identify a person if they see that person's entry, with its class and UUID. Nothing else is
-  disclosed about the others, not even their assignment IDs. `rule` says which groups a person is in, and the assignment
-  ID is made from the rule. Both are null unless the caller also sees the person's memberships and validity. Rows
-  without an assignment ID come last, as their place would narrow it down. An account that belongs to nobody in the
-  directory has null for `person` and `rule`, and needs configuration authority. It only has an assignment ID after a
-  confirmed removal, because somebody who knows the earlier UUID could match it. A locked session shows the same as an
-  unlocked one, except that a rule with a deleted source is only visible while the session is unlocked, and `details` is
-  null until then.
+  others. The caller may identify a person if they see that person's class, UUID, memberships and validity. Less is not
+  enough, because having an account can already tell that somebody is in the group of a rule. Nothing else is disclosed
+  about the others, not even their assignment IDs. An account that belongs to nobody in the directory has null for
+  `person` and `rule`, and needs configuration authority. It only has an assignment ID after a confirmed removal,
+  because somebody who knows the earlier UUID could match it. Rows without an assignment ID come last, as their place
+  would narrow it down. A locked session shows the same as an unlocked one, except that a rule with a deleted source is
+  only visible while the session is unlocked, and `details` is null until then.
 - `"not_reported"` means that the writer has not reported since the configuration changed, or that its report does not
   match the count.
 - `"too_many"` means that the writer only recorded the count. It records up to 2,048 held accounts.
@@ -433,9 +432,10 @@ that are linked to its `provider_id`.
 The records keep the last state of a User that was deleted at the provider, which can be suspended. The writer's report
 therefore also has the held assignments whose linked User is missing. They have the issue `MissingLinkedUser` and never
 `pending_reinstatement`, because there is nothing to turn back on. This is an optional field of the saved health record,
-so the format stays the same. A report without it, from an earlier version or with too many entries, does not show
-whether the User exists. Both are left out then. An earlier version ignores the field, and drops it when it saves its
-own report.
+so the format stays the same. The writer only reports it after a pass with a complete inventory and no failed reads,
+because nothing else shows that the other Users still exist. A retry or a finished recovery drops it until the next such
+pass. A report without it, also from an earlier version or with too many entries, does not show whether the User exists.
+Both are left out then. An earlier version ignores the field, and drops it when it saves its own report.
 
 `held` and `unresolved` require saved evidence for the current revision and the matching health count. Replicated writer
 evidence has a separate 64 KiB budget for each section. An incomplete inventory also withholds unlinked detail. An empty

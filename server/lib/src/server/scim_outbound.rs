@@ -265,6 +265,14 @@ impl Snapshot {
                 changed = true;
             }
         }
+        if changed && self.health.missing_ids.is_some() {
+            // One of these Users can be in it.
+            Health {
+                missing_ids: None,
+                ..self.health.clone()
+            }
+            .save(tx, self.config.id)?;
+        }
         Ok(changed)
     }
 

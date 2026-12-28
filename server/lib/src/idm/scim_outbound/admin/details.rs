@@ -8,11 +8,11 @@ use kanidm_proto::scim_outbound::{
 };
 
 /// How much of a person the caller sees in the directory. Each has all of those before it.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Sight {
+    /// Not enough to say who an account belongs to. Having one can already tell that somebody is in
+    /// the group of a rule.
     Hidden,
-    /// Only that the person exists, which is enough to say who an account belongs to.
-    Entry,
     /// Which groups the person is in, and so which rules give them an account.
     Scope,
     /// Everything that derived assignment state can disclose, such as eligibility and the values
@@ -43,7 +43,7 @@ impl Viewer<'_> {
         self.people.extend(wanted.into_iter().map(|person| {
             let sight = match found.get(&person) {
                 None => Sight::Hidden,
-                Some(access) if !review::scope_visible(access) => Sight::Entry,
+                Some(access) if !review::scope_visible(access) => Sight::Hidden,
                 Some(access)
                     if rules
                         .values()
@@ -74,7 +74,7 @@ impl Viewer<'_> {
         self.target.config.rules.contains_key(&rule)
             && match self.sight(person) {
                 Sight::Inputs => true,
-                Sight::Entry | Sight::Scope => false,
+                Sight::Scope => false,
                 Sight::Hidden => {
                     configure
                         && row.is_some_and(|row| {
@@ -339,28 +339,21 @@ impl Target {
         let mut hidden = 0;
         for &assignment in ids {
             let subject = evidence.subject(&assignment);
-            let sight = subject.map_or(Sight::Hidden, |(person, _)| viewer.sight(person));
+            let is_nobody = subject.is_none_or(|(person, _)| snapshot.is_purged(&person));
             let account = match subject {
-                // The assignment ID is made from the rule, so it tells as much.
-                Some((person, rule)) if sight != Sight::Hidden => HeldAccount {
-                    assignment: (sight >= Sight::Scope).then_some(assignment),
+                Some((person, rule)) if viewer.sight(person) != Sight::Hidden => HeldAccount {
+                    assignment: Some(assignment),
                     person: Some(person),
-                    rule: (sight >= Sight::Scope).then_some(rule),
+                    rule: Some(rule),
                     reason: None,
                 },
                 // Only this right shows an account of nobody in the directory.
-                Some((person, _)) if configure && snapshot.is_purged(&person) => HeldAccount {
+                _ if configure && is_nobody => HeldAccount {
                     assignment: snapshot
                         .assignments
                         .get(&assignment)
                         .is_some_and(|row| self.is_removed(tx, row))
                         .then_some(assignment),
-                    person: None,
-                    rule: None,
-                    reason: None,
-                },
-                None if configure => HeldAccount {
-                    assignment: None,
                     person: None,
                     rule: None,
                     reason: None,
@@ -376,13 +369,7 @@ impl Target {
             self.explain_held(tx, viewer, evidence, &mut accounts, configure)?;
         }
         // Their place among the others would narrow down an ID that is left out.
-        accounts.sort_by_key(|account| {
-            (
-                account.assignment.is_none(),
-                account.assignment,
-                account.person,
-            )
-        });
+        accounts.sort_by_key(|account| account.assignment.is_none());
         Ok(HeldAccounts::Listed { accounts, hidden })
     }
 

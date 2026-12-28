@@ -54,7 +54,7 @@ export interface MockDestination {
   /** The people whose accounts wait for somebody. */
   held: {
     person: string | null;
-    /** Null if nobody has the account, or if the user can't see the groups of the person. */
+    /** Null if nobody has the account. */
     rule: string | null;
     /** Null if the user can't see everything that it depends on. */
     issues: string[] | null;

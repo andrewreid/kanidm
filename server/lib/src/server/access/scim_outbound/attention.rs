@@ -307,63 +307,19 @@ async fn reasons_need_everything_that_they_disclose(server: &QueryServer) {
     assert_eq!(hidden, 1);
     assert_eq!(reason(&accounts, SAM), Some(HeldReason::default()));
 
-    // The entry says who it is, but not what the rules or the eligibility depend on. The rule, and
-    // the ID that is made from it, would tell that Sam is in the group.
-    for (read, sees_scope) in [
-        (READ.replace("displayname", ""), true),
-        (READ.replace("memberof", ""), false),
-    ] {
-        hide(&mut tx, &[HIDDEN], &read);
-        let expected = HeldAccount {
-            assignment: sees_scope.then_some(id(SAM)),
-            person: Some(SAM),
-            rule: sees_scope.then_some(STAFF),
-            reason: None,
-        };
-        assert_eq!(
-            listed(&mut tx, &actor, config.id),
-            (vec![expected], 1),
-            "{read}"
-        );
-    }
-    let shown = details(&mut tx, &actor, config.id).unwrap();
-    let reply = serde_json::to_string(&shown).unwrap();
-    assert!(!reply.contains(&id(SAM).to_string()) && !reply.contains(&STAFF.to_string()));
-}
-
-/// The order of the accounts would otherwise narrow down which rule an omitted ID is made from.
-#[qs_test]
-async fn accounts_without_an_id_come_last(server: &QueryServer) {
-    let mut tx = server.write(duration_from_epoch_now()).await.unwrap();
-    let (actor, config) = staffed(&mut tx);
-    let id = |person| assignment_id(config.id, person, STAFF);
-    let people = [SAM, ROBIN, HIDDEN];
-    report(&mut tx, &config, &people.map(id));
-    for limited in people {
-        let only = PartialValue::Uuid(limited);
-        tx.accesscontrols
-            .update_search(vec![
-                AccessControlSearch::from_raw(
-                    "view others",
-                    Uuid::new_v4(),
-                    ADMINS,
-                    filter_valid!(f_andnot(f_eq(Attribute::Uuid, only.clone()))),
-                    READ,
-                ),
-                AccessControlSearch::from_raw(
-                    "view one entry",
-                    Uuid::new_v4(),
-                    ADMINS,
-                    filter_valid!(f_eq(Attribute::Uuid, only)),
-                    "uuid class",
-                ),
-            ])
-            .unwrap();
-        let (accounts, hidden) = listed(&mut tx, &actor, config.id);
-        assert_eq!((accounts.len(), hidden), (3, 0));
-        assert_eq!(accounts[2].person, Some(limited));
-        assert_eq!((accounts[2].assignment, accounts[2].rule), (None, None));
-        assert!(accounts[0].assignment.unwrap() < accounts[1].assignment.unwrap());
+    // Whoever sees which groups Sam is in may know that Sam has an account, but not why it waits.
+    hide(&mut tx, &[HIDDEN], &READ.replace("displayname", ""));
+    let expected = HeldAccount {
+        assignment: Some(id(SAM)),
+        person: Some(SAM),
+        rule: Some(STAFF),
+        reason: None,
+    };
+    assert_eq!(listed(&mut tx, &actor, config.id), (vec![expected], 1));
+    // Without that, even being in the list would tell that Sam is in the only group with a rule.
+    for hidden in ["memberof", "account_expire", "account_valid_from"] {
+        hide(&mut tx, &[HIDDEN], &READ.replace(hidden, ""));
+        assert_eq!(listed(&mut tx, &actor, config.id), (vec![], 2), "{hidden}");
     }
 }
 
