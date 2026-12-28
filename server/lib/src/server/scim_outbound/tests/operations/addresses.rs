@@ -3,6 +3,7 @@
 
 use super::*;
 use client::{ObservedUser, ScimClient};
+use kanidm_proto::scim_outbound::AllowedDomainsChange;
 use serde_json::json;
 
 const LOGIN: &str = "sam@example.org";
@@ -214,6 +215,8 @@ async fn suspended_former_primary_is_only_a_contact_on_a_generic_provider(server
 async fn incompatible_routing_primary_holds_updates_but_allows_suspension(server: &QueryServer) {
     let lab = Lab::start(server, Behaviour::default()).await;
     lab.only_staff().await;
+    let alias = "alternate@example.org";
+    set_staff_alias(server, alias).await;
     assert_eq!(lab.pass().await[&STAFF_ID], Status::Settled);
     let staff_id = provider_id(&lab.row(STAFF_ID).await);
     let different_address = "different@example.org";
@@ -221,7 +224,10 @@ async fn incompatible_routing_primary_holds_updates_but_allows_suspension(server
         .set_local_primary_email(&staff_id, different_address);
     let client = direct(&lab);
     let before = client.get(&staff_id).await;
-    let expected_emails = json!([{"value": different_address, "primary": true}]);
+    let expected_emails = json!([
+        {"value": different_address, "primary": true},
+        {"value": alias}
+    ]);
     assert_eq!(before.body["emails"], expected_emails);
     let before = before.user.unwrap();
     assert_eq!(before.active, Some(true));
@@ -246,6 +252,7 @@ async fn incompatible_routing_primary_holds_updates_but_allows_suspension(server
     assert_eq!(provider_id(&staff), staff_id);
     assert_eq!(active(&staff), Some(false));
     assert!(!is_pending(&staff));
+    assert!(staff.unwrap().confirmed.unwrap().aliases.contains(alias));
     let after = client.get(&staff_id).await;
     assert_eq!(after.body["emails"], expected_emails);
     let after = after.user.unwrap();
@@ -355,4 +362,84 @@ async fn managed_alias_drift_waits_for_the_address_to_be_free(server: &QueryServ
         lab.row(STAFF_ID).await.unwrap().managed_aliases[&STAFF_GROUP],
         alias
     );
+}
+
+#[qs_test]
+async fn provider_alias_drift_blocks_allowed_domain_removal(server: &QueryServer) {
+    let domains = ["example.org", "consulting.example.org", "alias.example.org"];
+    let lab = Lab::configured(
+        server,
+        Behaviour {
+            domains: domains.map(str::to_owned).into(),
+            emails_are_aliases: true,
+            ..Behaviour::default()
+        },
+        routing_policy(&domains),
+        ["@example.org", "@consulting.example.org"],
+    )
+    .await;
+    lab.only_staff().await;
+    lab.designate_and_activate().await;
+    assert_eq!(lab.pass().await[&STAFF_ID], Status::Settled);
+    let before = lab.row(STAFF_ID).await;
+    let id = provider_id(&before);
+    let before = before.unwrap();
+    let actor = lab.operator().await;
+    let revision = lab.revision().await;
+    let change = AllowedDomainsChange {
+        revision,
+        allowed_domains: domains[..2].iter().map(|domain| (*domain).into()).collect(),
+    };
+    let preview = || async {
+        let mut tx = server.read().await.unwrap();
+        let reply = admin::query(
+            &mut tx,
+            &actor,
+            DEST,
+            Query::PreviewAllowedDomains(change.clone()),
+            duration_from_epoch_now(),
+        )
+        .unwrap();
+        let Reply::AllowedDomainsPreview(review) = reply else {
+            panic!("Expected an allowed domains review, got {reply:?}");
+        };
+        review
+    };
+
+    let original = preview().await;
+    assert!(original.blocked_removals.is_empty());
+    let alias = "external@alias.example.org";
+    lab.fixture.add_local_alias(&id, alias);
+    assert_eq!(lab.pass().await[&STAFF_ID], Status::Settled);
+    let observed = lab.row(STAFF_ID).await.unwrap();
+    assert!(observed.confirmed.unwrap().aliases.contains(alias));
+    assert_eq!(observed.managed_aliases, before.managed_aliases);
+    assert_eq!(observed.attempts, before.attempts);
+    assert_eq!(observed.completed_revision, before.completed_revision);
+    assert_eq!(
+        preview().await.blocked_removals,
+        BTreeSet::from([domains[2].into()])
+    );
+    assert!(matches!(
+        lab.administer(&actor, Command::ApplyAllowedDomains { review: original })
+            .await,
+        Err(OperationError::InvalidState)
+    ));
+    assert_eq!(lab.revision().await, revision);
+
+    let provider = direct(&lab);
+    let remove = json!([{"op": "remove", "path": format!(r#"emails[value eq "{alias}"]"#)}]);
+    assert!(!edit(&provider, &id, remove).await.aliases.contains(alias));
+    assert_eq!(lab.pass().await[&STAFF_ID], Status::Settled);
+    let review = preview().await;
+    assert!(review.blocked_removals.is_empty());
+    assert!(matches!(
+        lab.administer(&actor, Command::ApplyAllowedDomains { review })
+            .await,
+        Ok(Reply::Applied {
+            destination: DEST,
+            ..
+        })
+    ));
+    assert_eq!((lab.forwarded("POST"), lab.forwarded("PATCH")), (1, 0));
 }

@@ -30,13 +30,19 @@ export function ConnectionTab({
 }) {
   return (
     <>
-      <Details state={state} />
+      <Details state={state} actions={actions} />
       <Connection state={state} actions={actions} />
     </>
   );
 }
 
-function Details({ state: { status, app, isCurrent, isKnown } }: { state: DestinationState }) {
+function Details({
+  state: { status, app, isCurrent, isKnown },
+  actions: { isOffered, open },
+}: {
+  state: DestinationState;
+  actions: DestinationActions;
+}) {
   const { t } = useTranslation();
   const texts = usePolicyTexts();
   const { name, policy, destination } = status;
@@ -64,8 +70,21 @@ function Details({ state: { status, app, isCurrent, isKnown } }: { state: Destin
             {policy?.username_format === "email" && (
               <>
                 <Detail name={t("provisioning.allowedDomains")}>
-                  {domains.join(", ") ||
-                    (allowsNoDomain(policy) ? t("profile.none") : t("provisioning.allDomains"))}
+                  <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+                    <span>
+                      {domains.join(", ") ||
+                        (allowsNoDomain(policy) ? t("profile.none") : t("provisioning.allDomains"))}
+                    </span>
+                    {isOffered("setDomains") && (
+                      <Button
+                        variant="ghost"
+                        aria-label={t("provisioning.changeDomains")}
+                        onClick={() => open("setDomains")}
+                      >
+                        {t("actions.change")}
+                      </Button>
+                    )}
+                  </div>
                 </Detail>
                 <Detail name={t("provisioning.extra")}>
                   {texts.email_mode[policy.email_mode]}

@@ -16,6 +16,7 @@ const hasProblem = (problems: Problems) => Object.values(problems).some(Boolean)
 interface Props<Result> {
   title: string;
   description: string;
+  step?: string;
   /** What the main button does. */
   action: string;
   isDestructive?: boolean;

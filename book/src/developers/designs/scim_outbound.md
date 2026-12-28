@@ -324,7 +324,8 @@ proceed when the writer independently verifies the linked User's identity. In `c
 Enable the existing alias editors only when `status.policy?.email_mode === "managed_aliases"` and the active editing
 session, effective rule and routing rights, source permissions and retirement checks permit the operation. The server
 verifies the same decisions on mutation. The browser reads policy through status and preserves `null` when it is
-hidden. The browser asks for the policy when it creates a destination, and shows it as fixed afterwards.
+hidden. After creation, only the [allowed domains](#changing-allowed-domains) of an email login policy can change.
+The username format, email mode and per-person cap stay fixed.
 
 The server reads legacy forms in creation requests and stored destination records. `"Generic"` maps to
 `unrestricted`, `[]`, `contacts` and `false`. `{"Stalwart":{"domains":[...]}}` maps to `email`, those
@@ -337,6 +338,57 @@ legacy status from an older rehearsal daemon at the API boundary. Older clients 
 cannot read the canonical response. Upgrade admin clients and all servers before writing canonical destination
 records. Older servers cannot read these stored policies, including when a record reaches them through replication.
 The experimental API remains dormant at domain level 1.13.
+
+#### Changing allowed domains
+
+To add a domain at the same provider, first configure it there. In **Provisioning**, open the existing
+destination, choose **Connection** and change **Allowed domains**. Keep the current domains and add the
+new one. Review the changes before applying them. The destination keeps its UUID, endpoint, credential,
+writer designation, rules and account links. Its configuration revision changes.
+
+For example, suppose Staff already provisions `{name|lowercase}@example.org`. To give some people a second
+account, allow `consulting.example.org` and then create a Consulting rule with its own group and
+`{name|lowercase}@consulting.example.org`. Add only the people who need that account to the group. For a
+second address on Staff's existing account, configure a managed alias on Staff instead. Allowing a domain
+does not create a rule, grant membership or choose which account a mail client opens. Check the preview
+for existing mappings whose output would become eligible.
+
+Send the complete proposed set to `POST /v1/scim_outbound/{destination}/_query` using the current revision.
+
+```json
+{
+  "preview_allowed_domains": {
+    "revision": "00000000-0000-4000-8000-000000000003",
+    "allowed_domains": ["example.org", "consulting.example.org"]
+  }
+}
+```
+
+Check `allowed_domains_preview` for the previous and proposed domains, affected assignments and
+`blocked_removals`. For each affected assignment, check the issues and alias changes. For example, when
+a newly allowed domain unblocks a replacement alias, `possible_alias_removals` counts previously managed
+addresses the writer may remove after verifying the provider. In contact mode an empty list permits every
+valid email domain. Replacing it with an explicit list restricts logins. Managed aliases require at least
+one domain when saving a change.
+
+A removal cannot invalidate a live rule, even when its source group is empty. Linked accounts and retained
+address claims can block removal after a rule is retired. A [settled deletion](#deletion-at-the-provider-after-suspension)
+still retains the login reservation. Removing a domain is never a way to suspend accounts or release addresses.
+
+Widening the allowlist works before writer designation. To restrict it, designate a writer first, even
+for a new destination. Preview and apply on that replica. A matching recorded drain of the current writer
+also permits review on another replica. Resolve outstanding recovery, unknown provider accounts or incomplete routing evidence
+before tightening the list. A template that constructs the domain from a person attribute can still use
+a removed domain even when nobody currently qualifies. Use a fixed domain before changing such a rule
+from unrestricted contacts to a finite list.
+
+For an approved, unblocked change, post the destination UUID and `command.apply_allowed_domains.review` to
+`POST /v1/scim_outbound`. Echo the full preview object unchanged, including its opaque evidence. The server
+checks configuration and routing authority, checks the revision and recomputes the impact in the write
+transaction. If the review is stale, refresh and review again. Like a rule preview, this covers the local
+directory snapshot. Wait for replication after configuration changes or failover and avoid concurrent edits
+on different replicas. The preview uses the last recorded provider evidence. Reconcile first if someone
+edited addresses at the provider. The writer still checks provider state before provisioning.
 
 #### Assignment review and details
 
@@ -1579,8 +1631,11 @@ unresolved.
 
 ### Access to independent mailboxes
 
-After the single-account pilot, test separate sessions for independent accounts. Stalwart grants access to shared
-mailboxes.
+The [RC3 protocol pilot](scim_outbound_implementation.md#two-mailboxes-with-one-kanidm-subject) found that
+a single grant could reach either account through IMAP and SMTP OAUTHBEARER with per-domain directories.
+That configuration gives the grant access to both accounts. It cannot enforce independent consent or revocation.
+XOAUTH2 and JMAP continued to open the default account. Keep the following checks for independent sessions
+and test Stalwart folder sharing separately.
 
 #### Separate accounts in one mail client
 

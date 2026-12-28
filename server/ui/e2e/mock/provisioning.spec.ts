@@ -1936,6 +1936,213 @@ test("a change that fails is not made later", async ({ page, api }) => {
   expect(api.directory.provisioning.get("Mail").paused).toBe(false);
 });
 
+test.describe("allowed domains", () => {
+  const openEditor = async (page: Page) => {
+    await openTab(page, MAIL, "Connection");
+    await button(page, "Change allowed domains").click();
+  };
+  const review = async (page: Page, domains: string) => {
+    await field(page, "Allowed domains").fill(domains);
+    await inDialog(page, "Review changes").click();
+  };
+
+  test("reviews additions, removals and assignments before applying", async ({ page, api }) => {
+    const { provisioning } = api.directory;
+    const mail = provisioning.get("Mail");
+    const policy = { ...MANAGED, allowed_domains: ["example.com", "EXAMPLE.org", "old.test"] };
+    mail.policy = policy;
+    provisioning.domainAssignments = [
+      {
+        assignment: OLD_RULE,
+        person: CAROL.id,
+        rule: STAFF_RULE,
+        before_issues: [],
+        after_issues: [],
+        before_alias_additions: 0,
+        after_alias_additions: 1,
+        possible_alias_removals: 1,
+      },
+    ];
+    await openEditor(page);
+    await expect(field(page, "Allowed domains")).toBeFocused();
+    await expect(field(page, "Allowed domains")).toHaveValue("example.com, EXAMPLE.org, old.test");
+    await review(page, "");
+    await expect(dialog(page)).toContainText("Enter at least one domain.");
+    await review(page, "example.com, https://invalid.test/");
+    await expect(dialog(page)).toContainText("Enter domains such as example.com.");
+    await review(page, "example.org, example.com, OLD.TEST");
+    await expect(dialog(page)).toContainText("Enter a different list of domains.");
+    await review(page, "EXAMPLE.ORG, new.test, example.com, new.test");
+    const preview = dialog(page, "Review allowed domains");
+    await expect(preview).toContainText("Added domainsnew.test");
+    await expect(preview).toContainText("Removed domainsold.test");
+    await expect(preview).toContainText("1 affected assignment");
+    await expect(preview.getByRole("listitem")).toContainText("Carol Jones");
+    await expect(preview.getByRole("listitem")).toContainText("Rule Staff.");
+    await expect(preview.getByRole("listitem")).toContainText(
+      "Possible new aliases change from 0 to 1.",
+    );
+    await expect(preview.getByRole("listitem")).toContainText(
+      "1 previously managed alias may be removed after verification with Mail.",
+    );
+    await expect(inDialog(page, "Edit domains")).toBeFocused();
+    await checkAccessibility(page);
+    expect(commandsOf(api)).toEqual([]);
+    expect(mail.policy).toEqual(policy);
+    await inDialog(page, "Apply changes").click();
+    await expect(dialog(page)).toHaveCount(0);
+    await expect(button(page, "Change allowed domains")).toBeFocused();
+    await expect(main(page)).toContainText("Allowed domainsexample.com, example.org, new.test");
+    const change = {
+      revision: MAIL.revision,
+      allowed_domains: ["example.com", "example.org", "new.test"],
+    };
+    expect(provisioning.queries).toContainEqual({ preview_allowed_domains: change });
+    expect(commandsOf(api)).toEqual([
+      {
+        apply_allowed_domains: {
+          review: {
+            actor: ALICE.uuid,
+            destination: MAIL.destination,
+            change,
+            previous_domains: policy.allowed_domains,
+            blocked_removals: [],
+            assignments: provisioning.domainAssignments,
+            evidence: "synthetic-domain-review",
+          },
+        },
+      },
+    ]);
+    expect(mail.policy).toEqual({ ...policy, allowed_domains: change.allowed_domains });
+  });
+
+  test("shows removal blockers and lets the draft be edited again", async ({ page, api }) => {
+    api.directory.provisioning.blockedDomainRemovals = ["example.org"];
+    await openEditor(page);
+    await review(page, "example.com");
+    await expect(dialog(page, "Review allowed domains")).toContainText(
+      "Removed domainsexample.org",
+    );
+    await expect(dialog(page)).toContainText(
+      "These domains are still used by saved rules or registered addresses and must stay allowed. example.org",
+    );
+    await expect(inDialog(page, "Apply changes")).toHaveCount(0);
+    await inDialog(page, "Edit domains").click();
+    await expect(field(page, "Allowed domains")).toHaveValue("example.com");
+    await expect(field(page, "Allowed domains")).toBeFocused();
+    expect(commandsOf(api)).toEqual([]);
+    expect(api.directory.provisioning.get("Mail").policy).toEqual(MANAGED);
+  });
+
+  test("describes both changes to unrestricted email domains", async ({ page, api }) => {
+    const mail = api.directory.provisioning.get("Mail");
+    mail.policy = { ...MANAGED, email_mode: "contacts", allowed_domains: [] };
+    await openEditor(page);
+    await review(page, "example.com");
+    await expect(dialog(page)).toContainText(
+      "This replaces unrestricted email domains with the listed domains.",
+    );
+    await expect(dialog(page)).toContainText("No assignments are affected.");
+    await inDialog(page, "Apply changes").click();
+    await expect(dialog(page)).toHaveCount(0);
+    await button(page, "Change allowed domains").click();
+    await review(page, "");
+    await expect(dialog(page)).toContainText("This allows all email domains.");
+    expect(mail.policy).toMatchObject({ allowed_domains: ["example.com"] });
+  });
+
+  test("uses the effective permission and handles denied requests", async ({ page, api }) => {
+    const { provisioning } = api.directory;
+    provisioning.access.allowed_domains = false;
+    await openTab(page, MAIL, "Connection");
+    await expect(button(page, "Edit")).toBeVisible();
+    await expect(button(page, "Change allowed domains")).toHaveCount(0);
+    provisioning.access.allowed_domains = true;
+    await reload(page);
+    await button(page, "Change allowed domains").click();
+    provisioning.queryAnswers["preview_allowed_domains"] = json("accessdenied", 403);
+    await review(page, "example.com, example.org, new.test");
+    await expect(dialog(page)).toContainText(
+      "You don't have permission to review or change the allowed domains.",
+    );
+    await expect(inDialog(page, "Apply changes")).toHaveCount(0);
+    expect(commandsOf(api)).toEqual([]);
+    delete provisioning.queryAnswers["preview_allowed_domains"];
+    await inDialog(page, "Review changes").click();
+    await expect(inDialog(page, "Apply changes")).toBeEnabled();
+    provisioning.access.allowed_domains = false;
+    await inDialog(page, "Apply changes").click();
+    await expect(inDialog(page, "Apply changes")).toHaveCount(0);
+    await expect(dialog(page)).toContainText(
+      "You don't have permission to review or change the allowed domains.",
+    );
+    expect(commandsOf(api)).toHaveLength(1);
+    expect(provisioning.get("Mail").policy).toEqual(MANAGED);
+  });
+
+  test("explains where to check when the server cannot preview a restriction", async ({
+    page,
+    api,
+  }) => {
+    const { provisioning } = api.directory;
+    provisioning.get("Mail").policy = { ...MANAGED, email_mode: "contacts", allowed_domains: [] };
+    provisioning.queryAnswers["preview_allowed_domains"] = json("invalidstate", 409);
+    await openEditor(page);
+    await review(page, "example.com");
+    await expect(dialog(page)).toContainText(
+      "check the recovery status and use the designated server",
+    );
+    await expect(dialog(page)).toContainText("Check for rules with variables after the @ sign.");
+    await expect(inDialog(page, "Apply changes")).toHaveCount(0);
+    expect(commandsOf(api)).toEqual([]);
+  });
+
+  test("requires a fresh review when the impact changes", async ({ page, api }) => {
+    const { provisioning } = api.directory;
+    await openEditor(page);
+    await review(page, "example.com, example.org, new.test");
+    await expect(inDialog(page, "Apply changes")).toBeEnabled();
+    provisioning.domainAssignments = [
+      {
+        assignment: OLD_RULE,
+        person: CAROL.id,
+        rule: STAFF_RULE,
+        before_issues: [],
+        after_issues: [],
+        before_alias_additions: 0,
+        after_alias_additions: 1,
+        possible_alias_removals: 0,
+      },
+    ];
+    await inDialog(page, "Apply changes").click();
+    await expect(dialog(page)).toContainText("The destination or affected assignments changed.");
+    await expect(inDialog(page, "Apply changes")).toHaveCount(0);
+    expect(commandsOf(api)).toHaveLength(1);
+    expect(provisioning.get("Mail").policy).toEqual(MANAGED);
+    expect(provisioning.get("Mail").revision).toBe(MAIL.revision);
+  });
+
+  test("asks for confirmation again after editing is unlocked", async ({ page, api }) => {
+    await openEditor(page);
+    await review(page, "example.com, example.org, new.test");
+    await expect(inDialog(page, "Apply changes")).toBeEnabled();
+    api.lock();
+    await reload(page);
+    await expect(dialog(page)).toContainText("Editing has locked again.");
+    await inDialog(page, "Apply changes").click();
+    const unlocking = dialog(page, "Unlock editing");
+    await unlocking.getByLabel("Authenticator code").fill(CODE);
+    await unlocking.getByLabel("Password").fill(PASSWORD);
+    await unlocking.getByRole("button", { name: "Unlock", exact: true }).click();
+    await expect(unlocking).toHaveCount(0);
+    await expect(inDialog(page, "Apply changes")).toBeEnabled();
+    expect(commandsOf(api)).toEqual([]);
+    await inDialog(page, "Apply changes").click();
+    await expect(dialog(page)).toHaveCount(0);
+    expect(commandsOf(api)).toHaveLength(1);
+  });
+});
+
 test("a destination that is missing or hidden can't be told apart", async ({ page, api }) => {
   await page.goto("/ui/provisioning/nonsense");
   await expect(heading(page)).toHaveText("Destination not found");
@@ -1958,7 +2165,8 @@ test("a destination without a name or reports, that allows no domains", async ({
   await expect(heading(page)).toHaveText(older.destination);
   await expect(main(page)).toContainText("Last full checkNot yet");
   await tab(page, "Connection").click();
-  await expect(main(page)).toContainText("Allowed domainsNoneExtra addressesManaged here");
+  await expect(main(page)).toContainText("Allowed domainsNone");
+  await expect(main(page)).toContainText("Extra addressesManaged here");
   await page.goto(`${pathOf(older)}/rules/${STAFF_RULE}`);
   await button(page, "Edit").click();
   await button(page, "Save").click();

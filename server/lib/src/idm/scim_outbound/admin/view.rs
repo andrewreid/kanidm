@@ -126,6 +126,7 @@ impl Target {
         let reviewable = visibility != RuleVisibility::Hidden;
         let access = EffectiveAccess {
             configure: self.can(CONFIGURE),
+            allowed_domains: self.can_edit_allowed_domains(ident) && visibility.can_enable(),
             enable: self.can(CONFIGURE) && visibility.can_enable(),
             endpoint: self.can(CONFIGURE) && self.can(CREDENTIAL) && self.can(DESIGNATE),
             group: editable && self.can(RULES) && self.can(GROUP),

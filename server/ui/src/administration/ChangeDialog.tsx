@@ -9,6 +9,7 @@ import type { Change } from "@/entry/useChange";
 interface Props {
   title: string;
   description: string;
+  step?: string | undefined;
   /** What the main button does. */
   action: string;
   isDestructive?: boolean;
@@ -35,6 +36,7 @@ interface Props {
 export function ChangeDialog({
   title,
   description,
+  step,
   action,
   isDestructive = false,
   change: { isLocked, isPending },
@@ -68,7 +70,7 @@ export function ChangeDialog({
     );
   }
   return (
-    <PageDialog title={title} description={description} onClose={close}>
+    <PageDialog title={title} description={description} step={step} onClose={close}>
       {isLocked && isReady !== "never" ? <LockedNote>{t("entries.locked")}</LockedNote> : note}
       <form noValidate onSubmit={submit} className="flex flex-col gap-4">
         {children}

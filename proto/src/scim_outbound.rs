@@ -240,6 +240,45 @@ impl Review {
     }
 }
 
+/// Replace only the allowed domains of an existing destination's address policy.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AllowedDomainsChange {
+    pub revision: Uuid,
+    pub allowed_domains: BTreeSet<String>,
+}
+
+/// Local routing impact. The writer verifies provider state before taking action.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AllowedDomainsImpact {
+    pub assignment: Uuid,
+    pub person: Uuid,
+    pub rule: Uuid,
+    pub before_issues: Vec<Issue>,
+    pub after_issues: Vec<Issue>,
+    pub before_alias_additions: usize,
+    pub after_alias_additions: usize,
+    /// Writer-managed addresses absent from the proposed desired set. The provider still needs
+    /// to confirm the current account and aliases before any removal.
+    pub possible_alias_removals: usize,
+}
+
+/// Explicit acknowledgement of the local impact, bound to the caller and destination.
+/// The write transaction recomputes this review under current authority.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AllowedDomainsReview {
+    pub actor: Uuid,
+    pub destination: Uuid,
+    pub change: AllowedDomainsChange,
+    pub previous_domains: BTreeSet<String>,
+    pub blocked_removals: BTreeSet<String>,
+    pub assignments: Vec<AllowedDomainsImpact>,
+    /// Binds the participating local inputs even when the visible counts match.
+    pub evidence: String,
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Query {
@@ -247,6 +286,7 @@ pub enum Query {
     Details,
     Explain { person: Uuid },
     Preview(Proposal),
+    PreviewAllowedDomains(AllowedDomainsChange),
     PreviewEnable,
 }
 
@@ -289,6 +329,9 @@ pub enum Command {
     Apply {
         proposal: Proposal,
         confirmation: Option<Review>,
+    },
+    ApplyAllowedDomains {
+        review: AllowedDomainsReview,
     },
     /// Renew all approvals for this exact saved rule under current authority.
     /// Qualification paths and provider assignment identities stay unchanged.
@@ -358,6 +401,8 @@ pub enum Command {
 #[derive(Debug, Serialize, Deserialize)]
 pub struct EffectiveAccess {
     pub configure: bool,
+    #[serde(default)]
+    pub allowed_domains: bool,
     /// The saved-rule visibility/evidence needed for enable and recovery review.
     pub enable: bool,
     pub endpoint: bool,
@@ -623,6 +668,7 @@ pub enum Reply {
         review: Review,
         confirmation_required: bool,
     },
+    AllowedDomainsPreview(AllowedDomainsReview),
     Status(Box<Status>),
     /// Absence means the caller lacks sufficient visibility for a decision.
     Explanation(Option<Vec<Explanation>>),

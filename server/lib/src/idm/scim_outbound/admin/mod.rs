@@ -25,6 +25,7 @@ mod approval;
 pub(crate) use approval::{Inputs, Revalidation};
 pub mod catalog;
 mod details;
+mod domains;
 mod review;
 mod view;
 
@@ -270,6 +271,9 @@ pub fn query<'a>(
                 review,
             })
         }
+        Query::PreviewAllowedDomains(change) => target
+            .review_allowed_domains(tx, ident, change, now)
+            .map(Reply::AllowedDomainsPreview),
         Query::PreviewEnable => target.preview_enable(tx, ident, now),
     }
 }
@@ -451,6 +455,20 @@ pub fn mutate(
                     .unwrap_or(review.previous_threshold),
             )?;
             return Ok(applied(&next));
+        }
+        Command::ApplyAllowedDomains { review } => {
+            let current = target.review_allowed_domains(
+                tx,
+                ident,
+                review.change.clone(),
+                tx.get_curtime(),
+            )?;
+            if current != review || !current.blocked_removals.is_empty() {
+                return Err(OperationError::InvalidState);
+            }
+            security_info!(actor = %ident.get_uuid(), destination = %id,
+                           assignments = current.assignments.len(), "Outbound SCIM allowed domains reviewed");
+            Change::AllowedDomains(current.change.allowed_domains)
         }
         Command::Reapprove { revision, rule } => {
             target.revision(revision)?;

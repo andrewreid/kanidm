@@ -63,7 +63,7 @@ const AddressPolicy = v.pipe(
       (allowed_domains.length === 0 && email_mode === "contacts" && !one_per_person_per_domain),
   ),
 );
-/** How usernames and addresses work in the application. This never changes. */
+/** How usernames and addresses work in the application. */
 export type AddressPolicy = v.InferOutput<typeof AddressPolicy>;
 
 /**
@@ -99,6 +99,7 @@ const AddressPolicyReply = v.union([
 /** What the user can do. The server says that this is nothing until editing is unlocked. */
 const Access = v.object({
   configure: v.boolean(),
+  allowed_domains: v.optional(v.boolean()),
   enable: v.boolean(),
   endpoint: v.boolean(),
   group: v.boolean(),
@@ -241,6 +242,28 @@ const Review = v.strictObject({
   additions: v.optional(v.array(Assignment)),
   previous_threshold: Threshold,
 });
+const AllowedDomainsChange = v.strictObject({
+  revision: Id,
+  allowed_domains: v.array(v.string()),
+});
+const AllowedDomainsReview = v.strictObject({
+  actor: Id,
+  destination: Id,
+  change: AllowedDomainsChange,
+  previous_domains: v.array(v.string()),
+  blocked_removals: v.array(v.string()),
+  assignments: v.array(
+    v.strictObject({
+      ...Assignment.entries,
+      before_issues: v.array(Issue),
+      after_issues: v.array(Issue),
+      before_alias_additions: Count,
+      after_alias_additions: Count,
+      possible_alias_removals: Count,
+    }),
+  ),
+  evidence: v.pipe(v.string(), v.nonEmpty()),
+});
 export type Alias = v.InferOutput<typeof Alias>;
 export type Mapping = v.InferOutput<typeof Mapping>;
 export type Rule = v.InferOutput<typeof Rule>;
@@ -249,6 +272,7 @@ export type Status = v.InferOutput<typeof Status>;
 export type Explanation = v.InferOutput<typeof Explanation>;
 export type Proposal = v.InferOutput<typeof Proposal>;
 export type Review = v.InferOutput<typeof Review>;
+export type AllowedDomainsReview = v.InferOutput<typeof AllowedDomainsReview>;
 
 /** Every destination that the user can see. */
 export async function listDestinations(signal: AbortSignal): Promise<Summary[]> {
@@ -425,6 +449,31 @@ export function preview(status: Status, actor: string, rules: Record<string, Rul
   );
 }
 
+const domainSet = (domains: string[]) => JSON.stringify(domains.toSorted());
+
+/** What a list of allowed domains would change at a destination. */
+export function previewAllowedDomains(status: Status, actor: string, domains: string[]) {
+  const { destination, revision, policy } = status;
+  const body = { preview_allowed_domains: { revision, allowed_domains: domains } };
+  return request(
+    "POST",
+    queryPath(destination),
+    v.pipe(
+      v.strictObject({ allowed_domains_preview: AllowedDomainsReview }),
+      v.check(
+        ({ allowed_domains_preview: review }) =>
+          review.actor === actor &&
+          review.destination === destination &&
+          review.change.revision === revision &&
+          domainSet(review.change.allowed_domains) === domainSet(domains) &&
+          domainSet(review.previous_domains) === domainSet(policy?.allowed_domains ?? []),
+      ),
+      v.transform(({ allowed_domains_preview }): AllowedDomainsReview => allowed_domains_preview),
+    ),
+    { body },
+  );
+}
+
 /** All that this server found in the application. */
 const RecoveryReview = v.strictObject({
   destination: Id,
@@ -525,6 +574,7 @@ type Change =
   | { pause: { revision: string } }
   | { resume: { revision: string } }
   | { reapprove: { revision: string; rule: string } }
+  | { apply_allowed_domains: { review: AllowedDomainsReview } }
   | { apply: { proposal: Proposal; confirmation: Review } };
 
 /** Make a change, and return the revision that results. */
@@ -540,6 +590,12 @@ export async function change(status: Status, command: Change): Promise<string> {
 /** Save the rules of a review, exactly as the user has seen it. */
 export const applyReview = (status: Status, review: Review): Promise<string> =>
   change(status, { apply: { proposal: review.proposal, confirmation: review } });
+
+/** Save the reviewed domains and their effects together. */
+export const applyAllowedDomains = (
+  status: Status,
+  review: AllowedDomainsReview,
+): Promise<string> => change(status, { apply_allowed_domains: { review } });
 
 /** Save a rule in a way that ends no account. Another change needs `preview` and the user's consent. */
 export async function saveRule(
