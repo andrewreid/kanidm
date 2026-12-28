@@ -1,6 +1,7 @@
 import type { Page } from "@playwright/test";
 import { CLIENT_ORIGIN, LOCK_PORT } from "../../dev/settings.ts";
 import type { Status, Summary } from "../../src/api/scimOutbound.ts";
+import { randomUUID } from "node:crypto";
 import { expect, logins, test, uniqueName } from "./accounts.ts";
 import { button, field, heading, signIn, unlock } from "./pages.ts";
 
@@ -8,6 +9,8 @@ import { button, field, heading, signIn, unlock } from "./pages.ts";
 // says how. No application answers, so nobody gets an account.
 test.skip(process.env["SCIM_OUTBOUND_REHEARSAL"] !== "1", "Requires the rehearsal kanidmd");
 test.use({ trace: "off" });
+// Both tests change who can manage destinations.
+test.describe.configure({ mode: "default" });
 
 const api = "/v1/scim_outbound";
 const headers = { Origin: CLIENT_ORIGIN, "Content-Type": "application/json" };
@@ -226,4 +229,111 @@ test("members of idm_scim_admins can manage a destination, and others cannot", a
   expect(Object.values((await readStatus(page, destination)).rules ?? {})).toMatchObject([
     { name: "Staff", sources: [] },
   ]);
+});
+
+test("shows whose account needs attention, also while editing is locked", async ({
+  browser,
+  page,
+  accounts,
+  administrator: domainAdministrator,
+}) => {
+  const main = page.getByRole("main");
+  const createOperator = async () => {
+    const operator = await accounts.createWithPassword(uniqueName(), "Synthetic Operator");
+    await accounts.addToGroup(operator, "idm_people_admins");
+    await domainAdministrator.addToGroup(operator, "idm_scim_admins");
+    return operator;
+  };
+  const [approver, viewer] = [await createOperator(), await createOperator()];
+  const person = await accounts.create(uniqueName(), "Held Person");
+
+  const context = await browser.newContext({ ignoreHTTPSErrors: true, baseURL: CLIENT_ORIGIN });
+  const approving = await context.newPage();
+  await signIn(approving, approver);
+  const send = async (from: Page, destination: string | null, command: unknown) => {
+    const response = await from.request.post(api, {
+      headers,
+      data: JSON.stringify({ destination, command }),
+    });
+    expect(response.status(), await response.text()).toBe(200);
+    return response.json();
+  };
+  await approving.goto("/ui/provisioning");
+  await button(approving, "Unlock editing").click();
+  await unlock(approving, approver);
+  const {
+    applied: { destination },
+  } = await send(approving, null, {
+    create: {
+      name: "Attention",
+      endpoint: `https://127.0.0.1:${LOCK_PORT}/scim/v2`,
+      policy: POLICY,
+    },
+  });
+  const { uuid } = await (
+    await approving.request.get(`/scim/v1/Person/${person.username}`, { headers })
+  )
+    .json()
+    .then((entry: { id: string }) => ({ uuid: entry.id }));
+  const rule = randomUUID();
+  const revisionOf = async (from: Page) => (await readStatus(from, destination)).revision;
+  await send(approving, destination, {
+    apply: {
+      proposal: {
+        revision: await revisionOf(approving),
+        rules: {
+          [rule]: {
+            name: "Staff",
+            sources: [{ Person: uuid }],
+            primary: { Template: "{name}@example.com" },
+            display_name: true,
+            display_mapping: null,
+            display_ownership: "Authoritative",
+            aliases: {},
+            retired: false,
+          },
+        },
+        loss_threshold: null,
+      },
+      confirmation: null,
+    },
+  });
+  await send(approving, destination, {
+    set_credential: { revision: await revisionOf(approving), token: "synthetic-token" },
+  });
+  await approving.goto(`/ui/provisioning/${destination}`);
+  await button(approving, "Use this server").click();
+  const inDialog = (from: Page, name: string) =>
+    from.getByRole("dialog").getByRole("button", { name, exact: true });
+  await inDialog(approving, "Use this server").click();
+  await button(approving, "Turn on").click();
+  await inDialog(approving, "Turn on").click();
+  await button(approving, "Pause").click();
+  await inDialog(approving, "Pause").click();
+  await expect(button(approving, "Resume")).toBeVisible();
+
+  // Nobody approves the rule any more, which is known without an answer from the application.
+  await domainAdministrator.removeFromGroup(approver, "idm_scim_admins");
+  await context.close();
+  await signIn(page, viewer);
+  await page.goto(`/ui/provisioning/${destination}`);
+  await button(page, "Resume").click();
+  await unlock(page, viewer);
+  await inDialog(page, "Resume").click();
+  await expect
+    .poll(async () => (await readStatus(page, destination)).health?.held, { timeout: 30_000 })
+    .toBe(1);
+  const row = main.getByRole("listitem");
+  const text =
+    /^Held PersonRule Staff\. It isn't certain whether a rule covers them\..*Update now$/;
+  await page.reload();
+  await expect(page.getByRole("heading", { name: "Needs attention 1" })).toBeVisible();
+  await expect(row).toHaveText(text);
+
+  // A new session is locked.
+  await signOut(page);
+  await signIn(page, viewer);
+  await page.goto(`/ui/provisioning/${destination}`);
+  await expect(button(page, "Unlock editing")).toBeVisible();
+  await expect(row).toHaveText(text);
 });

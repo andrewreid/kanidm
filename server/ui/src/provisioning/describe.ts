@@ -3,6 +3,8 @@ import {
   allowsNoDomain,
   isChosen,
   type AddressPolicy,
+  type Details,
+  type HeldAccount,
   type Mapping,
   type Rule,
   type Source,
@@ -95,6 +97,20 @@ export const isStuck = (trouble: Trouble | null): boolean =>
   ["noServer", "stopped", "silent", "refused", "unreachable", "unavailable"].includes(
     trouble ?? "",
   );
+
+/** The accounts that need attention, as far as the user can see who they belong to. */
+export const heldAccounts = (details: Details | null | undefined): HeldAccount[] =>
+  typeof details?.held === "object" ? details.held.listed.accounts : [];
+
+/** The accounts with the same first problem, the most common one first. */
+export function groupHeld(
+  accounts: HeldAccount[],
+  problemOf: (account: HeldAccount) => string,
+): { problem: string; accounts: HeldAccount[] }[] {
+  return [...Map.groupBy(accounts, problemOf)]
+    .map(([problem, members]) => ({ problem, accounts: members }))
+    .toSorted((one, other) => other.accounts.length - one.accounts.length);
+}
 
 /** This server can test the token and check an account again. */
 export const canOperate = (status: Status): boolean =>

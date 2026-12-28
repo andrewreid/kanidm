@@ -10,17 +10,22 @@ import { Button } from "@/components/ui/button";
 export function CardHeader({
   title,
   description,
+  badge,
   children,
 }: {
   title: string;
   description: string;
+  badge?: ComponentProps<typeof Badge> | undefined;
   children?: ReactNode;
 }) {
   return (
     <div className="flex flex-wrap items-center justify-between gap-3 p-5">
       <div className="flex-[1_1_17.5rem]">
-        <h2 tabIndex={-1} className="text-lg font-semibold outline-none">
-          {title}
+        <h2
+          tabIndex={-1}
+          className="flex flex-wrap items-center gap-x-1.5 text-lg font-semibold outline-none"
+        >
+          {title} {badge && <Badge {...badge} />}
         </h2>
         <p className="max-w-[70ch] text-muted-foreground">{description}</p>
       </div>
@@ -42,15 +47,15 @@ export function AddButton({ children, onClick }: { children: string; onClick: ()
 export const STEP = 20;
 
 /** Shows the first few of many rows. */
-export function useMore() {
+export function useMore(step = STEP) {
   const list = useRef<HTMLUListElement>(null);
-  const [limit, setLimit] = useState(STEP);
+  const [limit, setLimit] = useState(step);
   return {
     list,
     limit,
-    reset: () => setLimit(STEP),
+    reset: () => setLimit(step),
     showMore: () => {
-      flushSync(() => setLimit(limit + STEP));
+      flushSync(() => setLimit(limit + step));
       // The button moves down, or is gone.
       const next = list.current?.children[limit];
       if (next instanceof HTMLElement) {
@@ -81,6 +86,7 @@ type MoreState = Pick<ReturnType<typeof useMore>, "limit" | "showMore">;
 export function RowsCard({
   title,
   description,
+  badge,
   button,
   none,
   list,
@@ -89,6 +95,7 @@ export function RowsCard({
 }: {
   title: string;
   description: string;
+  badge?: ComponentProps<typeof Badge> | undefined;
   button: ReactNode;
   /** Shown in place of the rows if there are none. */
   none: string | false;
@@ -99,7 +106,7 @@ export function RowsCard({
 }) {
   return (
     <Card className="overflow-hidden p-0">
-      <CardHeader title={title} description={description}>
+      <CardHeader title={title} description={description} badge={badge}>
         {button}
       </CardHeader>
       {none ? (
@@ -118,7 +125,8 @@ export function RowsCard({
  */
 export const keepFocus = (row: HTMLLIElement) => () => {
   if (row.contains(document.activeElement)) {
-    row.closest("ul")?.parentElement?.querySelector("h2")?.focus();
+    // The rows of a group are in a list of their own.
+    row.closest(":has(h2)")?.querySelector("h2")?.focus();
   }
 };
 

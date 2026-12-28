@@ -102,6 +102,17 @@ async function reload(page: Page) {
   await page.evaluate(returnToPage);
 }
 
+/** These people wait for somebody, for no known reason. */
+function holdPeople({ directory: { entries, provisioning } }: MockApi, count: number) {
+  const people = Array.from({ length: count }, (_, number) =>
+    person(1000 + number, `held${number}`, `Held ${number}`),
+  );
+  entries.push(...people);
+  const mail = provisioning.get("Mail");
+  mail.held = people.map((one) => ({ person: one.id, rule: STAFF_RULE, issues: [] }));
+  mail.health!.held = count;
+}
+
 const commandsOf = ({ directory: { provisioning } }: MockApi) => provisioning.commands;
 
 test.describe("list", () => {
@@ -503,27 +514,136 @@ test.describe("overview", () => {
     await expect(dialog(page).getByRole("listitem")).toContainText(/^Dave SmithRule Staff\./);
   });
 
-  test("asks about a few of them at a time", async ({ page, api }) => {
-    const mail = api.directory.provisioning.get("Mail");
-    const people = Array.from({ length: 25 }, (_, number) =>
-      person(100 + number, `held${number}`, `Held ${number}`),
-    );
-    api.directory.entries.push(...people);
-    mail.held = people.map(({ id }) => ({ person: id, rule: STAFF_RULE, issues: [] }));
-    mail.health!.held = people.length;
+  test("shows a few accounts one by one", async ({ page, api }) => {
+    const { filters, provisioning } = api.directory;
+    const mail = provisioning.get("Mail");
+    holdPeople(api, 5);
+    mail.held[0]!.failed = { refused: 409 };
+    mail.held[1]!.failed = "unknown";
+    mail.held[2]!.issues = ["MissingName", "MissingDisplayName"];
+    mail.held[3]!.issues = null;
     await page.goto(pathOf(MAIL));
+    await expect(page.getByRole("heading", { name: "Needs attention 5" })).toBeVisible();
     const rows = main(page).getByRole("listitem");
-    await expect(rows).toHaveCount(20);
-    await expect(main(page)).toContainText("20 of 25");
-    const asked = () =>
-      api.directory.provisioning.queries.filter(
-        (query) => typeof query === "object" && query !== null && "explain" in query,
-      );
-    await expect.poll(() => asked().length).toBe(20);
-    await button(page, "Show more").click();
-    await expect(rows).toHaveCount(25);
-    await expect(rows.nth(20)).toBeFocused();
+    await expect(rows).toHaveCount(5);
+    for (const [index, text] of [
+      "Mail refused the last change with status 409.",
+      "It isn't certain whether Mail made the last change. Check the account there.",
+      "They have no username. They have no display name.",
+      "You can't see everything that this depends on, so the reason isn't shown.",
+      "Mail didn't accept the account, or something there needs a check.",
+    ].entries()) {
+      await expect(rows.nth(index)).toHaveText(`Held ${index}Rule Staff. ${text}Update now`);
+    }
     await expect(button(page, "Show more")).toHaveCount(0);
+    await checkAccessibility(page);
+    // One request has all the names, and the reasons came with the list.
+    expect(filters.filter((filter) => filter.startsWith("uuid eq"))).toHaveLength(1);
+    expect(new Set(provisioning.queries)).toEqual(new Set(["status", "details"]));
+  });
+
+  test("groups 500 accounts, and only loads the names that it shows", async ({ page, api }) => {
+    const { filters, provisioning } = api.directory;
+    const mail = provisioning.get("Mail");
+    holdPeople(api, 500);
+    for (const [index, held] of mail.held.entries()) {
+      held.issues = index < 300 ? ["UnknownScope"] : index < 498 ? ["LoginConflict"] : [];
+    }
+    mail.held[0]!.issues = ["UnknownScope", "MissingName"];
+    mail.held[499] = { person: null, rule: null, issues: [] };
+    await page.goto(pathOf(MAIL));
+    const groups = main(page).getByRole("listitem");
+    await expect(groups).toHaveText([
+      /^It isn't certain whether a rule covers them\..*Held 0, Held 1, Held 2 and 297 moreShow people$/,
+      /^Another rule or another account.*Held 300, Held 301, Held 302 and 195 moreShow people$/,
+      /^Mail didn't accept the account.*Held 498Show people$/,
+      "Somebody who isn't here any moreLook for their account in Mail.",
+    ]);
+    const asked = () => filters.filter((filter) => filter.startsWith("uuid eq"));
+    expect(asked()).toHaveLength(1);
+    await checkAccessibility(page);
+
+    const scope = "It isn't certain whether a rule covers them. Approving the rule again can help.";
+    const show = button(page, `Show people: ${scope}`);
+    await expect(show).toHaveAttribute("aria-expanded", "false");
+    await show.press("Enter");
+    const rows = page.getByRole("list", { name: scope }).getByRole("listitem");
+    await expect(rows).toHaveCount(10);
+    await expect(rows.first()).toBeFocused();
+    await expect(rows.first()).toHaveText(
+      `Held 0Rule Staff. ${scope} They have no username.Update now`,
+    );
+    await expect(main(page)).toContainText("10 of 300");
+    await expect(rows.last()).toContainText("Held 9");
+    await checkAccessibility(page);
+    await button(page, "Show more").press("Enter");
+    await expect(rows).toHaveCount(20);
+    await expect(rows.nth(10)).toBeFocused();
+    await expect(rows.last()).toContainText("Held 19");
+    // Eight names fit in a request.
+    expect(asked().length).toBeLessThanOrEqual(6);
+    expect(new Set(provisioning.queries)).toEqual(new Set(["status", "details"]));
+
+    // Somebody who leaves the list takes no names with them, and the focus stays in the card.
+    await button(page, "Update now for Held 1, rule Staff").click();
+    await expect(toast(page, "Held 1 was checked again")).toBeVisible();
+    await expect(rows.nth(1)).toContainText("Held 2");
+    await expect(page.getByRole("heading", { name: "Needs attention 499" })).toBeFocused();
+    await button(page, `Hide people: ${scope}`).click();
+    await expect(rows).toHaveCount(0);
+    await expect(show).toBeFocused();
+  });
+
+  test("counts the people that the user can't see", async ({ page, api }) => {
+    const mail = api.directory.provisioning.get("Mail");
+    holdPeople(api, 1);
+    mail.hiddenHeld = 2;
+    mail.health!.held = 3;
+    await page.goto(pathOf(MAIL));
+    await expect(main(page).getByRole("listitem")).toHaveCount(1);
+    await expect(main(page)).toContainText(
+      "2 more accounts belong to people you can't see. Ask somebody who can see them in Kanidm.",
+    );
+    await checkAccessibility(page);
+    mail.hiddenHeld = 1;
+    mail.health!.held = 2;
+    await reload(page);
+    await expect(main(page)).toContainText(
+      "1 more account belongs to somebody you can't see. Ask somebody who can see them in Kanidm.",
+    );
+    mail.held = [];
+    mail.hiddenHeld = 3;
+    mail.health!.held = 3;
+    await reload(page);
+    await expect(main(page)).toContainText(
+      "3 accounts belong to people you can't see. Ask somebody who can see them in Kanidm.",
+    );
+    await expect(main(page).getByRole("listitem")).toHaveCount(0);
+  });
+
+  test("says why nobody is listed", async ({ page, api }) => {
+    const { provisioning } = api.directory;
+    const mail = provisioning.get("Mail");
+    mail.health!.held = 1;
+    mail.notListed = "not_reported";
+    await page.goto(pathOf(MAIL));
+    await expect(main(page)).toContainText(
+      "1 account. The settings changed after the last check, so its name appears after the next one.",
+    );
+    mail.health!.held = 12_000;
+    mail.notListed = "too_many";
+    await reload(page);
+    await expect(main(page)).toContainText(
+      "12,000 accounts. There are too many to list. They probably have the same cause, so check the connection and the rules first.",
+    );
+    await expect(page.getByRole("heading", { name: "Needs attention 12,000" })).toBeVisible();
+    await checkAccessibility(page);
+    mail.health!.held = 1;
+    provisioning.hasHidden = true;
+    await reload(page);
+    await expect(main(page)).toContainText(
+      "1 account. You need to see the rules of Mail to see who it belongs to.",
+    );
   });
 
   test("says that an account keeps its username", async ({ page, api }) => {
@@ -551,7 +671,7 @@ test.describe("overview", () => {
     );
   });
 
-  test("shows only numbers if the names are hidden or unknown", async ({ page, api }) => {
+  test("shows only numbers if the names are unknown", async ({ page, api }) => {
     const { provisioning } = api.directory;
     provisioning.get("Mail").health!.held = 2;
     provisioning.queryAnswers["details"] = json("invalidvaluestate", 400);
@@ -1779,6 +1899,18 @@ for (const colorScheme of ["light", "dark"] as const) {
     await checkAccessibility(page);
     await page.goto(RULE_PATH);
     await expect(link(page, "staff")).toBeVisible();
+    await checkAccessibility(page);
+  });
+
+  test(`shows who needs attention in the ${colorScheme} theme`, async ({ page, api }) => {
+    await page.emulateMedia({ colorScheme });
+    holdPeople(api, 12);
+    api.directory.provisioning.get("Mail").hiddenHeld = 2;
+    await page.goto(pathOf(MAIL));
+    await main(page)
+      .getByRole("button", { name: /^Show people/ })
+      .click();
+    await expect(main(page)).toContainText("10 of 12");
     await checkAccessibility(page);
   });
 }
