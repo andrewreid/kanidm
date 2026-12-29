@@ -290,6 +290,7 @@ pub struct AuthEventStepMech {
     pub mech: AuthMech,
 }
 
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug)]
 pub enum AuthEventStep {
     Init(AuthEventStepInit),
