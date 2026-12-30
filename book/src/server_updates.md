@@ -121,6 +121,22 @@ continue to work. Clients that ask for one resource, or for none, need no change
   same change. Use the command line tool of the same build as the server, and reload pages that were open during the
   upgrade.
 
+## 1.14 Pilot Patch Level 5
+
+Patch level 5 adds [ADFS compatibility](integrations/oauth2.md#adfs-compatibility) for OAuth2 clients at domain level
+1.14 (18). No client has it enabled after the upgrade, and existing clients, grants and tokens continue to work.
+
+Follow the steps for [patch level 4](#114-pilot-patch-level-4) to upgrade and roll back. Upgrade all replicas together,
+and keep replication paused until then. Don't rely on the server to refuse another patch level: release builds do so for
+changes but not for a full replication refresh, and development builds such as `1.13.0-dev` never do. The first start of
+each replica rebuilds the indexes, which can take a while for a large database. The first replica logs
+`Domain patch level has been raised to 5`. One that gets the patch level by replication first can start without this
+message, and only rebuilds the indexes.
+
+The upgrade gives the built-in OAuth2 administrators access to the attributes `oauth2_rs_adfs_compat` and
+`oauth2_rs_adfs_client_id`. They can then weaken a client, so check who is a member of `idm_oauth2_admins`. The built-in
+access control profile can't be changed.
+
 ## Docker Update Procedure
 
 Docker doesn't follow a "traditional" method of updates. Rather you remove the old version of the container and recreate
