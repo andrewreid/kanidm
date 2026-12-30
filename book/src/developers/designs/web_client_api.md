@@ -795,6 +795,22 @@ after the 15 minutes of a credential session. The client must not treat this as 
   address of the image, and requires the same access.
 - The `consent` step of [OAuth2 sign-in](#steps) gains `email`, so that the client can show the address itself.
 
+### Sessions
+
+| Endpoint                                            | Purpose                                   | New |
+| --------------------------------------------------- | ----------------------------------------- | --- |
+| `GET /v1/person/{id}/_oauth2_sessions`              | The OAuth2 clients that have access       |     |
+| `DELETE /v1/person/{id}/_oauth2_sessions/{session}` | End the access of one of them             | Yes |
+| `GET /v1/account/{id}/_user_auth_token`             | The login sessions, also those that ended |     |
+| `DELETE /v1/account/{id}/_user_auth_token/{token}`  | End a login session, and access from it   |     |
+
+- People can end their own sessions without elevation, because somebody who has lost a device should not be stopped by
+  it. Ending those of others needs elevation and the permission to remove `oauth2_session` of that person.
+- An OAuth2 session has `oauth_client_display_name` if the caller can see the client, and `authorised_at` if it can
+  outlive its login session. `expires` moves each time that the client renews its tokens. It is the time at which access
+  ends if the client doesn't do so again.
+- An expired login session can still be in the list, because a client needs it. It can't be used to log in.
+
 ## Slice 5: administration
 
 Administration is delivered in four parts. Each has its own contract, and its server half comes first:
@@ -1016,7 +1032,8 @@ A date with a time zone other than UTC is now stored in UTC, as dates from other
 - The server writes some claims itself, such as `name`. The client does not add claims with these names, because the
   token would contain them twice. The server gives the scopes `groups` and `ssh_publickeys` precedence over a claim with
   the same name.
-- A refresh token has to work for some time, so the client does not offer `0`.
+- A refresh token has to work for some time, so the client does not offer `0`. The same applies to the time for which a
+  client [keeps people signed in](../../integrations/oauth2.md#keeping-people-signed-in).
 - These stay in the command line tool: tags, which the web client does not use, RFC 9068 tokens, which are deprecated,
   and the device flow, which is only in development builds. The setting for strict redirect addresses has no effect.
 
@@ -1446,6 +1463,8 @@ Slice 5 requires tests for:
 - an entry of another type, one that the user can't see, and the classes of a new entry
 - filters that begin with a group or `not`, and deeply nested filters
 - the errors that no longer return `500`, and dates with another time zone
+- ending an OAuth2 session as its owner with editing locked, as an administrator, and as another person, confirming that
+  only the chosen one ends
 - creating a reset link with editing locked, and for an account whose credentials the user can't reset
 - API tokens: creating one as an administrator who doesn't manage the account and as a manager, using it, revoking it,
   and using it outside of the time in which the account is valid

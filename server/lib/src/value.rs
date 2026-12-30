@@ -1372,6 +1372,9 @@ pub struct OAuth2Session {
     /// The issue time in seconds of the refresh token that the current one replaced. Only the ADFS
     /// endpoints record it, for clients that refresh several times at once.
     pub rotated_from: Option<i64>,
+    /// When the person approved it. Only recorded if the client had a lifetime for grants at that
+    /// time, which lets this session outlive its parent.
+    pub authorised_at: Option<OffsetDateTime>,
 }
 
 /// One replica's last committed effective eligibility observation for a person and policy.

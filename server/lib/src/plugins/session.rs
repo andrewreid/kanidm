@@ -99,13 +99,27 @@ impl SessionConsistency {
                 entry.remove_avas(Attribute::UserAuthTokenSession, invalidate);
             }
 
-            // * If a UAT is past its expiry, remove it.
+            // * If a UAT is past its expiry, remove it. A grant that can outlive its session still needs
+            //   to know that nobody ended that one, so then the expired session stays as it is.
+            let needed: BTreeSet<Uuid> = entry
+                .get_ava_as_oauth2session_map(Attribute::OAuth2Session)
+                .into_iter()
+                .flat_map(|sessions| sessions.values())
+                .filter(|session| {
+                    session.authorised_at.is_some()
+                        && session.state.expires().is_some_and(|exp| exp > curtime_odt)
+                })
+                .filter_map(|session| session.parent)
+                .collect();
+
             let expired: Option<BTreeSet<_>> = entry.get_ava_as_session_map(Attribute::UserAuthTokenSession)
                 .map(|sessions| {
                     sessions.iter().filter_map(|(session_id, session)| {
                         trace!(?session_id, ?session);
                         match &session.state {
-                            SessionState::ExpiresAt(exp) if exp <= &curtime_odt => {
+                            SessionState::ExpiresAt(exp)
+                                if exp <= &curtime_odt && !needed.contains(session_id) =>
+                            {
                                 info!(%session_id, "Removing expired auth session");
                                 Some(PartialValue::Refer(*session_id))
                             }
@@ -427,6 +441,7 @@ mod tests {
                         rs_uuid,
                         dynamic: None,
                         rotated_from: None,
+                        authorised_at: None,
                     },
                 )
             ),
@@ -604,6 +619,7 @@ mod tests {
                         rs_uuid,
                         dynamic: None,
                         rotated_from: None,
+                        authorised_at: None,
                     },
                 )
             ),
@@ -768,6 +784,7 @@ mod tests {
                 rs_uuid,
                 dynamic: None,
                 rotated_from: None,
+                authorised_at: None,
             },
         );
 

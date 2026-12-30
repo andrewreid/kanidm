@@ -137,6 +137,21 @@ The upgrade gives the built-in OAuth2 administrators access to the attributes `o
 `oauth2_rs_adfs_client_id`. They can then weaken a client, so check who is a member of `idm_oauth2_admins`. The built-in
 access control profile can't be changed.
 
+## 1.14 Pilot Patch Level 6
+
+Patch level 6 lets the [access of an OAuth2 client](integrations/oauth2.md#keeping-people-signed-in) last longer than
+the login session, at domain level 1.14 (18). Nothing lasts longer after the upgrade, until an administrator sets a time
+for both the client and the account policy.
+
+Follow the steps for [patch level 4](#114-pilot-patch-level-4) to upgrade and roll back, and the notes about replicas
+for [patch level 5](#114-pilot-patch-level-5). The first replica logs `Domain patch level has been raised to 6`.
+
+The upgrade gives access to these attributes in the built-in profiles:
+
+- OAuth2 administrators can set `oauth2_grant_lifetime` of a client.
+- Account policy administrators can set `oauth2_grant_lifetime_limit` of a group.
+- People can end their own OAuth2 sessions. Before, they could only end the login session.
+
 ## Docker Update Procedure
 
 Docker doesn't follow a "traditional" method of updates. Rather you remove the old version of the container and recreate

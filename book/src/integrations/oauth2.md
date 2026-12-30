@@ -682,15 +682,70 @@ that the audience is its own resource, and that the scope has the permission for
 [introspect](https://datatracker.ietf.org/doc/html/rfc7662) the token at `/oauth2/token/introspect`, so that access ends
 when you revoke it. `upn` is the name of the mailbox.
 
-People have to sign in again when their login session ends, which is after a day unless you change
-[`auth-expiry`](../accounts/account_policy.md#setting-maximum-session-time). That also changes how long people stay
-signed in to Kanidm in a browser. They also have to if the application hasn't connected for 16 hours, unless you change
-that with `kanidm system oauth2 set-refresh-token-expiry`. The sign-in window of macOS may not offer a saved passkey.
-People who add an account there may need a password and TOTP.
+People have to sign in again when their login session ends, which is after a day by default, or if the application
+hasn't connected for 16 hours. You can [keep them signed in](#keeping-people-signed-in) for longer. The sign-in window
+of macOS may not offer a saved passkey. People who add an account there may need a password and TOTP.
 
 An iPhone with iOS 27.3 sent no challenge, but then a verifier. Another iPhone sent a challenge, and has read mail with a
 prototype of these endpoints. A Mac got a code from it, but no tokens, as the prototype refused the short verifier.
 Outlook has not been tested. What it needs is from published reports.
+
+## Keeping People Signed In
+
+A client loses access when the login session ends in which the person approved it, which is after a day by default.
+People then have to sign in again. On domain level 1.14, you can let some clients keep access for longer, such as mail
+on a phone or a desktop, without longer sessions in the browser. This needs three settings:
+
+```bash
+# How long people stay signed in to this client, here 90 days.
+kanidm system oauth2 set-grant-lifetime <client name> 7776000
+# After how long without use the client loses access, here 30 days. The default is 16 hours.
+kanidm system oauth2 set-refresh-token-expiry <client name> 2592000
+# How long the account policy allows this for.
+kanidm group account-policy oauth2-grant-lifetime idm_all_accounts 7776000
+```
+
+- The lifetime counts from the approval. Renewing tokens doesn't extend it.
+- The smallest value of all [account policies](../accounts/account_policy.md#policy-resolution) of a person counts. A
+  policy that sets `auth-expiry` but not `oauth2-grant-lifetime` allows nothing beyond the session. The server logs when
+  a grant has reached its end, and the limits for it.
+- A changed value also applies to grants that already have a lifetime, from the next time that the client renews its
+  tokens. A grant from before the client had this setting ends with its session.
+- Without a value, `set-grant-lifetime` binds the client to the session again.
+- Dynamically registered clients, client credentials and exchanged API tokens don't use this setting.
+
+These still end access before that time:
+
+- The person logs out in the browser that approved the client, or somebody ends that session. This also works after the
+  session has expired.
+- The password, TOTP or passkey that the person used for that session is changed or removed.
+- The account expires or is deleted.
+- An old refresh token is used again, which can mean that somebody has stolen it.
+- The scope maps give the person none of the scopes any more. If only some are left, the client keeps those. This is
+  checked each time that the client renews its tokens, and only for clients with a grant lifetime.
+- The account has had more than 48 login sessions since then. The server keeps the newest 48, including those that ended
+  in the last 7 days.
+
+A service that validates access tokens itself, and doesn't introspect them, can accept one for up to 15 minutes after
+access has ended.
+
+> [!WARNING]
+>
+> A stolen refresh token is also useful for longer. If neither the client nor a thief uses it, access ends after the
+> time without use, so don't make that longer than people need.
+
+### Lost Devices
+
+People can see which clients have access, and end it:
+
+```bash
+kanidm person oauth2-session status <username>
+kanidm person oauth2-session destroy <username> <session id>
+```
+
+Members of `idm_people_admins` can do this for others, except for high-privilege accounts. If the person also signed in
+to Kanidm on the lost device, then end that login session too with `kanidm person session`, and remove passkeys that
+were on the device.
 
 ## Resetting a Basic Client Secret
 

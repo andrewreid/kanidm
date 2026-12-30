@@ -2592,11 +2592,11 @@ impl<'a> QueryServerWriteTransaction<'a> {
         }
 
         let mut modl = ModifyList::new_purge_and_set(Attribute::Version, Value::Uint32(level));
-        if level >= DOMAIN_LEVEL_1_14 && self.get_domain_patch_level() < PATCH_LEVEL_5 {
+        if level >= DOMAIN_LEVEL_1_14 && self.get_domain_patch_level() < PATCH_LEVEL_6 {
             modl.push_mod(Modify::Purged(Attribute::PatchLevel));
             modl.push_mod(Modify::Present(
                 Attribute::PatchLevel,
-                Value::Uint32(PATCH_LEVEL_5),
+                Value::Uint32(PATCH_LEVEL_6),
             ));
         }
         let udi = PVUUID_DOMAIN_INFO.clone();
@@ -3103,6 +3103,13 @@ impl<'a> QueryServerWriteTransaction<'a> {
             && (previous_patch_level < PATCH_LEVEL_5 || previous_version <= DOMAIN_LEVEL_1_12)
         {
             self.migrate_domain_patch_level_5()?;
+        }
+
+        if domain_info_version >= DOMAIN_LEVEL_1_14
+            && domain_info_patch_level >= PATCH_LEVEL_6
+            && (previous_patch_level < PATCH_LEVEL_6 || previous_version <= DOMAIN_LEVEL_1_12)
+        {
+            self.migrate_domain_patch_level_6()?;
         }
 
         // This is here to catch when we increase domain levels but didn't create the migration

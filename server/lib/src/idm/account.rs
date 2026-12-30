@@ -989,6 +989,37 @@ impl IdmServerProxyWriteTransaction<'_> {
             })
     }
 
+    /// End the access that a person gave to an OAuth2 client. The event has the id of that OAuth2
+    /// session.
+    pub fn account_destroy_oauth2_session(
+        &mut self,
+        dte: &DestroySessionTokenEvent,
+    ) -> Result<(), OperationError> {
+        let modlist =
+            ModifyList::new_remove(Attribute::OAuth2Session, PartialValue::Refer(dte.token_id));
+        let target = [
+            f_eq(Attribute::Uuid, PartialValue::Uuid(dte.target)),
+            f_eq(Attribute::OAuth2Session, PartialValue::Refer(dte.token_id)),
+        ];
+
+        // As with a login session, people can always end their own without a reauthentication.
+        // Anybody else needs the privileges for the account.
+        let ident = if dte.ident.get_uuid() == dte.target {
+            dte.ident.project_with_scope(AccessScope::ReadWrite)
+        } else {
+            dte.ident.clone()
+        };
+
+        self.qs_write
+            .impersonate_modify(
+                &filter!(f_and(target.to_vec())),
+                &filter_all!(f_and(target.to_vec())),
+                &modlist,
+                &ident,
+            )
+            .inspect_err(|err| error!(?err, "Failed to destroy an OAuth2 session"))
+    }
+
     /// End the session that made this request. The event must be for that same session.
     pub fn account_logout(
         &mut self,
@@ -1278,7 +1309,10 @@ impl IdmServerProxyReadTransaction<'_> {
                     .flat_map(|rs| {
                         Some((
                             rs.get_ava_single_uuid(Attribute::Uuid)?,
-                            rs.get_ava_single_proto_string(Attribute::Name)?,
+                            (
+                                rs.get_ava_single_proto_string(Attribute::Name)?,
+                                rs.get_ava_single_proto_string(Attribute::DisplayName),
+                            ),
                         ))
                     })
                     .collect::<BTreeMap<_, _>>()
@@ -1287,22 +1321,27 @@ impl IdmServerProxyReadTransaction<'_> {
 
         Ok(sessions
             .into_iter()
-            .map(|(id, s)| ProtoOAuth2Session {
-                id: *id,
-                expires: s.state.expires(),
-                revoked: s.state.revoked_odt(),
-                issued_at: s.issued_at,
-                parent: s.parent,
-                oauth_client: rs_entries
+            .map(|(id, s)| {
+                let (oauth_client, oauth_client_display_name) = rs_entries
                     .get(&s.rs_uuid)
                     .cloned()
-                    .unwrap_or_else(|| s.rs_uuid.to_string()),
-                dynamic: s.dynamic.as_ref().map(|grant| OAuth2DynamicSession {
-                    registration: grant.registration,
-                    unverified_label: grant.label.clone(),
-                    scopes: grant.scopes.clone(),
-                    authorised_at: grant.authorised_at,
-                }),
+                    .unwrap_or_else(|| (s.rs_uuid.to_string(), None));
+                ProtoOAuth2Session {
+                    id: *id,
+                    expires: s.state.expires(),
+                    revoked: s.state.revoked_odt(),
+                    issued_at: s.issued_at,
+                    parent: s.parent,
+                    oauth_client,
+                    oauth_client_display_name,
+                    authorised_at: s.authorised_at,
+                    dynamic: s.dynamic.as_ref().map(|grant| OAuth2DynamicSession {
+                        registration: grant.registration,
+                        unverified_label: grant.label.clone(),
+                        scopes: grant.scopes.clone(),
+                        authorised_at: grant.authorised_at,
+                    }),
+                }
             })
             .collect())
     }

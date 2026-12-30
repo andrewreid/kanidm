@@ -1128,6 +1128,24 @@ impl QueryServerWriteTransaction<'_> {
             syntax: SyntaxType::UuidN,
             ..Default::default()
         });
+        attrs.push(SchemaAttribute {
+            name: Attribute::OAuth2GrantLifetime,
+            uuid: uuid!("3b730e2a-1c15-4937-b2ea-06ba119c3349"),
+            description:
+                "The time in seconds after which a person has to sign in to the OAuth2 client again. Access can then outlive the session that approved it"
+                    .into(),
+            syntax: SyntaxType::Uint32,
+            ..Default::default()
+        });
+        attrs.push(SchemaAttribute {
+            name: Attribute::OAuth2GrantLifetimeLimit,
+            uuid: uuid!("4e4362d6-fe19-47ed-aa5d-6c3460be8d40"),
+            description:
+                "The time in seconds for which OAuth2 access of the members may outlive the session that approved it"
+                    .into(),
+            syntax: SyntaxType::Uint32,
+            ..Default::default()
+        });
         classes.extend(scim_outbound::classes());
         oauth2_dcr::extend_classes(&mut classes)?;
         let resource_server = classes
@@ -1138,9 +1156,21 @@ impl QueryServerWriteTransaction<'_> {
                     "compiled schema is missing the OAuth2 resource server class".into(),
                 )
             })?;
-        resource_server
+        resource_server.systemmay.extend([
+            Attribute::OAuth2RsResourceIndicators,
+            Attribute::OAuth2GrantLifetime,
+        ]);
+        let account_policy = classes
+            .iter_mut()
+            .find(|class| class.name == EntryClass::AccountPolicy.as_str())
+            .ok_or_else(|| {
+                OperationError::InvalidSchemaState(
+                    "compiled schema is missing the account policy class".into(),
+                )
+            })?;
+        account_policy
             .systemmay
-            .push(Attribute::OAuth2RsResourceIndicators);
+            .push(Attribute::OAuth2GrantLifetimeLimit);
         // Only a public client can be served without a client secret.
         let public_client = classes
             .iter_mut()
@@ -1168,9 +1198,47 @@ impl QueryServerWriteTransaction<'_> {
         ])
     }
 
+    pub(crate) fn migrate_domain_patch_level_6(&mut self) -> Result<(), OperationError> {
+        self.extend_oauth2_manage_profile(&[ATTR_OAUTH2_GRANT_LIFETIME])?;
+        self.extend_profile(
+            UUID_IDM_ACP_GROUP_ACCOUNT_POLICY_MANAGE,
+            &[
+                Attribute::AcpSearchAttr,
+                Attribute::AcpModifyPresentAttr,
+                Attribute::AcpModifyRemovedAttr,
+            ],
+            &[ATTR_OAUTH2_GRANT_LIFETIME_LIMIT],
+        )?;
+        // People could already end their own login sessions.
+        self.extend_profile(
+            UUID_IDM_ACP_SELF_WRITE_V1,
+            &[Attribute::AcpModifyRemovedAttr],
+            &[ATTR_OAUTH2_SESSION],
+        )
+    }
+
     /// Let the built-in OAuth2 management profile read and change more attributes.
     fn extend_oauth2_manage_profile(&mut self, names: &[&str]) -> Result<(), OperationError> {
-        let profile = match self.internal_search_uuid(UUID_IDM_ACP_OAUTH2_MANAGE_V1) {
+        self.extend_profile(
+            UUID_IDM_ACP_OAUTH2_MANAGE_V1,
+            &[
+                Attribute::AcpSearchAttr,
+                Attribute::AcpCreateAttr,
+                Attribute::AcpModifyPresentAttr,
+                Attribute::AcpModifyRemovedAttr,
+            ],
+            names,
+        )
+    }
+
+    /// Add attributes to these lists of a built-in profile.
+    fn extend_profile(
+        &mut self,
+        profile_uuid: Uuid,
+        lists: &[Attribute],
+        names: &[&str],
+    ) -> Result<(), OperationError> {
+        let profile = match self.internal_search_uuid(profile_uuid) {
             Ok(profile) => profile,
             Err(OperationError::NoMatchingEntries) => return Ok(()),
             Err(error) => return Err(error),
@@ -1178,19 +1246,14 @@ impl QueryServerWriteTransaction<'_> {
         let mut changes = ModifyList::new();
         for name in names {
             let partial = PartialValue::new_iutf8(name);
-            for attr in [
-                Attribute::AcpSearchAttr,
-                Attribute::AcpCreateAttr,
-                Attribute::AcpModifyPresentAttr,
-                Attribute::AcpModifyRemovedAttr,
-            ] {
-                if !profile.attribute_equality(&attr, &partial) {
-                    changes.push_mod(Modify::Present(attr, Value::new_iutf8n(name)));
+            for list in lists {
+                if !profile.attribute_equality(list, &partial) {
+                    changes.push_mod(Modify::Present(list.clone(), Value::new_iutf8n(name)));
                 }
             }
         }
         if !changes.is_empty() {
-            self.internal_modify_uuid(UUID_IDM_ACP_OAUTH2_MANAGE_V1, &changes)?;
+            self.internal_modify_uuid(profile_uuid, &changes)?;
         }
         Ok(())
     }
@@ -1405,6 +1468,54 @@ mod tests {
                 })
                 .collect::<Vec<_>>()
         };
+        let grant_access: Vec<(Uuid, Attribute, &str)> = [
+            (
+                UUID_IDM_ACP_OAUTH2_MANAGE_V1,
+                ATTR_OAUTH2_GRANT_LIFETIME,
+                &[
+                    Attribute::AcpSearchAttr,
+                    Attribute::AcpCreateAttr,
+                    Attribute::AcpModifyPresentAttr,
+                    Attribute::AcpModifyRemovedAttr,
+                ][..],
+            ),
+            (
+                UUID_IDM_ACP_GROUP_ACCOUNT_POLICY_MANAGE,
+                ATTR_OAUTH2_GRANT_LIFETIME_LIMIT,
+                &[
+                    Attribute::AcpSearchAttr,
+                    Attribute::AcpModifyPresentAttr,
+                    Attribute::AcpModifyRemovedAttr,
+                ],
+            ),
+            (
+                UUID_IDM_ACP_SELF_WRITE_V1,
+                ATTR_OAUTH2_SESSION,
+                &[Attribute::AcpModifyRemovedAttr],
+            ),
+        ]
+        .into_iter()
+        .flat_map(|(profile, name, lists)| {
+            lists.iter().map(move |list| (profile, list.clone(), name))
+        })
+        .collect();
+        let has_grant_access = async |server: &QueryServer| {
+            let mut tx = server.read().await.unwrap();
+            grant_access
+                .iter()
+                .map(|(profile, list, name)| {
+                    tx.internal_search_uuid(*profile)
+                        .unwrap()
+                        .attribute_equality(list, &PartialValue::new_iutf8(name))
+                })
+                .collect::<Vec<_>>()
+        };
+        let remove_grant_access = |tx: &mut QueryServerWriteTransaction| {
+            for (profile, list, name) in &grant_access {
+                let change = ModifyList::new_remove(list.clone(), PartialValue::new_iutf8(name));
+                tx.internal_modify_uuid(*profile, &change).unwrap();
+            }
+        };
         let has_all_indexes = async |server: &QueryServer| {
             let mut tx = server.write(duration_from_epoch_now()).await.unwrap();
             tx.get_be_txn().missing_idxs().unwrap().is_empty()
@@ -1487,6 +1598,7 @@ mod tests {
                         .unwrap();
                     tx.internal_modify_uuid(UUID_IDM_ACP_OAUTH2_MANAGE_V1, &remove_adfs_access)
                         .unwrap();
+                    remove_grant_access(&mut tx);
                     tx.internal_modify_uuid(
                         UUID_DOMAIN_INFO,
                         &ModifyList::new_purge_and_set(
@@ -1509,11 +1621,12 @@ mod tests {
             {
                 let tx = server.read().await.unwrap();
                 assert_eq!(tx.get_domain_version(), DOMAIN_LEVEL_1_14);
-                assert_eq!(tx.get_domain_patch_level(), PATCH_LEVEL_5);
+                assert_eq!(tx.get_domain_patch_level(), PATCH_LEVEL_6);
                 assert!(installed(&tx));
             }
             assert!(has_resource_access(&server).await);
             assert_eq!(has_adfs_access(&server).await, [true; 8]);
+            assert_eq!(has_grant_access(&server).await, [true; 8]);
             assert!(has_all_indexes(&server).await);
 
             // The existing resource server can issue client IDs after administrator opt-in.
@@ -1631,6 +1744,25 @@ mod tests {
                 .unwrap();
             assert!(has_all_indexes(&server).await);
             assert!(has_index_tables());
+
+            // The same for the lifetime of grants.
+            let mut tx = server.write(duration_from_epoch_now()).await.unwrap();
+            remove_grant_access(&mut tx);
+            tx.internal_modify_uuid(
+                UUID_DOMAIN_INFO,
+                &ModifyList::new_purge_and_set(Attribute::PatchLevel, Value::Uint32(PATCH_LEVEL_5)),
+            )
+            .unwrap();
+            tx.commit().unwrap();
+            assert_eq!(has_grant_access(&server).await, [false; 8]);
+            drop(server);
+            let server = open(&database);
+            server
+                .initialise_helper(duration_from_epoch_now(), DOMAIN_LEVEL_1_14)
+                .await
+                .unwrap();
+            assert_eq!(has_grant_access(&server).await, [true; 8]);
+            assert!(!has_resource_access(&server).await);
 
             // An explicit remigration that reapplies the built-in profiles
             // also restores the resource indicator permissions.
