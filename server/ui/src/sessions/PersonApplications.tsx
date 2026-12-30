@@ -20,17 +20,25 @@ export function PersonApplications({ state, title }: { state: EntryState; title:
     canRemove("oauth2_session"),
     denied,
   );
+  const retry = error && <LoadError error={error} onRetry={() => void refetch()} />;
   if (!isVisible) {
     return <InfoNote>{t("entries.hidden")}</InfoNote>;
   }
   if (!data) {
-    return error ? <LoadError error={error} onRetry={() => void refetch()} /> : <LoadingCard />;
+    return error ? retry : <LoadingCard />;
   }
   const person = { name: title };
   return (
     <>
       {!isOffered && <InfoNote>{denied}</InfoNote>}
-      <ApplicationsCard applications={data} person={person} onEnd={isOffered ? open : undefined} />
+      {/* An earlier list can have what ended since. */}
+      {retry ?? (
+        <ApplicationsCard
+          applications={data}
+          person={person}
+          onEnd={isOffered ? open : undefined}
+        />
+      )}
       {dialog && (
         <EndApplicationDialog account={uuid} application={dialog} person={person} onClose={close} />
       )}

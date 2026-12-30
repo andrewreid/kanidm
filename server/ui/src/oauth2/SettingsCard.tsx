@@ -29,6 +29,12 @@ function duration(
   };
 }
 
+/**
+ * As the user would enter it, because 1.000 is one in the field and a thousand in some languages.
+ * It has enough digits for a second in days, the shortest time that the server can have.
+ */
+const plain = (value: number) => String(Number(value.toFixed(6)));
+
 /** How an application and the server work together. The defaults suit most applications. */
 export function SettingsCard({
   state: { entry, isCurrent },
@@ -39,10 +45,8 @@ export function SettingsCard({
 }) {
   const { t } = useTranslation();
   const { spn } = useSession();
-  const formatHours = (hours: number) =>
-    t("clients.hours", { count: hours, hours: hours.toLocaleString() });
-  const formatDays = (days: number) =>
-    t("clients.days", { count: days, days: days.toLocaleString() });
+  const formatHours = (hours: number) => t("clients.hours", { count: hours, hours: plain(hours) });
+  const formatDays = (days: number) => t("clients.days", { count: days, days: plain(days) });
   const confidential: TextField[] = [
     {
       attribute: "oauth2_consent_prompt_enable",

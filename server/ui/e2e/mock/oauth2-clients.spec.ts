@@ -562,9 +562,19 @@ test.describe("advanced", () => {
       ],
     ]);
 
+    // The server has seconds, so a short time isn't shown as none.
+    await panel.getByRole("button", { name: "Edit" }).click();
+    await field(page, "Keep people signed in for (days)").fill("0.0001");
+    await button(page, "Save").click();
+    await expect(settings.last()).toHaveText("0.000104 days");
+    await panel.getByRole("button", { name: "Edit" }).click();
+    await field(page, "Keep people signed in for (days)").fill("1000");
+    await button(page, "Save").click();
+    await expect(settings.last()).toHaveText("1000 days");
+
     // Without a value, access ends with the login again.
     await panel.getByRole("button", { name: "Edit" }).click();
-    await expect(field(page, "Keep people signed in for (days)")).toHaveValue("90");
+    await expect(field(page, "Keep people signed in for (days)")).toHaveValue("1000");
     await field(page, "Keep people signed in for (days)").fill("");
     await button(page, "Save").click();
     await expect(settings.last()).toHaveText("Until their login ends (default)");

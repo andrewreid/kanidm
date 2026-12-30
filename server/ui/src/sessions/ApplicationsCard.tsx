@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next";
 import { endApplication, type Application } from "@/api/sessions";
 import { Row, RowsCard } from "@/administration/RowsCard";
 import { Button } from "@/components/ui/button";
-import { formatLongDay } from "@/entry/dates";
+import { formatDateTime, formatLongDay } from "@/entry/dates";
 import { EndDialog } from "./EndDialog";
 import { useApplicationName, useDay } from "./texts";
 
@@ -26,10 +26,17 @@ export function ApplicationsCard({
   const { t } = useTranslation();
   const day = useDay();
   const nameOf = useApplicationName();
-  const usedText = ({ signedInAt, renewedAt }: Application) =>
-    signedInAt === null
-      ? t("sessions.renewed", { renewed: day(renewedAt) })
-      : t("sessions.signedInAndRenewed", { day: day(signedInAt), renewed: day(renewedAt) });
+  // A person can have the same application on several devices, so the time tells them apart.
+  const usedText = ({ signedInAt, renewedAt, unverified }: Application) => {
+    if (signedInAt === null) {
+      return t("sessions.renewed", { renewed: formatDateTime(new Date(renewedAt)) });
+    }
+    const date = formatDateTime(new Date(signedInAt));
+    // The server doesn't record each renewal of an application that registered itself.
+    return unverified
+      ? t("sessions.signedIn", { date })
+      : t("sessions.signedInAndRenewed", { date, renewed: day(renewedAt) });
+  };
   const endText = ({ signedInAt, expiresAt }: Application) => {
     if (signedInAt === null) {
       return person ? t("sessions.endsWithTheirLogin") : t("sessions.endsWithLogin");
@@ -79,7 +86,7 @@ export function ApplicationsCard({
                 application.signedInAt === null ? "sessions.endNamed" : "sessions.endNamedSince",
                 {
                   name: nameOf(application),
-                  day: day(application.signedInAt ?? application.renewedAt),
+                  date: formatDateTime(new Date(application.signedInAt ?? application.renewedAt)),
                 },
               )}
               onClick={() => onEnd(application)}
@@ -106,7 +113,6 @@ export function EndApplicationDialog({
   onClose: () => void;
 }) {
   const { t } = useTranslation();
-  const day = useDay();
   const nameOf = useApplicationName();
   // The list can lose it while this is open.
   const [{ name, signedInAt }] = useState(() => ({
@@ -117,9 +123,10 @@ export function EndApplicationDialog({
     if (signedInAt === null) {
       return t("sessions.endText");
     }
+    const date = formatDateTime(new Date(signedInAt));
     return person
-      ? t("sessions.endTextOf", { day: day(signedInAt), name: person.name })
-      : t("sessions.endTextSince", { day: day(signedInAt) });
+      ? t("sessions.endTextOf", { date, name: person.name })
+      : t("sessions.endTextSince", { date });
   };
   return (
     <EndDialog

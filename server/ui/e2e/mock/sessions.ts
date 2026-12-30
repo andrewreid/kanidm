@@ -5,7 +5,9 @@ type Json = (body: unknown, status?: number) => Handler;
 
 const HOUR = 3600;
 const DAY = 24 * HOUR;
-const now = () => Math.floor(Date.now() / 1000);
+/** One time for everything, because the lists are in order of time. `reset` sets it. */
+let start = Date.now();
+const now = () => Math.floor(start / 1000);
 const time = (seconds: number) => new Date(seconds * 1000).toISOString();
 const id = (number: number) => `44444444-0000-4000-8000-${String(number).padStart(12, "0")}`;
 
@@ -19,6 +21,8 @@ export const login = (session_id: string, hours: number, more = {}) => ({
   session_id,
   issued_at: now() - hours * HOUR,
   state: { expiresat: now() + (8 - hours) * HOUR } as unknown,
+  /** Only the server's clock can tell. */
+  expired: hours >= 8,
   purpose: "privilegecapable",
   ...more,
 });
@@ -50,13 +54,8 @@ export const lasting = (
 
 /** What is signed in to accounts, as kanidmd answers it. */
 export class MockSessions {
-  logins = [login(ELSEWHERE, 5), login(HERE, 1)];
-  applications = [
-    application(11, "Grafana", HERE),
-    application(12, "Forgejo", ELSEWHERE),
-    lasting(13, "Mail", id(3), { approved: 42, renewed: 0 }),
-    lasting(14, "Mail", ELSEWHERE, { approved: 9, renewed: 6 }),
-  ];
+  logins: ReturnType<typeof login>[] = [];
+  applications: ReturnType<typeof application>[] = [];
   /** The path of every request to end something, in order. */
   readonly ended: string[] = [];
   /** These answer the next requests to end something, before the behaviour below. */
@@ -67,6 +66,19 @@ export class MockSessions {
 
   constructor(json: Json) {
     this.#json = json;
+    this.reset();
+  }
+
+  /** What there is at first, as of this time. */
+  reset(at = new Date()): void {
+    start = at.getTime();
+    this.logins = [login(ELSEWHERE, 5), login(HERE, 1)];
+    this.applications = [
+      application(11, "Grafana", HERE),
+      application(12, "Forgejo", ELSEWHERE),
+      lasting(13, "Mail", id(3), { approved: 42, renewed: 0 }),
+      lasting(14, "Mail", ELSEWHERE, { approved: 9, renewed: 6 }),
+    ];
   }
 
   /** Answers a request that is about these. Null if this one is not. */

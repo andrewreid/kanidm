@@ -44,26 +44,16 @@ const Login = v.pipe(
   v.object({
     session_id: v.string(),
     issued_at: Seconds,
-    state: v.union([
-      v.pipe(
-        v.literal("neverexpires"),
-        v.transform(() => null),
-      ),
-      v.pipe(
-        v.literal("revoked"),
-        v.transform(() => 0),
-      ),
-      v.pipe(
-        v.object({ expiresat: Seconds }),
-        v.transform(({ expiresat }) => expiresat),
-      ),
-    ]),
+    state: v.union([v.picklist(["neverexpires", "revoked"]), v.object({ expiresat: Seconds })]),
+    /** Whether it has reached its expiry. Only the server's clock can tell. */
+    expired: v.boolean(),
   }),
-  v.transform(({ session_id, issued_at, state }) => ({
+  v.transform(({ session_id, issued_at, state, expired }) => ({
     id: session_id,
     signedInAt: issued_at,
     /** Null if it has no expiry. */
-    expiresAt: state,
+    expiresAt: typeof state === "object" ? state.expiresat : null,
+    hasEnded: expired || state === "revoked",
   })),
 );
 /** A session of the account with Kanidm itself. */
@@ -92,9 +82,8 @@ export async function listLogins(
 ): Promise<Login[]> {
   const list = await request("GET", loginsOf(account), v.array(Login), { signal });
   // The server also keeps some that ended.
-  const now = Date.now();
   return list
-    .filter(({ id, expiresAt }) => id === current || expiresAt === null || expiresAt > now)
+    .filter(({ id, hasEnded }) => id === current || !hasEnded)
     .toSorted(
       (a, b) => Number(b.id === current) - Number(a.id === current) || b.signedInAt - a.signedInAt,
     );

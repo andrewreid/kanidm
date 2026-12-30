@@ -74,8 +74,12 @@ test("sign out the applications and the login of a lost phone", async ({
   const phone = await openDevice(browser, person, app);
   await signIn(page, person);
   await page.getByRole("link", { name: "Sessions" }).click();
+  // That is much later than the login.
+  const end = await items(page, "Applications").textContent();
+  const [, date = ""] = /Ends on (.*) if it isn't used/.exec(end ?? "") ?? [];
+  expect(Date.parse(date) - Date.now()).toBeGreaterThan(88 * DAY * 1000);
   await expect(items(page, "Applications")).toContainText([
-    /Synthetic Mail.*Signed in today, last renewed today.*Ends on .* if it isn't used/,
+    /Synthetic Mail.*Signed in .* at .*, last renewed today.*Ends on .* if it isn't used/,
   ]);
   await expect(items(page, "Logins")).toContainText([/This browser.*Current/, /Another browser/]);
 

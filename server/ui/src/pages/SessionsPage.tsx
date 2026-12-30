@@ -23,8 +23,9 @@ export function SessionsPage() {
         <p className="max-w-[70ch] text-muted-foreground">{t("sessions.intro")}</p>
       </div>
       {!data && !error && <LoadingCard />}
-      {!data && error && <LoadError error={error} onRetry={() => void refetch()} />}
-      {data && (
+      {/* Not with an earlier list, which can have what ended since, or lack what is new. */}
+      {error && <LoadError error={error} onRetry={() => void refetch()} />}
+      {data && !error && (
         <>
           <ApplicationsCard applications={data.applications} onEnd={setApplication} />
           <LoginsCard logins={data.logins} onEnd={setLogin} />

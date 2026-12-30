@@ -288,10 +288,13 @@ export class Accounts {
 
   /** Let everybody stay signed in to an application for longer than their login lasts. */
   async keepSignedIn({ name }: Application, seconds: number): Promise<void> {
-    const oauth2_grant_lifetime = [String(seconds)];
-    await this.#send("PATCH", `/v1/oauth2/${name}`, { attrs: { oauth2_grant_lifetime } });
-    const limit = "/v1/group/idm_all_persons/_attr/oauth2_grant_lifetime_limit";
-    await this.#send("PUT", limit, oauth2_grant_lifetime);
+    const lifetime = [String(seconds)];
+    // The application doesn't have to be used in that time either.
+    const attrs = { oauth2_grant_lifetime: lifetime, oauth2_refresh_token_expiry: lifetime };
+    await this.#send("PATCH", `/v1/oauth2/${name}`, { attrs });
+    // This group limits sessions, so it has to allow more for applications.
+    const limit = "/v1/group/idm_all_accounts/_attr/oauth2_grant_lifetime_limit";
+    await this.#send("PUT", limit, lifetime);
   }
 
   /** Requires the draft registration schema in the disposable test server. */
