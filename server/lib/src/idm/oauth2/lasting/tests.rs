@@ -11,7 +11,8 @@ use super::*;
 use crate::{
     credential::Credential,
     idm::{
-        account::DestroySessionTokenEvent,
+        account::{DestroySessionTokenEvent, ListUserOAuth2SessionsEvent},
+        authentication::ClientAuthInfo,
         server::{IdmServer, IdmServerTransaction},
     },
     repl::proto::ConsumerState,
@@ -19,6 +20,7 @@ use crate::{
     value::{AuthType, Session, SessionScope},
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+use compact_jwt::jws::JwsBuilder;
 use kanidm_lib_crypto::CryptoPolicy;
 use kanidm_proto::internal::UserAuthToken;
 use serde_json::json;
@@ -118,15 +120,19 @@ impl<'a> Test<'a> {
             type_: AuthType::Passkey,
             ext_metadata: Default::default(),
         };
-        let changes = vec![
-            Modify::Present(
-                Attribute::UserAuthTokenSession,
-                Value::Session(uat.session_id, session),
-            ),
-            Modify::Purged(Attribute::OAuth2ConsentScopeMap),
-        ];
+        let changes = vec![Modify::Present(
+            Attribute::UserAuthTokenSession,
+            Value::Session(uat.session_id, session),
+        )];
         self.change_person(NOW, changes).await;
+        self.approve(endpoints, NOW).await
+    }
 
+    /// Approve the application with the current session. It uses the code at this time.
+    async fn approve(&self, endpoints: Endpoints, used: u64) -> AccessTokenResponse {
+        let uat = self.uat();
+        self.change_person(NOW, vec![Modify::Purged(Attribute::OAuth2ConsentScopeMap)])
+            .await;
         match endpoints {
             Adfs => {
                 let code = code(self.idms, &uat, &apple(&[])).await;
@@ -134,7 +140,7 @@ impl<'a> Test<'a> {
                     self.idms,
                     APPLE_MAIL,
                     code_grant(&code, APPLE_REDIRECT, None),
-                    at(NOW),
+                    at(used),
                 )
                 .await
             }
@@ -159,7 +165,7 @@ impl<'a> Test<'a> {
                     self.idms,
                     "test_resource_server",
                     code_grant(&code, REDIRECT, Some(secret.verifier())),
-                    at(NOW),
+                    at(used),
                 )
                 .await
             }
@@ -255,6 +261,138 @@ async fn default_is_unchanged(idms: &IdmServer, _idms_delayed: &mut IdmServerDel
     ));
     for (endpoints, tokens) in grants {
         test.assert_ended(endpoints, &tokens, LOGIN_END).await;
+    }
+}
+
+/// A grant that outlives the session doesn't keep the others of that session.
+#[idm_test]
+async fn ordinary_grants_still_end(idms: &IdmServer, _idms_delayed: &mut IdmServerDelayed) {
+    let test = Test::new(idms, None, Some(90 * DAY)).await;
+    for endpoints in [Standard, Adfs] {
+        modify(idms, test.client, client_settings(None, 365 * DAY)).await;
+        let ordinary = test.sign_in(endpoints).await;
+        // The client has the setting from now on, and the same session approves it again.
+        modify(
+            idms,
+            test.client,
+            client_settings(Some(30 * DAY), 365 * DAY),
+        )
+        .await;
+        let lasting = test.approve(endpoints, NOW).await;
+
+        test.touch(LOGIN_END).await;
+        assert!(matches!(
+            test.login_state().await,
+            Some(SessionState::ExpiresAt(_))
+        ));
+        test.assert_ended(endpoints, &ordinary, LOGIN_END).await;
+        assert!(!is_active(idms, &ordinary, at(LOGIN_END)).await);
+        assert!(test.refresh(endpoints, &lasting, LOGIN_END).await.is_ok());
+    }
+}
+
+/// The lifetime counts from the approval, not from when the application uses the code.
+#[idm_test]
+async fn counts_from_the_approval(idms: &IdmServer, _idms_delayed: &mut IdmServerDelayed) {
+    let test = Test::new(idms, Some(DAY), Some(90 * DAY)).await;
+    for endpoints in [Standard, Adfs] {
+        test.sign_in(endpoints).await;
+        let tokens = test.approve(endpoints, NOW + 50).await;
+        let end = NOW + DAY;
+        let tokens = test.refresh(endpoints, &tokens, end - 60).await.unwrap();
+        assert_eq!(tokens.expires_in, 60);
+        test.assert_ended(endpoints, &tokens, end).await;
+    }
+}
+
+/// People see when access really ends, also after the settings became shorter.
+#[idm_test]
+async fn listed_until_it_ends(idms: &IdmServer, _idms_delayed: &mut IdmServerDelayed) {
+    let test = Test::new(idms, Some(30 * DAY), Some(90 * DAY)).await;
+    let identity = async || {
+        let mut tx = idms.proxy_read().await.unwrap();
+        tx.process_uat_to_identity(&test.uat(), at(NOW), Source::Internal)
+            .unwrap()
+    };
+    let list = async |ident: &Identity, ct| {
+        let mut tx = idms.proxy_read().await.unwrap();
+        tx.account_list_user_oauth2_sessions(&ListUserOAuth2SessionsEvent {
+            ident: ident.clone(),
+            target: UUID_TESTPERSON_1,
+            active_only: true,
+            ct: at(ct),
+        })
+        .unwrap()
+    };
+    for endpoints in [Standard, Adfs] {
+        modify(
+            idms,
+            test.client,
+            client_settings(Some(30 * DAY), 365 * DAY),
+        )
+        .await;
+        let tokens = test.sign_in(endpoints).await;
+        let ident = identity().await;
+        let ends = async |ct| {
+            let sessions = list(&ident, ct).await;
+            assert_eq!(sessions.len(), 1);
+            sessions[0].expires.unwrap().unix_timestamp() as u64
+        };
+        assert_eq!(ends(NOW).await, NOW + 30 * DAY);
+        modify(idms, test.client, client_settings(Some(2 * DAY), 365 * DAY)).await;
+        test.refresh(endpoints, &tokens, NOW + DAY).await.unwrap();
+        assert_eq!(ends(NOW + DAY).await, NOW + 2 * DAY);
+        assert!(list(&ident, NOW + 2 * DAY).await.is_empty());
+
+        // A client that comes back too late to learn of the new lifetime isn't listed any more.
+        modify(
+            idms,
+            test.client,
+            client_settings(Some(30 * DAY), 365 * DAY),
+        )
+        .await;
+        let late = test.approve(endpoints, NOW).await;
+        modify(idms, test.client, client_settings(Some(2 * DAY), 365 * DAY)).await;
+        assert_eq!(ends(NOW + 3 * DAY).await, NOW + 30 * DAY);
+        test.assert_ended(endpoints, &late, NOW + 3 * DAY).await;
+        assert!(list(&ident, NOW + 3 * DAY).await.is_empty());
+
+        // Nothing needs the session then either.
+        test.touch(NOW + 3 * DAY).await;
+        assert!(matches!(
+            test.login_state().await,
+            Some(SessionState::RevokedAt(_))
+        ));
+    }
+}
+
+/// Logging out ends a grant that outlives the session, also if the session has just expired.
+#[idm_test]
+async fn logout_after_expiry(idms: &IdmServer, _idms_delayed: &mut IdmServerDelayed) {
+    let test = Test::new(idms, Some(30 * DAY), Some(90 * DAY)).await;
+    for endpoints in [Standard, Adfs] {
+        let tokens = test.sign_in(endpoints).await;
+        let ct = at(LOGIN_END + 1);
+        let mut tx = idms.proxy_write(ct).await.unwrap();
+        let jws = JwsBuilder::into_json(&test.uat()).unwrap().build();
+        let token = tx
+            .qs_write
+            .get_domain_key_object_handle()
+            .unwrap()
+            .jws_es256_sign(&jws, ct)
+            .unwrap();
+        let auth = ClientAuthInfo::from(token);
+        assert_eq!(
+            tx.validate_client_auth_info_to_ident(auth.clone(), ct)
+                .unwrap_err(),
+            OperationError::SessionExpired
+        );
+        tx.account_logout_expired(&auth).unwrap();
+        // Nothing is left to end.
+        tx.account_logout_expired(&auth).unwrap();
+        tx.account_logout_expired(&ClientAuthInfo::none()).unwrap();
+        tx.commit().unwrap();
+        test.assert_ended(endpoints, &tokens, LOGIN_END + 2).await;
     }
 }
 
@@ -373,12 +511,14 @@ async fn settings_change(idms: &IdmServer, _idms_delayed: &mut IdmServerDelayed)
         set(None).await;
         test.assert_ended(endpoints, &second, LOGIN_END).await;
         // Zero is the same as none.
+        set(Some(30 * DAY)).await;
+        let third = test.sign_in(endpoints).await;
         set(Some(0)).await;
-        test.assert_ended(endpoints, &second, LOGIN_END).await;
+        test.assert_ended(endpoints, &third, LOGIN_END).await;
         // It can also be shorter than the session.
         set(Some(HOUR / 2)).await;
-        let third = test.sign_in(endpoints).await;
-        test.assert_ended(endpoints, &third, NOW + HOUR / 2).await;
+        let fourth = test.sign_in(endpoints).await;
+        test.assert_ended(endpoints, &fourth, NOW + HOUR / 2).await;
     }
 }
 
@@ -612,6 +752,16 @@ async fn lost_groups(idms: &IdmServer, _idms_delayed: &mut IdmServerDelayed) {
         (Standard, test.sign_in(Standard).await),
         (Adfs, test.sign_in(Adfs).await),
     ];
+    let active = async || {
+        let person = test.person().await;
+        let sessions = person.get_ava_as_oauth2session_map(Attribute::OAuth2Session);
+        sessions
+            .unwrap()
+            .values()
+            .filter(|session| !matches!(session.state, SessionState::RevokedAt(_)))
+            .count()
+    };
+    let before = active().await;
     modify(
         idms,
         test.client,
@@ -621,6 +771,22 @@ async fn lost_groups(idms: &IdmServer, _idms_delayed: &mut IdmServerDelayed) {
     for (endpoints, tokens) in tokens {
         test.assert_ended(endpoints, &tokens, NOW + DAY).await;
     }
+    // The list of what still has access loses them too.
+    assert_eq!(active().await, before - 2);
+}
+
+/// Make a new replica of a server.
+async fn copy_to(from: &IdmServer, to: &IdmServer, ct: u64) {
+    let refresh = from
+        .proxy_read()
+        .await
+        .unwrap()
+        .qs_read
+        .supplier_provide_refresh()
+        .unwrap();
+    let mut tx = to.proxy_write(at(ct)).await.unwrap();
+    tx.qs_write.consumer_apply_refresh(refresh).unwrap();
+    tx.commit().unwrap();
 }
 
 async fn replicate(from: &IdmServer, to: &IdmServer, ct: u64) {
@@ -658,16 +824,7 @@ async fn replicas(idms: &IdmServer, _idms_delayed: &mut IdmServerDelayed) {
     let late = NOW + 5 * DAY;
     test.touch(late).await;
 
-    let refresh = idms
-        .proxy_read()
-        .await
-        .unwrap()
-        .qs_read
-        .supplier_provide_refresh()
-        .unwrap();
-    let mut tx = replica.proxy_write(at(late)).await.unwrap();
-    tx.qs_write.consumer_apply_refresh(refresh).unwrap();
-    tx.commit().unwrap();
+    copy_to(idms, &replica, late).await;
 
     let mut second = Vec::new();
     for (endpoints, tokens) in &first {
@@ -710,4 +867,109 @@ async fn replicas(idms: &IdmServer, _idms_delayed: &mut IdmServerDelayed) {
     tx.commit().unwrap();
     replicate(idms, &replica, late + 124).await;
     on_replica.assert_ended(Adfs, tokens, late + 125).await;
+}
+
+/// The record of the login can be lost, because an account only has a limited number of them. Then
+/// nothing says whether somebody ended it, however often the client refreshes.
+#[idm_test]
+async fn lost_login(idms: &IdmServer, _idms_delayed: &mut IdmServerDelayed) {
+    let test = Test::new(idms, Some(30 * DAY), Some(DAY)).await;
+    let grants = [
+        (Standard, test.approve(Standard, NOW).await),
+        (Adfs, test.approve(Adfs, NOW).await),
+    ];
+    let person = test.person().await;
+    let logins = person
+        .get_ava_as_session_map(Attribute::UserAuthTokenSession)
+        .unwrap();
+    let newer = (0..48)
+        .map(|number| {
+            let mut login = logins[&test.uat().session_id].clone();
+            login.issued_at += Duration::from_secs(1 + number);
+            Modify::Present(
+                Attribute::UserAuthTokenSession,
+                Value::Session(Uuid::new_v4(), login),
+            )
+        })
+        .collect();
+    test.change_person(NOW + 60, newer).await;
+    // The next change removes the oldest ones.
+    test.touch(NOW + 61).await;
+    assert_eq!(test.login_state().await, None);
+
+    let mut latest = Vec::new();
+    for (endpoints, mut tokens) in grants {
+        for minute in [2, 4] {
+            tokens = test
+                .refresh(endpoints, &tokens, NOW + minute * 60)
+                .await
+                .unwrap();
+        }
+        latest.push((endpoints, tokens));
+    }
+    for (endpoints, tokens) in &latest {
+        test.assert_ended(*endpoints, tokens, NOW + 6 * 60).await;
+    }
+}
+
+/// Refreshes on two replicas at once. The latest one counts, however often each of them had one.
+#[idm_test]
+async fn concurrent_replicas(idms: &IdmServer, _idms_delayed: &mut IdmServerDelayed) {
+    let (replica, _delayed, _audit) = setup_idm_test(TestConfiguration::default()).await;
+    let test = Test::new(idms, Some(30 * DAY), Some(90 * DAY)).await;
+    // The grant ends before the refresh tokens would, so its expiry never moves.
+    modify(
+        idms,
+        test.client,
+        client_settings(Some(30 * DAY), 365 * DAY),
+    )
+    .await;
+    let uat = test.uat();
+    let on_replica = Test {
+        idms: &replica,
+        client: test.client,
+        uat: Mutex::new(uat),
+    };
+    let first = [
+        (Standard, test.sign_in(Standard).await),
+        (Adfs, test.sign_in(Adfs).await),
+    ];
+    copy_to(idms, &replica, NOW + 60).await;
+
+    let mut spent = Vec::new();
+    for (endpoints, tokens) in &first {
+        let once = test.refresh(*endpoints, tokens, NOW + HOUR).await.unwrap();
+        let twice = test
+            .refresh(*endpoints, &once, NOW + HOUR + 60)
+            .await
+            .unwrap();
+        // The replica doesn't know about that.
+        let latest = on_replica
+            .refresh(*endpoints, tokens, NOW + HOUR + 120)
+            .await
+            .unwrap();
+        spent.push((*endpoints, twice, latest));
+    }
+    // Something else changes the person on the first one later.
+    test.touch(NOW + HOUR + 180).await;
+    replicate(idms, &replica, NOW + HOUR + 200).await;
+    replicate(&replica, idms, NOW + HOUR + 210).await;
+
+    let sessions = async |test: &Test<'_>| {
+        test.person()
+            .await
+            .get_ava_as_oauth2session_map(Attribute::OAuth2Session)
+            .cloned()
+            .unwrap()
+    };
+    assert_eq!(sessions(&test).await, sessions(&on_replica).await);
+    for (endpoints, twice, latest) in &spent {
+        let next = test
+            .refresh(*endpoints, latest, NOW + 2 * HOUR)
+            .await
+            .unwrap();
+        test.assert_ended(*endpoints, twice, NOW + 3 * HOUR).await;
+        // That was a reuse, so it ended the grant.
+        test.assert_ended(*endpoints, &next, NOW + 3 * HOUR).await;
+    }
 }

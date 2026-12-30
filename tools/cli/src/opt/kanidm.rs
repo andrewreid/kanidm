@@ -242,7 +242,8 @@ pub enum GroupAccountPolicyOpt {
     #[clap(name = "reset-auth-expiry")]
     ResetAuthSessionExpiry { name: String },
     /// Remove the limit for the access of OAuth2 clients. If this group sets the maximum time for
-    /// session expiry, then access ends with the login session.
+    /// session expiry, then access ends with the login session. Otherwise only the limits of the
+    /// other groups count.
     #[clap(name = "reset-oauth2-grant-lifetime")]
     ResetOauth2GrantLifetimeLimit { name: String },
     /// Reset the minimum character length of passwords to its default value.
@@ -1308,6 +1309,7 @@ pub enum Oauth2Opt {
     #[clap(name = "set-grant-lifetime")]
     SetGrantLifetime {
         name: String,
+        #[clap(value_parser = clap::value_parser!(u32).range(1..))]
         seconds: Option<u32>,
     },
 

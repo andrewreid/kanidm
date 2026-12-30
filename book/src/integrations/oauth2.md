@@ -707,7 +707,8 @@ kanidm group account-policy oauth2-grant-lifetime idm_all_accounts 7776000
 
 In the web interface, the first two are on the Advanced tab of the client.
 
-- The lifetime counts from the approval. Renewing tokens doesn't extend it.
+- The lifetime counts from the approval. Renewing tokens doesn't extend it. If it is shorter than the session, access ends
+  earlier than the session, whatever the account policy allows.
 - The smallest value of all [account policies](../accounts/account_policy.md#policy-resolution) of a person counts. A
   policy that sets `auth-expiry` but not `oauth2-grant-lifetime` allows nothing beyond the session. The server logs when
   a grant has reached its end, and the limits for it.

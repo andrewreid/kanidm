@@ -340,6 +340,9 @@ struct TokenExchangeCode {
     adfs: Option<AdfsCode>,
 }
 
+/// How long a code can be exchanged after the person approved the client, in seconds.
+const CODE_LIFETIME: u64 = 60;
+
 #[derive(Serialize, Deserialize, Debug)]
 pub(crate) enum Oauth2TokenType {
     Access {
@@ -1858,7 +1861,7 @@ impl IdmServerProxyWriteTransaction<'_> {
         }
 
         // The exchange must be performed in the next 60 seconds.
-        let expiry = ct.as_secs() + 60;
+        let expiry = ct.as_secs() + CODE_LIFETIME;
 
         // Get the resource server config based on this client_id.
         let o2rs = self
@@ -2091,8 +2094,16 @@ impl IdmServerProxyWriteTransaction<'_> {
         // ==== We are now GOOD TO GO! ====
         // Grant the access token response.
         let parent_session_id = Some(code_xchg.session_id);
-        let lasting =
-            self.new_lasting_grant(o2rs, code_xchg.account_uuid, code_xchg.session_id, ct)?;
+        // The lifetime counts from the approval, which is when the code was issued.
+        let authorised_at = OffsetDateTime::UNIX_EPOCH
+            + Duration::from_secs(code_xchg.expiry.saturating_sub(CODE_LIFETIME));
+        let lasting = self.new_lasting_grant(
+            o2rs,
+            code_xchg.account_uuid,
+            code_xchg.session_id,
+            authorised_at,
+            ct,
+        )?;
         let session_id = code_xchg
             .adfs
             .as_ref()
@@ -2251,11 +2262,24 @@ impl IdmServerProxyWriteTransaction<'_> {
                     return Err(Oauth2Error::InvalidGrant);
                 };
 
-                let lasting = self.current_lasting_grant(o2rs, &entry, oauth2_session, ct)?;
-                let scopes = if lasting.is_some() {
-                    o2rs.lasting_scopes(&entry, scopes, granted_client_id.is_some())?
-                } else {
-                    scopes
+                let continued = self
+                    .current_lasting_grant(o2rs, &entry, oauth2_session, ct)
+                    .and_then(|lasting| {
+                        let scopes = if lasting.is_some() {
+                            o2rs.lasting_scopes(&entry, scopes, granted_client_id.is_some())?
+                        } else {
+                            scopes
+                        };
+                        Ok((lasting, scopes))
+                    });
+                let (lasting, scopes) = match continued {
+                    // The grant has ended, but its record only knows the end from before the
+                    // settings, the groups or the session of the person changed.
+                    Err(Oauth2Error::InvalidGrant) => {
+                        self.revoke_oauth2_session(uuid, session_id)?;
+                        return Err(Oauth2Error::InvalidGrant);
+                    }
+                    result => result?,
                 };
 
                 // Check the scopes are equal or subset, OR none.
@@ -2596,7 +2620,7 @@ impl IdmServerProxyWriteTransaction<'_> {
                 odt_now.max(*current + Duration::from_secs(1))
             }
             Some(AdfsRefresh::New) | None => lasting_replaces.map_or(odt_now, |replaced| {
-                odt_now.max(replaced.issued_at + Duration::from_secs(1))
+                odt_now.max(replaced + Duration::from_secs(1))
             }),
         };
         // Services can refuse a token from the future.
@@ -3026,15 +3050,13 @@ impl IdmServerProxyWriteTransaction<'_> {
             // grace period continue.
             Some(AdfsRefresh::Repeat(_)) => return Ok(response),
             Some(AdfsRefresh::Rotate { iat, expires, .. }) => (Some(iat), expires),
-            Some(AdfsRefresh::New) | None => {
-                (None, lasting_replaces.and_then(|replaced| replaced.expires))
-            }
+            Some(AdfsRefresh::New) | None => (None, None),
         };
 
-        // A stored session is only replaced by one that expires later. For a dynamic grant, or a
-        // refresh of a lasting grant or an ADFS client, this write also spends the code or the
-        // earlier refresh token, so it must always apply, even if the configured expiry became
-        // shorter. The refresh token has its own expiry.
+        // A stored session is only replaced by one that expires later. For a dynamic grant, or the
+        // refresh of an ADFS client, this write also spends the code or the earlier refresh token,
+        // so it must always apply, even if the configured expiry became shorter. The refresh token
+        // has its own expiry. A lasting grant doesn't need this, as its latest refresh always counts.
         let is_dynamic_grant = session_ctx.dynamic.is_some();
         let (dynamic, odt_session_expiry) = match session_ctx.dynamic {
             Some(DynamicContext { grant, expires, .. }) => {
@@ -3055,6 +3077,7 @@ impl IdmServerProxyWriteTransaction<'_> {
                     after_current.map_or(token_expiry, |after| after.max(token_expiry)),
                 )
             }
+            None if session_ctx.lasting.is_some() => (None, odt_refresh_expiry),
             None => {
                 let after_current = rotated_expires.map(|expires| expires + Duration::from_secs(1));
                 (
@@ -3063,8 +3086,6 @@ impl IdmServerProxyWriteTransaction<'_> {
                 )
             }
         };
-
-        let authorised_at = session_ctx.lasting.map(|lasting| lasting.authorised_at);
 
         // Write the session to the db even with the refresh path, we need to do
         // this to update the "not issued before" time.
@@ -3077,7 +3098,7 @@ impl IdmServerProxyWriteTransaction<'_> {
                 rs_uuid: o2rs.uuid,
                 dynamic,
                 rotated_from,
-                authorised_at,
+                authorised_at: session_ctx.lasting.map(|lasting| lasting.authorised_at),
             },
         );
 
@@ -3593,7 +3614,7 @@ impl IdmServerProxyReadTransaction<'_> {
             }
 
             // Xchg token expires in
-            let expiry = ct.as_secs() + 60;
+            let expiry = ct.as_secs() + CODE_LIFETIME;
 
             // Setup for the permit success
             let xchg_code = TokenExchangeCode {

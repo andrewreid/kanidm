@@ -696,7 +696,7 @@ impl ValueSetOauth2Session {
                             .map_err(|e| {
                                 admin_error!(
                                     ?e,
-                                    "Invalidating session {} due to invalid authorised_at timestamp",
+                                    "Invalidating session {} due to an invalid approval timestamp",
                                     refer
                                 )
                             })
@@ -850,7 +850,7 @@ impl ValueSetT for ValueSetOauth2Session {
                     }
                     BTreeEntry::Occupied(mut e) => {
                         let e_v = e.get_mut();
-                        if m.state > e_v.state {
+                        if m.supersedes(e_v) {
                             // Replace if the state has higher priority.
                             *e_v = m;
                             Ok(true)
@@ -1163,7 +1163,7 @@ impl ValueSetT for ValueSetOauth2Session {
                     // We only update if lower. This is where RevokedAt
                     // always proceeds other states, and lower revoked
                     // cids will always take effect.
-                    if v_other.state > v_self.state {
+                    if v_other.supersedes(v_self) {
                         *v_self = v_other.clone();
                     }
                 } else {
@@ -1201,7 +1201,7 @@ impl ValueSetT for ValueSetOauth2Session {
                     // We only update if greater. This is where RevokedAt
                     // always proceeds other states, and lower revoked
                     // cids will always take effect.
-                    if v_other.state > v_self.state {
+                    if v_other.supersedes(v_self) {
                         *v_self = v_other.clone();
                     }
                 } else {
@@ -1954,12 +1954,12 @@ mod tests {
     /// replication.
     #[test]
     fn test_valueset_oauth2_session_rotation_storage() {
-        let approved = OffsetDateTime::UNIX_EPOCH + Duration::from_secs(6000);
+        let approved = Some(OffsetDateTime::UNIX_EPOCH + Duration::from_secs(6000));
         for (rotated_from, authorised_at) in [
             (None, None),
             (Some(6000), None),
-            (None, Some(approved)),
-            (Some(6000), Some(approved)),
+            (None, approved),
+            (Some(6000), approved),
         ] {
             let id = Uuid::new_v4();
             let vs: ValueSet = ValueSetOauth2Session::new(

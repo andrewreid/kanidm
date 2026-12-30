@@ -808,10 +808,14 @@ after the 15 minutes of a credential session. The client must not treat this as 
 
 - People can end their own sessions without elevation, because somebody who has lost a device should not be stopped by
   it. Ending those of others needs elevation and the permission to remove `oauth2_session` of that person.
-- An OAuth2 session has `oauth_client_display_name` if the caller can see the client, and `authorised_at` if it can
-  outlive its login session. `expires` moves each time that the client renews its tokens. It is the time at which access
+- An OAuth2 session has `oauth_client_display_name` if the caller can see the client, and `authorised_at` if the
+  client had a lifetime for grants when the person approved it. It then outlives its login session if the account policy
+  allows it. `expires` moves each time that the client renews its tokens. It is the time at which access
   ends if the client doesn't do so again.
-- An expired login session can still be in the list, because a client needs it. It can't be used to log in.
+- An expired login session can still be in the list, because a client needs it. It can't be used to log in. `expired` says
+  so, by the clock of the server.
+- `POST /v1/logout` also ends the access that outlives the session if that session has expired in the meantime.
+- `{session}` is the `id` of one session. The UUID of a client matches nothing.
 
 ## Slice 5: administration
 

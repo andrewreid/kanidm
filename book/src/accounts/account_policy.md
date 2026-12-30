@@ -142,7 +142,11 @@ kanidm group account-policy oauth2-grant-lifetime idm_all_accounts 7776000
 person that sets auth-expiry.
 
 A lower value also applies to access that people have already given, from the next time that the client renews its
-tokens. `kanidm group account-policy reset-oauth2-grant-lifetime <group name>` ends access with the session again.
+tokens.
+
+A value of 0 ends access with the session again. `kanidm group account-policy reset-oauth2-grant-lifetime <group name>`
+does the same for a group that sets auth-expiry. For another group it only removes the limit, and then the limits of the
+person's other groups decide.
 
 ### Setting Minimum Password Length
 

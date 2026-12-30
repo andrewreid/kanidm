@@ -18,20 +18,13 @@ use crate::value::{OAuth2Session, SessionState};
 use std::collections::BTreeSet;
 use time::OffsetDateTime;
 
-/// What the current refresh token of a grant is replaced from.
-#[derive(Clone, Copy)]
-pub(super) struct Replaced {
-    pub issued_at: OffsetDateTime,
-    pub expires: Option<OffsetDateTime>,
-}
-
 pub(super) struct LastingGrant {
     pub authorised_at: OffsetDateTime,
     /// No token may be valid after this. None if the session isn't recorded here yet and nothing
     /// else limits the grant, which the next refresh checks again.
     pub end: Option<OffsetDateTime>,
-    /// Only present for a refresh.
-    pub replaces: Option<Replaced>,
+    /// The issue time of the refresh token that is used. Only present for a refresh.
+    pub replaces: Option<OffsetDateTime>,
 }
 
 impl Oauth2RS {
@@ -82,6 +75,7 @@ impl IdmServerProxyWriteTransaction<'_> {
         o2rs: &Oauth2RS,
         account_uuid: Uuid,
         parent_session_id: Uuid,
+        authorised_at: OffsetDateTime,
         ct: Duration,
     ) -> Result<Option<LastingGrant>, Oauth2Error> {
         if o2rs.grant_lifetime.is_none() {
@@ -91,7 +85,6 @@ impl IdmServerProxyWriteTransaction<'_> {
             .qs_write
             .internal_search_uuid(account_uuid)
             .map_err(Oauth2Error::ServerError)?;
-        let authorised_at = OffsetDateTime::UNIX_EPOCH + ct;
         let end =
             self.lasting_grant_end(o2rs, &person, Some(parent_session_id), authorised_at, ct)?;
         Ok(Some(LastingGrant {
@@ -116,10 +109,7 @@ impl IdmServerProxyWriteTransaction<'_> {
         Ok(Some(LastingGrant {
             authorised_at,
             end,
-            replaces: Some(Replaced {
-                issued_at: session.issued_at,
-                expires: session.state.expires(),
-            }),
+            replaces: Some(session.issued_at),
         }))
     }
 
@@ -154,9 +144,14 @@ impl IdmServerProxyWriteTransaction<'_> {
                 };
                 Some((*expires).max(after_approval(limit)))
             }
+            Some(SessionState::NeverExpires) => None,
             // Sessions are recorded with a delay. The check of the session allows that for a short
-            // time, and refuses the grant afterwards.
-            Some(SessionState::NeverExpires) | None => None,
+            // time after each refresh, but this limit must not depend on how often a client does so.
+            None if authorised_at + AUTH_TOKEN_GRACE_WINDOW <= OffsetDateTime::UNIX_EPOCH + ct => {
+                security_info!("The session that approved this grant doesn't exist");
+                return Err(Oauth2Error::InvalidGrant);
+            }
+            None => None,
         };
         let client_end = o2rs.grant_lifetime.map(after_approval);
 

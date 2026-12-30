@@ -596,9 +596,12 @@ impl QueryServerWriteV1 {
 
         let ident = match validate_result {
             Ok(ident) => ident,
-            Err(OperationError::SessionExpired) | Err(OperationError::NotAuthenticated) => {
-                return Ok(())
+            Err(OperationError::SessionExpired) => {
+                return idms_prox_write
+                    .account_logout_expired(&client_auth_info)
+                    .and_then(|()| idms_prox_write.commit())
             }
+            Err(OperationError::NotAuthenticated) => return Ok(()),
             Err(err) => {
                 error!(?err, "Invalid identity");
                 return Err(err);

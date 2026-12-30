@@ -81,6 +81,9 @@ pub struct UatStatus {
     pub account_id: Uuid,
     pub session_id: Uuid,
     pub state: UatStatusState,
+    /// Whether the session has reached its expiry, by the clock of the server.
+    #[serde(default)]
+    pub expired: bool,
     #[serde(with = "time::serde::timestamp")]
     pub issued_at: time::OffsetDateTime,
     pub purpose: UatPurposeStatus,
@@ -145,7 +148,8 @@ pub struct OAuth2Session {
     /// Only present if the reader can see the client.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub oauth_client_display_name: Option<String>,
-    /// When the person approved the client. Only present if this session can outlive its parent.
+    /// When the person approved the client. Only present if the client had a lifetime for
+    /// grants then. The account policy decides whether this session can outlive its parent.
     #[serde_as(as = "Option<Rfc3339>")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub authorised_at: Option<OffsetDateTime>,

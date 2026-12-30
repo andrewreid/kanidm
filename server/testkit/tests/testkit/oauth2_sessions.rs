@@ -4,7 +4,7 @@ use crate::testkit::{
     adfs::{encode, post, setup_mail, tokens, APPLE_MAIL, APPLE_REDIRECT, CLIENT, RESOURCE},
     authorise::Window,
     login::query,
-    session::{Browser, SAME_ORIGIN},
+    session::{cookie_pair, Browser, SAME_ORIGIN},
 };
 use kanidm_client::{KanidmClient, StatusCode};
 use kanidm_proto::constants::uri::{ADFS_AUTHORISE, ADFS_TOKEN_ENDPOINT};
@@ -129,6 +129,15 @@ async fn test_oauth2_sessions(rsclient: &KanidmClient) {
             .status()
     };
     assert_eq!(delete(&window, Uuid::new_v4()).await, StatusCode::NOT_FOUND);
+    // Only the id of a session ends it, not that of the client.
+    let client: Uuid = rsclient
+        .idm_oauth2_rs_get(CLIENT)
+        .await
+        .unwrap()
+        .and_then(|client| client.attrs.get("uuid")?.first()?.parse().ok())
+        .unwrap();
+    assert_eq!(delete(&window, client).await, StatusCode::NOT_FOUND);
+    assert_eq!(list(&window).await.len(), 2);
     // Another person can't end it.
     create_user(rsclient, "other", "test_group").await;
     rsclient
@@ -141,6 +150,16 @@ async fn test_oauth2_sessions(rsclient: &KanidmClient) {
     let status = delete(&other, phone_id).await;
     assert!(status.is_client_error(), "{status}");
     assert_eq!(list(&window).await.len(), 2);
+    // Nor can an administrator of people before a reauthentication.
+    rsclient
+        .idm_group_add_members("idm_people_admins", &["other"])
+        .await
+        .unwrap();
+    let bearer = browser.cookie_login("other", NOT_ADMIN_TEST_PASSWORD).await;
+    other.receive(&[bearer.clone()]);
+    let status = delete(&other, phone_id).await;
+    assert!(status.is_client_error(), "{status}");
+    assert_eq!(list(&window).await.len(), 2);
 
     assert_eq!(delete(&window, phone_id).await, StatusCode::OK);
     assert_ended(&browser, &phone).await;
@@ -148,16 +167,17 @@ async fn test_oauth2_sessions(rsclient: &KanidmClient) {
     assert_eq!(sessions.len(), 1);
     assert_eq!(sessions[0]["id"], desktop_id.to_string());
 
-    // An administrator of people can also do this.
+    // After it, they can.
     let sessions = rsclient
         .idm_person_oauth2_sessions(NOT_ADMIN_TEST_USERNAME)
         .await
         .unwrap();
     assert_eq!(sessions.len(), 1);
-    rsclient
-        .idm_person_oauth2_session_destroy(NOT_ADMIN_TEST_USERNAME, desktop_id)
-        .await
-        .unwrap();
+    let bearer = browser
+        .cookie_reauth(cookie_pair(&bearer), NOT_ADMIN_TEST_PASSWORD)
+        .await;
+    other.receive(&[bearer]);
+    assert_eq!(delete(&other, desktop_id).await, StatusCode::OK);
     assert_ended(&browser, &desktop).await;
     assert!(list(&window).await.is_empty());
 }
