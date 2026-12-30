@@ -233,6 +233,7 @@ error.
 ```json
 {
   "state": "authenticated",
+  "session_id": "66666666-7777-4888-9999-aaaaaaaaaaaa",
   "uuid": "11111111-2222-4333-8444-555555555555",
   "spn": "alice@example.com",
   "display_name": "Alice",
@@ -253,6 +254,7 @@ error.
 { "state": "expired" }
 ```
 
+- `session_id` identifies this session in the [list of login sessions](#sessions), so that the client can mark it.
 - `privilege.state` is `active`, `reauth_required` or `read_only`.
 - `privilege.expires_at` is present only when the state is `active`.
 - `expires_at` is `null` when the session has no expiry.

@@ -2,7 +2,7 @@ import { useTranslation } from "react-i18next";
 import { shortName } from "@/api/entry";
 import type { EntryState } from "@/administration/EntryPage";
 import { DetailsCard } from "@/entry/DetailsCard";
-import { fromHours, toHours } from "@/entry/dates";
+import { fromSeconds, toSeconds, type Duration } from "@/entry/dates";
 import { canHaveAdfs, isPublicClient } from "@/entry/describe";
 import { DEFAULT_ALGORITHM } from "./keys";
 import type { TextField } from "@/entry/fields";
@@ -11,6 +11,23 @@ import { useSession } from "@/session/SessionGate";
 const DEFAULT_HOURS = 16;
 /** The server stores the seconds in 32 bits. */
 const MAX_SECONDS = 2 ** 32 - 1;
+
+/** What the fields have in common that are durations. The server has seconds. */
+function duration(
+  attribute: Duration,
+  format: (value: number) => string,
+  problem: string,
+): Pick<TextField, "attribute" | "input" | "format" | "check"> {
+  return {
+    attribute,
+    input: { inputMode: "decimal" },
+    format: (seconds) => format(Number(fromSeconds(attribute, seconds))),
+    check: (value) => {
+      const seconds = Number(toSeconds(attribute, value));
+      return seconds >= 0 && seconds <= MAX_SECONDS && (seconds > 0 || !value) ? null : problem;
+    },
+  };
+}
 
 /** How an application and the server work together. The defaults suit most applications. */
 export function SettingsCard({
@@ -24,6 +41,8 @@ export function SettingsCard({
   const { spn } = useSession();
   const formatHours = (hours: number) =>
     t("clients.hours", { count: hours, hours: hours.toLocaleString() });
+  const formatDays = (days: number) =>
+    t("clients.days", { count: days, days: days.toLocaleString() });
   const confidential: TextField[] = [
     {
       attribute: "oauth2_consent_prompt_enable",
@@ -78,19 +97,18 @@ export function SettingsCard({
       ],
     },
     {
-      attribute: "oauth2_refresh_token_expiry",
       label: t("clients.refresh"),
       inputLabel: t("clients.refreshHours"),
       hint: t("clients.refreshHint", { hours: DEFAULT_HOURS }),
       none: t("clients.default", { value: formatHours(DEFAULT_HOURS) }),
-      input: { inputMode: "decimal" },
-      format: (seconds) => formatHours(Number(toHours(seconds))),
-      check: (hours) => {
-        const seconds = Number(fromHours(hours));
-        return seconds >= 0 && seconds <= MAX_SECONDS && (seconds > 0 || !hours)
-          ? null
-          : t("clients.enterHours");
-      },
+      ...duration("oauth2_refresh_token_expiry", formatHours, t("clients.enterDuration")),
+    },
+    {
+      label: t("clients.stay"),
+      inputLabel: t("clients.stayDays"),
+      hint: t("clients.stayHint"),
+      none: t("clients.default", { value: t("clients.stayNone") }),
+      ...duration("oauth2_grant_lifetime", formatDays, t("clients.enterDuration")),
     },
     ...(isPublicClient(entry) ? publicOnly : []),
   ];

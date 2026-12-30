@@ -705,6 +705,8 @@ kanidm system oauth2 set-refresh-token-expiry <client name> 2592000
 kanidm group account-policy oauth2-grant-lifetime idm_all_accounts 7776000
 ```
 
+In the web interface, the first two are on the Advanced tab of the client.
+
 - The lifetime counts from the approval. Renewing tokens doesn't extend it.
 - The smallest value of all [account policies](../accounts/account_policy.md#policy-resolution) of a person counts. A
   policy that sets `auth-expiry` but not `oauth2-grant-lifetime` allows nothing beyond the session. The server logs when
@@ -736,7 +738,7 @@ access has ended.
 
 ### Lost Devices
 
-People can see which clients have access, and end it:
+People can see which clients have access, and end it, on the Sessions page of the web interface or with these commands:
 
 ```bash
 kanidm person oauth2-session status <username>
