@@ -2015,10 +2015,18 @@ impl IdmServerProxyWriteTransaction<'_> {
             );
             return Err(Oauth2Error::InvalidRequest);
         } else if token_req_code_verifier.is_some() {
+            // RFC 9700 §4.8.2: somebody else may have removed the challenge from the request.
+            if code_xchg.adfs.is_none() {
+                security_info!(
+                    "PKCE code verification failed - a code verifier is present, but no code challenge in exchange"
+                );
+                return Err(Oauth2Error::InvalidRequest);
+            }
+            // Mail on iOS always does this, so these endpoints can't tell the difference.
             security_info!(
-                "PKCE code verification failed - a code verifier is present, but no code challenge in exchange"
+                client = %o2rs.name,
+                "Ignored a PKCE code verifier, as the ADFS request had no code challenge"
             );
-            return Err(Oauth2Error::InvalidRequest);
         }
 
         // Validate the redirect_uri is the same as the original.

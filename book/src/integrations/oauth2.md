@@ -537,6 +537,8 @@ certificate, and other AD FS protocols such as WS-Federation and SAML, are not s
 >
 > - PKCE is optional. If an application doesn't use it, somebody who intercepts an authorisation code can exchange it.
 >   Another application on the same device can do that by registering the same redirect scheme.
+> - If somebody removes the PKCE challenge from the request of an application, Kanidm doesn't detect it. The standard
+>   endpoints do, as [RFC 9700](https://datatracker.ietf.org/doc/html/rfc9700#section-4.8.2) requires.
 > - The client IDs of these applications are public, and there is no client secret. The page that asks for consent can't
 >   prove which application is asking.
 > - When a refresh token is replaced, the previous one stays valid for 30 seconds, or until the next replacement. During
@@ -582,7 +584,8 @@ They differ from the standard endpoints as follows:
 - **Consent**: People are asked every time that they connect an application, and see the scopes and the resource.
 - **PKCE**: The method can be `S256`, `plain` or absent. If a request has a challenge, the verifier is required. It can
   be shorter than the 43 characters of the standard, as that of macOS is. If a request has no challenge, a verifier is
-  refused. A redirect to the device itself, such as to `localhost`, always needs a challenge.
+  ignored and logged, because iOS sends one. A redirect to the device itself, such as to `localhost`, always needs a
+  challenge.
 - **Response mode**: An application can also ask for `form_post`. Kanidm then sends the browser to
   `/adfs/oauth2/response`, which posts the code to the redirect address. The `state` can then have about 1000 bytes, and
   the `nonce` about 250, or fewer if they contain quotes or backslashes. This is for a redirect address that is a
@@ -685,11 +688,9 @@ signed in to Kanidm in a browser. They also have to if the application hasn't co
 that with `kanidm system oauth2 set-refresh-token-expiry`. The sign-in window of macOS may not offer a saved passkey.
 People who add an account there may need a password and TOTP.
 
-Some versions of iOS reportedly send no challenge, and then a verifier, which Kanidm refuses.
-
-An iPhone that sent a challenge has read mail with a prototype of these endpoints. A Mac got a code from it, but no
-tokens, as the prototype refused the short verifier. Outlook has not been tested. What it needs is from published
-reports.
+An iPhone with iOS 27.3 sent no challenge, but then a verifier. Another iPhone sent a challenge, and has read mail with a
+prototype of these endpoints. A Mac got a code from it, but no tokens, as the prototype refused the short verifier.
+Outlook has not been tested. What it needs is from published reports.
 
 ## Resetting a Basic Client Secret
 

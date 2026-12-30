@@ -221,7 +221,7 @@ async fn test_adfs_mail_clients(rsclient: &KanidmClient) {
         assert_eq!(claims["email"], NOT_ADMIN_TEST_EMAIL);
     }
 
-    // Apple Mail, without PKCE and scopes, from a form.
+    // Apple Mail, without a challenge and scopes, from a form.
     let response = browser
         .bare(Method::POST, ADFS_AUTHORISE, Some(&window.cookies()))
         .header(CROSS_SITE.0, CROSS_SITE.1)
@@ -238,6 +238,8 @@ async fn test_adfs_mail_clients(rsclient: &KanidmClient) {
         ("client_id", apple_mail.as_str()),
         ("redirect_uri", APPLE_REDIRECT),
         ("code", &query(&url, "code")),
+        // iOS sends this without an earlier challenge.
+        ("code_verifier", &verifier),
     ];
     // The standard endpoint has no use for this code.
     let mut standard_form = form;

@@ -423,32 +423,18 @@ async fn apple_mail_flows(idms: &IdmServer, _idms_delayed: &mut IdmServerDelayed
     let (uat, _) = setup(idms).await;
     const PLAIN: &str = "synthetic-plain-verifier-0123456789-0123456789";
 
-    // PKCE isn't necessary. A verifier says that the client used it, so that somebody else removed
-    // the challenge from the request.
-    let without_challenge = code(idms, &uat, &apple(&[])).await;
-    assert_eq!(
-        exchange(
-            idms,
-            APPLE_MAIL,
-            code_grant(&without_challenge, APPLE_REDIRECT, Some(PLAIN)),
-            at(NOW)
-        )
-        .await
-        .unwrap_err(),
-        Oauth2Error::InvalidRequest
-    );
-    let tokens = exchange(
-        idms,
-        APPLE_MAIL,
-        code_grant(&without_challenge, APPLE_REDIRECT, None),
-        at(NOW),
-    )
-    .await
-    .unwrap();
-    assert!(tokens.scope.contains("mail"));
-    let access = verify(idms, &tokens.access_token).await;
-    assert_eq!(access["upn"], MAIL);
-    assert!(tokens.id_token.is_some());
+    // PKCE isn't necessary. iOS sends no challenge, but then a verifier.
+    for verifier in [None, Some(PLAIN)] {
+        let without_challenge = code(idms, &uat, &apple(&[])).await;
+        let grant = || code_grant(&without_challenge, APPLE_REDIRECT, verifier);
+        let tokens = exchange(idms, APPLE_MAIL, grant(), at(NOW)).await.unwrap();
+        assert!(tokens.scope.contains("mail"));
+        let access = verify(idms, &tokens.access_token).await;
+        assert_eq!(access["upn"], MAIL);
+        assert!(tokens.id_token.is_some());
+        // The code still only works once.
+        assert!(exchange(idms, APPLE_MAIL, grant(), at(NOW)).await.is_err());
+    }
 
     // The method is plain by default.
     for method in [&[("code_challenge_method", "plain")][..], &[]] {
