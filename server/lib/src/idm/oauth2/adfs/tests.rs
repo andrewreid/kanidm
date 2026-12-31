@@ -2391,8 +2391,8 @@ async fn refresh_with_the_first_scopes(idms: &IdmServer, _idms_delayed: &mut Idm
     assert_eq!(second.scope, first.scope);
 }
 
-/// A repeated refresh doesn't change the stored session, so its tokens can't last longer than that,
-/// even if the configured expiry is longer again.
+/// A repeated refresh doesn't change the stored session, so its refresh token can't last longer than
+/// that, even if the configured expiry is longer again.
 #[idm_test]
 async fn repeat_after_the_expiry_changed(idms: &IdmServer, _idms_delayed: &mut IdmServerDelayed) {
     let (uat, client) = setup(idms).await;
@@ -2445,9 +2445,7 @@ async fn refresh_is_always_recorded(idms: &IdmServer, _idms_delayed: &mut IdmSer
         let two = refresh(&first, start + 4).await.unwrap();
         let lifetime = expiry.unwrap_or(OAUTH_REFRESH_TOKEN_EXPIRY);
         assert_eq!(one.refresh_token_expires_in, Some(lifetime));
-        // A second refresh within one second is issued in the next one.
-        let delay = if seconds == 0 { 3 } else { 4 };
-        assert_eq!(two.refresh_token_expires_in, Some(lifetime - delay));
+        assert_eq!(two.refresh_token_expires_in, Some(lifetime - 4));
         assert!(is_active(idms, &one, at(start + 5)).await);
         assert_eq!(
             refresh(&first, start + 40).await.unwrap_err(),

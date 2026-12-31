@@ -87,9 +87,9 @@ changes, so also read the notes for each level that you skip. The first replica 
 `Domain patch level has been raised to 7`.
 
 A server now accepts an authorisation code only once, for every OAuth2 client. If the client uses it again, the access
-from the first time ends. Two replicas that haven't replicated since can both accept a code. The access from it then
-ends when both of the refresh tokens have been used. If a client got its code before the upgrade and didn't exchange it,
-the person has to sign in to that client again.
+from the first time ends. Two replicas that haven't replicated since can both accept a code. They then share one
+session, and it ends if a server that knows about both gets a refresh token that isn't the latest. If a client got its
+code before the upgrade and didn't exchange it, the person has to sign in to that client again.
 
 The upgrade gives access to these attributes in the built-in profiles:
 

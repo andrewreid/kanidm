@@ -828,6 +828,61 @@ async fn refresh_with_a_clock_behind(idms: &IdmServer, _idms_delayed: &mut IdmSe
     }
 }
 
+/// A refresh on a replica that doesn't know about the last one, and has a clock that is behind. The
+/// client only ever has one refresh token, and it has to stay valid.
+#[idm_test]
+async fn refresh_on_replicas_in_turn(idms: &IdmServer, _idms_delayed: &mut IdmServerDelayed) {
+    refresh_on_replicas_in_turn_with(idms, None).await;
+}
+
+#[idm_test]
+async fn refresh_on_replicas_in_turn_lasting(
+    idms: &IdmServer,
+    _idms_delayed: &mut IdmServerDelayed,
+) {
+    refresh_on_replicas_in_turn_with(idms, Some(30 * DAY)).await;
+}
+
+async fn refresh_on_replicas_in_turn_with(idms: &IdmServer, lifetime: Option<u64>) {
+    let (replica, _delayed, _audit) = setup_idm_test(TestConfiguration::default()).await;
+    let test = Test::new(idms, lifetime, Some(90 * DAY)).await;
+    let on_replica = Test {
+        idms: &replica,
+        client: test.client,
+        uat: Mutex::new(test.uat()),
+    };
+    let mut grants = [
+        (Standard, test.approve(Standard, NOW).await),
+        (Adfs, test.approve(Adfs, NOW).await),
+    ];
+    copy_to(idms, &replica, NOW + 1).await;
+
+    for (endpoints, tokens) in &mut grants {
+        *tokens = test.refresh(*endpoints, tokens, NOW + 60).await.unwrap();
+        *tokens = on_replica
+            .refresh(*endpoints, tokens, NOW + 50)
+            .await
+            .unwrap();
+    }
+    replicate(idms, &replica, NOW + 70).await;
+    replicate(&replica, idms, NOW + 71).await;
+    for (endpoints, tokens) in &grants {
+        let tokens = test.refresh(*endpoints, tokens, NOW + 120).await.unwrap();
+        assert!(is_active(idms, &tokens, at(NOW + 121)).await);
+    }
+}
+
+/// The refresh itself can be the first change of the person after the login has expired.
+#[idm_test]
+async fn refresh_after_the_login_expired(idms: &IdmServer, _idms_delayed: &mut IdmServerDelayed) {
+    let test = Test::new(idms, None, Some(90 * DAY)).await;
+    for endpoints in [Standard, Adfs] {
+        let tokens = test.sign_in(endpoints).await;
+        test.assert_ended(endpoints, &tokens, LOGIN_END).await;
+        assert!(!is_active(idms, &tokens, at(LOGIN_END)).await);
+    }
+}
+
 /// A code works once, and using it again ends the grant.
 #[idm_test]
 async fn code_reuse_is_detected(idms: &IdmServer, _idms_delayed: &mut IdmServerDelayed) {
@@ -868,18 +923,28 @@ async fn code_reuse_is_detected(idms: &IdmServer, _idms_delayed: &mut IdmServerD
 }
 
 /// Two replicas can't know that both of them accepted a code. They have the same session for it, so
-/// it ends once somebody uses the tokens that lost.
+/// after replication it ends once somebody uses a refresh token that isn't the latest.
 #[idm_test]
 async fn code_reuse_on_replicas(idms: &IdmServer, _idms_delayed: &mut IdmServerDelayed) {
-    code_reuse_on_replicas_with(idms, None).await;
+    code_reuse_on_replicas_with(idms, None, false).await;
 }
 
 #[idm_test]
 async fn code_reuse_on_replicas_lasting(idms: &IdmServer, _idms_delayed: &mut IdmServerDelayed) {
-    code_reuse_on_replicas_with(idms, Some(30 * DAY)).await;
+    code_reuse_on_replicas_with(idms, Some(30 * DAY), false).await;
 }
 
-async fn code_reuse_on_replicas_with(idms: &IdmServer, lifetime: Option<u64>) {
+/// The same if both were also used for a refresh before that.
+#[idm_test]
+async fn code_reuse_on_replicas_refreshed(idms: &IdmServer, _idms_delayed: &mut IdmServerDelayed) {
+    code_reuse_on_replicas_with(idms, None, true).await;
+}
+
+async fn code_reuse_on_replicas_with(
+    idms: &IdmServer,
+    lifetime: Option<u64>,
+    refresh_before: bool,
+) {
     let (replica, _delayed, _audit) = setup_idm_test(TestConfiguration::default()).await;
     let test = Test::new(idms, lifetime, Some(90 * DAY)).await;
     let on_replica = Test {
@@ -895,11 +960,18 @@ async fn code_reuse_on_replicas_with(idms: &IdmServer, lifetime: Option<u64>) {
 
     let mut grants = Vec::new();
     for (endpoints, code) in &codes {
-        let first = test.use_code(*endpoints, code, NOW + 2).await.unwrap();
-        let second = on_replica
+        let mut first = test.use_code(*endpoints, code, NOW + 2).await.unwrap();
+        let mut second = on_replica
             .use_code(*endpoints, code, NOW + 3)
             .await
             .unwrap();
+        if refresh_before {
+            first = test.refresh(*endpoints, &first, NOW + 5).await.unwrap();
+            second = on_replica
+                .refresh(*endpoints, &second, NOW + 7)
+                .await
+                .unwrap();
+        }
         grants.push((*endpoints, first, second));
     }
     replicate(idms, &replica, NOW + 10).await;
