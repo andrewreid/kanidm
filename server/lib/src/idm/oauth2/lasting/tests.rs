@@ -772,23 +772,21 @@ async fn changed_credential(idms: &IdmServer, _idms_delayed: &mut IdmServerDelay
 /// limits became shorter in between.
 #[idm_test]
 async fn reuse_is_detected(idms: &IdmServer, _idms_delayed: &mut IdmServerDelayed) {
-    let test = Test::new(idms, Some(30 * DAY), Some(90 * DAY)).await;
+    let lasting = Some(30 * DAY);
+    let test = Test::new(idms, lasting, Some(90 * DAY)).await;
     for endpoints in [Standard, Adfs] {
-        for (seconds, idle) in [
-            (0, 365 * DAY),
-            (60, 365 * DAY),
-            (5 * DAY, 365 * DAY),
-            (0, HOUR),
-            (60, HOUR),
+        for (lifetime, seconds, idle) in [
+            (lasting, 0, 365 * DAY),
+            (lasting, 60, 365 * DAY),
+            (lasting, 5 * DAY, 365 * DAY),
+            (lasting, 0, HOUR),
+            (lasting, 60, HOUR),
+            (None, 60, 365 * DAY),
+            (None, 60, HOUR),
         ] {
-            modify(
-                idms,
-                test.client,
-                client_settings(Some(30 * DAY), 365 * DAY),
-            )
-            .await;
+            modify(idms, test.client, client_settings(lifetime, 365 * DAY)).await;
             let first = test.sign_in(endpoints).await;
-            modify(idms, test.client, client_settings(Some(30 * DAY), idle)).await;
+            modify(idms, test.client, client_settings(lifetime, idle)).await;
             let second = test
                 .refresh(endpoints, &first, NOW + seconds)
                 .await

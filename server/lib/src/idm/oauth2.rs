@@ -2260,10 +2260,6 @@ impl IdmServerProxyWriteTransaction<'_> {
                     AdfsRefresh::Rotate {
                         iat,
                         current: oauth2_session.issued_at,
-                        expires: match oauth2_session.state {
-                            SessionState::ExpiresAt(expires) => Some(expires),
-                            SessionState::NeverExpires | SessionState::RevokedAt(_) => None,
-                        },
                     }
                 } else if granted_client_id.is_some()
                     && oauth2_session.rotated_from == Some(iat)
@@ -3066,18 +3062,18 @@ impl IdmServerProxyWriteTransaction<'_> {
             id_token,
             refresh_token_expires_in,
         };
-        let (rotated_from, rotated_expires) = match session_ctx.adfs.map(|adfs| adfs.refresh) {
+        let rotated_from = match session_ctx.adfs.map(|adfs| adfs.refresh) {
             // The session already has the values for these tokens. Writing it again would let the
             // grace period continue.
             Some(AdfsRefresh::Repeat(_)) => return Ok(response),
-            Some(AdfsRefresh::Rotate { iat, expires, .. }) => (Some(iat), expires),
-            Some(AdfsRefresh::New) | None => (None, None),
+            Some(AdfsRefresh::Rotate { iat, .. }) => Some(iat),
+            Some(AdfsRefresh::New) | None => None,
         };
 
-        // A stored session is only replaced by one that expires later. For a dynamic grant, or the
-        // refresh of an ADFS client, this write also spends the code or the earlier refresh token,
-        // so it must always apply, even if the configured expiry became shorter. The refresh token
-        // has its own expiry. A lasting grant doesn't need this, as its latest refresh always counts.
+        // The stored session of a dynamic grant is only replaced by one that expires later. This write
+        // also spends the code or the earlier refresh token, so it must always apply, even if the
+        // configured expiry became shorter. The refresh token has its own expiry. Other grants don't
+        // need this, as their latest refresh always counts.
         let is_dynamic_grant = session_ctx.dynamic.is_some();
         let (dynamic, odt_session_expiry) = match session_ctx.dynamic {
             Some(DynamicContext { grant, expires, .. }) => {
@@ -3098,14 +3094,7 @@ impl IdmServerProxyWriteTransaction<'_> {
                     after_current.map_or(token_expiry, |after| after.max(token_expiry)),
                 )
             }
-            None if session_ctx.lasting.is_some() => (None, odt_refresh_expiry),
-            None => {
-                let after_current = rotated_expires.map(|expires| expires + Duration::from_secs(1));
-                (
-                    None,
-                    after_current.map_or(odt_refresh_expiry, |after| after.max(odt_refresh_expiry)),
-                )
-            }
+            None => (None, odt_refresh_expiry),
         };
 
         // Write the session to the db even with the refresh path, we need to do

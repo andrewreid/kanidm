@@ -199,9 +199,8 @@ pub(super) enum AdfsRefresh {
     Rotate {
         /// When it was issued.
         iat: i64,
-        /// The same for the current one, and when the stored session expires.
+        /// The same for the current one.
         current: OffsetDateTime,
-        expires: Option<OffsetDateTime>,
     },
     /// The current refresh token was issued at this time, and stays valid.
     Repeat(OffsetDateTime),
