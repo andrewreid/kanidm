@@ -284,25 +284,28 @@ fn code_challenge(
 }
 
 /// Microsoft clients can write the resource and one of its permissions as one scope, such as
-/// `https://mail.example.com/EAS.AccessAsUser.All`. Returns the permissions, and adds the resources to
-/// `resources`.
+/// `https://mail.example.com/EAS.AccessAsUser.All`.
+fn resource_and_permission(scope: &str) -> Option<(&str, &str)> {
+    scope.rsplit_once('/').filter(|(resource, _)| {
+        Uuid::parse_str(resource).is_ok()
+            || Url::parse(resource).is_ok_and(|url| url.scheme() == "https" && url.has_host())
+    })
+}
+
+/// Returns the permissions, and adds the resources to `resources`.
 fn split_scopes<'a>(
     scopes: impl IntoIterator<Item = &'a str>,
     resources: &mut BTreeSet<String>,
 ) -> BTreeSet<String> {
-    let is_resource = |name: &str| {
-        Uuid::parse_str(name).is_ok()
-            || Url::parse(name).is_ok_and(|url| url.scheme() == "https" && url.has_host())
-    };
     scopes
         .into_iter()
         .filter_map(|scope| {
-            let permission = match scope.rsplit_once('/') {
-                Some((resource, permission)) if is_resource(resource) => {
+            let permission = match resource_and_permission(scope) {
+                Some((resource, permission)) => {
                     resources.insert(resource.to_string());
                     permission
                 }
-                _ => scope,
+                None => scope,
             };
             (!permission.is_empty()).then(|| permission.to_string())
         })
@@ -621,6 +624,8 @@ impl Oauth2RSInner {
         let tenant = Uuid::new_v5(&Uuid::NAMESPACE_URL, self.adfs_issuer().as_str().as_bytes());
         [
             ("oid", Some(account.to_string())),
+            // Outlook for Mac refuses the sign-in without this.
+            ("uid", Some(account.to_string())),
             ("tid", Some(tenant.to_string())),
             ("upn", upn.map(str::to_string)),
             ("unique_name", upn.map(str::to_string)),
@@ -667,11 +672,13 @@ impl IdmServerProxyWriteTransaction<'_> {
     }
 
     /// Exchange a code or a refresh token from the ADFS endpoints. These clients are public, so
-    /// they only name themselves.
+    /// they only name themselves. `scope` is separate, as Microsoft clients also send it with a code,
+    /// where the standard has none.
     #[instrument(level = "debug", skip_all)]
     pub fn check_oauth2_adfs_token(
         &mut self,
         token_req: &AccessTokenRequest,
+        scope: &str,
         ct: Duration,
     ) -> Result<AccessTokenResponse, Oauth2Error> {
         let client_id = token_req
@@ -689,7 +696,14 @@ impl IdmServerProxyWriteTransaction<'_> {
             })?
             .clone();
 
-        match &token_req.grant_type {
+        // A resource in a scope is requested like any other, so that it's refused if the user didn't
+        // consent to it.
+        let requested = |resource: &[String]| {
+            let mut resources = resource.iter().cloned().collect();
+            let permissions = split_scopes(scope.split_ascii_whitespace(), &mut resources);
+            (permissions, Vec::from_iter(resources))
+        };
+        let mut response = match &token_req.grant_type {
             GrantTypeReq::AuthorizationCode {
                 code,
                 redirect_uri,
@@ -700,24 +714,21 @@ impl IdmServerProxyWriteTransaction<'_> {
                 code,
                 redirect_uri,
                 code_verifier.as_deref(),
-                resource,
+                &requested(resource).1,
                 Some(client_id),
                 ct,
             ),
             GrantTypeReq::RefreshToken {
                 refresh_token,
-                scope,
                 resource,
+                scope: _,
             } => {
-                let mut resources = resource.iter().cloned().collect();
-                let scope = scope
-                    .as_ref()
-                    .map(|scope| split_scopes(scope.iter().map(String::as_str), &mut resources));
+                let (permissions, resources) = requested(resource);
                 self.check_oauth2_token_refresh(
                     &o2rs,
                     refresh_token,
-                    scope.as_ref(),
-                    &Vec::from_iter(resources),
+                    Some(&permissions),
+                    &resources,
                     Some(client_id),
                     ct,
                 )
@@ -728,7 +739,20 @@ impl IdmServerProxyWriteTransaction<'_> {
                 warn!("This grant type is not available on the ADFS endpoints");
                 Err(Oauth2Error::UnauthorizedClient)
             }
-        }
+        }?;
+
+        // Outlook for Mac compares these with its request as text, and refuses the tokens if one is
+        // missing. The tokens themselves only have the permissions.
+        let granted: Vec<_> = scope
+            .split_ascii_whitespace()
+            .filter(|scope| {
+                resource_and_permission(scope)
+                    .is_some_and(|(_, permission)| response.scope.contains(permission))
+            })
+            .map(str::to_string)
+            .collect();
+        response.scope.extend(granted);
+        Ok(response)
     }
 }
 

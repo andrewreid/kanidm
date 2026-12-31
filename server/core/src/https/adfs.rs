@@ -367,6 +367,10 @@ pub(crate) async fn adfs_token_post(
     Extension(kopid): Extension<KOpId>,
     Form(form): Form<Vec<(String, String)>>,
 ) -> Response {
+    let scope = form
+        .iter()
+        .find_map(|(name, value)| (name == "scope").then(|| value.clone()))
+        .unwrap_or_default();
     let Ok(request) = parse_access_token_request(form) else {
         return (
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -377,7 +381,7 @@ pub(crate) async fn adfs_token_post(
     token_endpoint_response(
         state
             .qe_w_ref
-            .handle_oauth2_adfs_token(request, kopid.eventid)
+            .handle_oauth2_adfs_token(request, scope, kopid.eventid)
             .await
             .map_err(Into::into),
     )

@@ -27,6 +27,7 @@ pub(crate) const CLIENT: &str = "stalwart_mail";
 pub(crate) const RESOURCE: &str = "https://mail.example.com";
 const OUTLOOK: Uuid = uuid!("d3590ed6-52b3-4102-aeff-aad2292ab01c");
 const OUTLOOK_REDIRECT: &str = "msauth.com.microsoft.Outlook://auth";
+const OUTLOOK_SCOPE: &str = "profile offline_access openid https://mail.example.com//openid";
 pub(crate) const APPLE_MAIL: Uuid = uuid!("f8d98a96-0999-43f5-8af3-69971c7bb423");
 pub(crate) const APPLE_REDIRECT: &str = "com.apple.Preferences://oauth-redirect";
 
@@ -179,8 +180,7 @@ async fn test_adfs_mail_clients(rsclient: &KanidmClient) {
         ("response_type", "code"),
         ("client_id", outlook.as_str()),
         ("redirect_uri", OUTLOOK_REDIRECT),
-        ("resource", RESOURCE),
-        ("scope", "openid EAS.AccessAsUser.All"),
+        ("scope", OUTLOOK_SCOPE),
         ("state", "outlook state"),
         ("code_challenge", &challenge),
         ("code_challenge_method", "S256"),
@@ -203,18 +203,25 @@ async fn test_adfs_mail_clients(rsclient: &KanidmClient) {
             ("redirect_uri", OUTLOOK_REDIRECT),
             ("code", &query(&url, "code")),
             ("code_verifier", &verifier),
-            ("resource", RESOURCE),
+            ("scope", OUTLOOK_SCOPE),
             ("client_info", "1"),
             ("x-client-SKU", "MSAL.OSX"),
         ],
     )
     .await;
     assert_eq!(answer["token_type"], "Bearer");
+    let resource_scope = format!("{RESOURCE}//openid");
+    assert!(answer["scope"]
+        .as_str()
+        .unwrap()
+        .split(' ')
+        .any(|scope| scope == resource_scope));
     assert!(answer["refresh_token_expires_in"].is_u64());
     let access = claims(&browser, &answer["access_token"]).await;
     let id = claims(&browser, &answer["id_token"]).await;
     assert_eq!(access["aud"], RESOURCE);
     assert_eq!(id["aud"], outlook);
+    assert_eq!(id["uid"], id["sub"]);
     for claims in [access, id] {
         assert_eq!(claims["iss"], rsclient.make_url("/adfs").as_str());
         assert_eq!(claims["upn"], NOT_ADMIN_TEST_EMAIL);

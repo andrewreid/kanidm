@@ -580,7 +580,8 @@ They differ from the standard endpoints as follows:
   scope other than `openid`, `profile`, `email` and `offline_access`, or for any that no scope map has (supplementary
   ones don't count), it gets every scope that the person has from the scope maps. The scopes `openid`, `profile` and
   `email` are always added. An application always gets a refresh token, with or without `offline_access`. A refresh with
-  such scopes keeps those that the application has.
+  such scopes keeps those that the application has. If a token request has scopes that contain the resource, the answer
+  repeats those that were granted, next to the plain names. The tokens only have the plain names.
 - **Consent**: People are asked every time that they connect an application, and see the scopes and the resource.
 - **PKCE**: The method can be `S256`, `plain` or absent. If a request has a challenge, the verifier is required. It can
   be shorter than the 43 characters of the standard, as that of macOS is. If a request has no challenge, a verifier is
@@ -599,8 +600,8 @@ They differ from the standard endpoints as follows:
   the ID token is the client ID from the request.
 - **Claims**: The claim `upn` is the primary mail address of the person, or the SPN if there is none. A person whose
   primary mail address is the SPN of another account gets no tokens. The ID token also has `unique_name`, which is the
-  same as `upn`, `oid`, which is the UUID of the person, and `tid`, which is the same for everybody. They replace custom
-  claims of these names.
+  same as `upn`, `oid` and `uid`, which are the UUID of the person, and `tid`, which is the same for everybody. They
+  replace custom claims of these names.
 - **Certificates**: Each key that can sign has a self-signed certificate in `x5c`, because some applications refuse a
   key without one. It proves nothing about the key. Applications trust it because it comes from this server.
 
@@ -653,6 +654,8 @@ kanidm system oauth2 adfs add-client-id exchange d3590ed6-52b3-4102-aeff-aad2292
 kanidm system oauth2 add-redirect-url exchange \
   ms-appx-web://Microsoft.AAD.BrokerPlugin/d3590ed6-52b3-4102-aeff-aad2292ab01c
 kanidm system oauth2 add-redirect-url exchange msauth.com.microsoft.Outlook://auth
+# Outlook for Mac
+kanidm system oauth2 add-redirect-url exchange urn:ietf:wg:oauth:2.0:oob
 
 kanidm system oauth2 adfs enable exchange
 ```
@@ -686,9 +689,16 @@ People have to sign in again when their login session ends, which is after a day
 hasn't connected for 16 hours. You can [keep them signed in](#keeping-people-signed-in) for longer. The sign-in window
 of macOS may not offer a saved passkey. People who add an account there may need a password and TOTP.
 
-An iPhone with iOS 27.3 sent no challenge, but then a verifier. Another iPhone sent a challenge, and has read mail with a
-prototype of these endpoints. A Mac got a code from it, but no tokens, as the prototype refused the short verifier.
-Outlook has not been tested. What it needs is from published reports.
+Outlook for Mac only opens the sign-in page of Kanidm if the host, such as `idm.example.com`, is in its managed
+preference `ADFSAuthorizedURLs`. This needs the version for Microsoft 365, 16.106 or later, see
+[the instructions of Microsoft](https://learn.microsoft.com/en-us/exchange/plan-and-deploy/post-installation-tasks/enable-modern-auth-in-exchange-server-on-premises).
+It may still show its own form with a password first. Enter the mail address there, but not the real password, as Kanidm
+only asks for it after that.
+
+The Mail application of iOS 27.3 and the accounts of macOS 27.3 have signed in through these endpoints and read mail. An
+iPhone can send no challenge, but then a verifier. Outlook 16.118 for Mac has signed in too, with a proxy that added to
+the answers what these endpoints now send themselves. Outlook on Windows, iOS and Android has not been tested. What it
+needs is from published reports.
 
 ## Keeping People Signed In
 

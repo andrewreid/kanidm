@@ -207,8 +207,25 @@ pub(in crate::idm::oauth2) async fn exchange(
     grant_type: GrantTypeReq,
     ct: Duration,
 ) -> Result<AccessTokenResponse, Oauth2Error> {
+    let scope = match &grant_type {
+        GrantTypeReq::RefreshToken {
+            scope: Some(scope), ..
+        } => Vec::from_iter(scope.iter().cloned()).join(" "),
+        _ => String::new(),
+    };
+    exchange_with_scope(idms, client_id, grant_type, &scope, ct).await
+}
+
+/// Microsoft clients also send a scope with a code.
+async fn exchange_with_scope(
+    idms: &IdmServer,
+    client_id: &str,
+    grant_type: GrantTypeReq,
+    scope: &str,
+    ct: Duration,
+) -> Result<AccessTokenResponse, Oauth2Error> {
     let mut tx = idms.proxy_write(ct).await.unwrap();
-    let result = tx.check_oauth2_adfs_token(&request(client_id, grant_type), ct);
+    let result = tx.check_oauth2_adfs_token(&request(client_id, grant_type), scope, ct);
     if matches!(result, Ok(_) | Err(Oauth2Error::InvalidGrant)) {
         tx.commit().unwrap();
     }
@@ -392,6 +409,10 @@ async fn outlook_flow(idms: &IdmServer, _idms_delayed: &mut IdmServerDelayed) {
     }
     assert_eq!(id["unique_name"], MAIL);
     assert_eq!(id["oid"], json!(UUID_TESTPERSON_1));
+    assert_eq!(id["uid"], json!(UUID_TESTPERSON_1));
+    // Only the application needs these.
+    assert!(access.get("oid").is_none());
+    assert!(access.get("uid").is_none());
     let tenant = Uuid::new_v5(&Uuid::NAMESPACE_URL, b"https://idm.example.com/adfs");
     assert_eq!(id["tid"], json!(tenant));
 
@@ -587,17 +608,31 @@ async fn resource_in_the_scope(idms: &IdmServer, _idms_delayed: &mut IdmServerDe
         };
         exchange(idms, APPLE_MAIL, grant, at(NOW)).await
     };
-    for scope in [
-        "openid",
-        "https://mail.example.com/EAS.AccessAsUser.All offline_access",
-        "https://mail.example.com//openid offline_access openid profile",
+    for (scope, repeated) in [
+        ("openid", None),
+        (
+            "https://mail.example.com/EAS.AccessAsUser.All offline_access",
+            Some("https://mail.example.com/EAS.AccessAsUser.All"),
+        ),
+        (
+            "https://mail.example.com//openid offline_access openid profile",
+            Some("https://mail.example.com//openid"),
+        ),
     ] {
         tokens = refresh(&tokens, scope).await.unwrap();
-        assert_eq!(tokens.scope, scopes(&[EAS]), "{scope}");
-        assert_eq!(
-            verify(idms, &tokens.access_token).await["aud"],
-            json!(RESOURCE)
-        );
+        // The answer has the scope as the client wrote it, but the token doesn't.
+        let mut answer = scopes(&[EAS]);
+        answer.extend(repeated.map(str::to_string));
+        assert_eq!(tokens.scope, answer, "{scope}");
+        let access = verify(idms, &tokens.access_token).await;
+        assert_eq!(access["aud"], json!(RESOURCE));
+        let token_scopes: BTreeSet<_> = access["scope"]
+            .as_str()
+            .unwrap()
+            .split(' ')
+            .map(str::to_string)
+            .collect();
+        assert_eq!(token_scopes, scopes(&[EAS]));
     }
     assert_eq!(
         refresh(&tokens, "https://mail.example.com/EWS.AccessAsUser.All")
@@ -884,6 +919,68 @@ async fn audience_of_an_earlier_spelling(idms: &IdmServer, _idms_delayed: &mut I
         verify(idms, &next.access_token).await["aud"],
         json!(with_slash)
     );
+}
+
+/// Outlook for Mac sends its scopes with the code again, and only accepts an answer that has them.
+#[idm_test]
+async fn scope_with_a_code(idms: &IdmServer, _idms_delayed: &mut IdmServerDelayed) {
+    const SCOPE: &str = "profile offline_access openid https://mail.example.com//openid";
+    let (uat, client) = setup(idms).await;
+    // A custom claim can't make a person look like another one.
+    modify(
+        idms,
+        client,
+        vec![Modify::Present(
+            Attribute::OAuth2RsClaimMap,
+            Value::OauthClaimValue(
+                "uid".to_string(),
+                UUID_IDM_ALL_PERSONS,
+                ["somebody".to_string()].into(),
+            ),
+        )],
+    )
+    .await;
+    let grant = async || {
+        let parameters = [&APPLE_REQUEST[..3], &[("scope", SCOPE)]].concat();
+        code_grant(&code(idms, &uat, &parameters).await, APPLE_REDIRECT, None)
+    };
+
+    let tokens = exchange_with_scope(idms, APPLE_MAIL, grant().await, SCOPE, at(NOW))
+        .await
+        .unwrap();
+    assert!(tokens.scope.contains("https://mail.example.com//openid"));
+    let id = verify(idms, tokens.id_token.as_deref().unwrap()).await;
+    assert_eq!(id["uid"], json!(UUID_TESTPERSON_1));
+    let next = GrantTypeReq::RefreshToken {
+        refresh_token: tokens.refresh_token.clone().unwrap(),
+        scope: None,
+        resource: Vec::new(),
+    };
+    let next = exchange_with_scope(idms, APPLE_MAIL, next, SCOPE, at(NOW))
+        .await
+        .unwrap();
+    assert_eq!(next.scope, tokens.scope);
+
+    // The answer never names a permission that wasn't granted.
+    let scope = "https://mail.example.com/full_access_as_app openid";
+    let tokens = exchange_with_scope(idms, APPLE_MAIL, grant().await, scope, at(NOW))
+        .await
+        .unwrap();
+    assert!(!tokens.scope.iter().any(|scope| scope.contains('/')));
+
+    // Nor a resource, whether it's registered for this client or not.
+    for scope in [
+        "https://other.example.com/openid".to_string(),
+        format!("{EXCHANGE}/openid"),
+    ] {
+        assert_eq!(
+            exchange_with_scope(idms, APPLE_MAIL, grant().await, &scope, at(NOW))
+                .await
+                .unwrap_err(),
+            Oauth2Error::InvalidTarget,
+            "{scope}"
+        );
+    }
 }
 
 /// Reading a request must not take longer than its length, as anybody can send one.
@@ -2101,7 +2198,7 @@ async fn refused_requests(idms: &IdmServer, _idms_delayed: &mut IdmServerDelayed
         },
     ] {
         assert_eq!(
-            tx.check_oauth2_adfs_token(&request(APPLE_MAIL, grant_type), at(NOW))
+            tx.check_oauth2_adfs_token(&request(APPLE_MAIL, grant_type), "", at(NOW))
                 .unwrap_err(),
             Oauth2Error::UnauthorizedClient
         );
