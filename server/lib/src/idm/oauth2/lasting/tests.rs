@@ -864,8 +864,18 @@ async fn refresh_on_replicas_in_turn_with(idms: &IdmServer, lifetime: Option<u64
             .await
             .unwrap();
     }
+    let sessions = async |test: &Test<'_>| {
+        test.person()
+            .await
+            .get_ava_as_oauth2session_map(Attribute::OAuth2Session)
+            .cloned()
+            .unwrap()
+    };
+    let latest = sessions(&on_replica).await;
     replicate(idms, &replica, NOW + 70).await;
     replicate(&replica, idms, NOW + 71).await;
+    assert_eq!(sessions(&on_replica).await, latest);
+    assert_eq!(sessions(&test).await, latest);
     for (endpoints, tokens) in &grants {
         let tokens = test.refresh(*endpoints, tokens, NOW + 120).await.unwrap();
         assert!(is_active(idms, &tokens, at(NOW + 121)).await);
@@ -879,7 +889,14 @@ async fn refresh_after_the_login_expired(idms: &IdmServer, _idms_delayed: &mut I
     for endpoints in [Standard, Adfs] {
         let tokens = test.sign_in(endpoints).await;
         test.assert_ended(endpoints, &tokens, LOGIN_END).await;
-        assert!(!is_active(idms, &tokens, at(LOGIN_END)).await);
+        // This is saved, although the client got an error.
+        let person = test.person().await;
+        let sessions = person
+            .get_ava_as_oauth2session_map(Attribute::OAuth2Session)
+            .unwrap();
+        assert!(sessions
+            .values()
+            .all(|session| matches!(session.state, SessionState::RevokedAt(_))));
     }
 }
 
