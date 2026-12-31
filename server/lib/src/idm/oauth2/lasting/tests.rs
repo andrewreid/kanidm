@@ -940,26 +940,36 @@ async fn code_reuse_is_detected(idms: &IdmServer, _idms_delayed: &mut IdmServerD
 }
 
 /// Two replicas can't know that both of them accepted a code. They have the same session for it, so
-/// after replication it ends once somebody uses a refresh token that isn't the latest.
+/// after replication it ends once somebody uses a refresh token that isn't the latest. If both were in
+/// the same second, they stay equal until the next refresh.
 #[idm_test]
 async fn code_reuse_on_replicas(idms: &IdmServer, _idms_delayed: &mut IdmServerDelayed) {
-    code_reuse_on_replicas_with(idms, None, false).await;
+    code_reuse_on_replicas_with(idms, None, 3, false).await;
 }
 
 #[idm_test]
 async fn code_reuse_on_replicas_lasting(idms: &IdmServer, _idms_delayed: &mut IdmServerDelayed) {
-    code_reuse_on_replicas_with(idms, Some(30 * DAY), false).await;
+    code_reuse_on_replicas_with(idms, Some(30 * DAY), 3, false).await;
+}
+
+#[idm_test]
+async fn code_reuse_on_replicas_same_second(
+    idms: &IdmServer,
+    _idms_delayed: &mut IdmServerDelayed,
+) {
+    code_reuse_on_replicas_with(idms, None, 2, false).await;
 }
 
 /// The same if both were also used for a refresh before that.
 #[idm_test]
 async fn code_reuse_on_replicas_refreshed(idms: &IdmServer, _idms_delayed: &mut IdmServerDelayed) {
-    code_reuse_on_replicas_with(idms, None, true).await;
+    code_reuse_on_replicas_with(idms, None, 3, true).await;
 }
 
 async fn code_reuse_on_replicas_with(
     idms: &IdmServer,
     lifetime: Option<u64>,
+    second_use: u64,
     refresh_before: bool,
 ) {
     let (replica, _delayed, _audit) = setup_idm_test(TestConfiguration::default()).await;
@@ -979,7 +989,7 @@ async fn code_reuse_on_replicas_with(
     for (endpoints, code) in &codes {
         let mut first = test.use_code(*endpoints, code, NOW + 2).await.unwrap();
         let mut second = on_replica
-            .use_code(*endpoints, code, NOW + 3)
+            .use_code(*endpoints, code, NOW + second_use)
             .await
             .unwrap();
         if refresh_before {
@@ -1211,6 +1221,41 @@ async fn lost_login(idms: &IdmServer, _idms_delayed: &mut IdmServerDelayed) {
         (Standard, test.approve(Standard, NOW).await),
         (Adfs, test.approve(Adfs, NOW).await),
     ];
+    lose_login(&test).await;
+
+    let mut latest = Vec::new();
+    for (endpoints, mut tokens) in grants {
+        for minute in [2, 4] {
+            tokens = test
+                .refresh(endpoints, &tokens, NOW + minute * 60)
+                .await
+                .unwrap();
+        }
+        latest.push((endpoints, tokens));
+    }
+    for (endpoints, tokens) in &latest {
+        test.assert_ended(*endpoints, tokens, NOW + 6 * 60).await;
+    }
+}
+
+/// A refresh in the same second is issued in the next one, which must not give more time to a grant
+/// without a login.
+#[idm_test]
+async fn lost_login_after_a_refresh(idms: &IdmServer, _idms_delayed: &mut IdmServerDelayed) {
+    let test = Test::new(idms, None, Some(DAY)).await;
+    let mut grants = Vec::new();
+    for endpoints in [Standard, Adfs] {
+        let tokens = test.approve(endpoints, NOW).await;
+        let tokens = test.refresh(endpoints, &tokens, NOW).await.unwrap();
+        grants.push((endpoints, tokens));
+    }
+    lose_login(&test).await;
+    for (endpoints, tokens) in &grants {
+        test.assert_ended(*endpoints, tokens, NOW + 5 * 60).await;
+    }
+}
+
+async fn lose_login(test: &Test<'_>) {
     let person = test.person().await;
     let logins = person
         .get_ava_as_session_map(Attribute::UserAuthTokenSession)
@@ -1229,20 +1274,6 @@ async fn lost_login(idms: &IdmServer, _idms_delayed: &mut IdmServerDelayed) {
     // The next change removes the oldest ones.
     test.touch(NOW + 61).await;
     assert_eq!(test.login_state().await, None);
-
-    let mut latest = Vec::new();
-    for (endpoints, mut tokens) in grants {
-        for minute in [2, 4] {
-            tokens = test
-                .refresh(endpoints, &tokens, NOW + minute * 60)
-                .await
-                .unwrap();
-        }
-        latest.push((endpoints, tokens));
-    }
-    for (endpoints, tokens) in &latest {
-        test.assert_ended(*endpoints, tokens, NOW + 6 * 60).await;
-    }
 }
 
 /// Refreshes on two replicas at once. The latest one counts, however often each of them had one.

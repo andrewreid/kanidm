@@ -2207,7 +2207,7 @@ impl IdmServerProxyWriteTransaction<'_> {
                 exp,
                 uuid,
                 iat,
-                nbf: _,
+                nbf,
                 nonce,
                 auth_time,
                 adfs_client_id: granted_client_id,
@@ -2225,9 +2225,10 @@ impl IdmServerProxyWriteTransaction<'_> {
                 }
 
                 // Check the session is still valid. This call checks the parent session
-                // and the OAuth2 session.
+                // and the OAuth2 session. The time of issue can be a later one than the real one, which
+                // is the start of the validity.
                 let valid = self
-                    .check_oauth2_account_uuid_valid(uuid, session_id, parent_session_id, iat, ct)
+                    .check_oauth2_account_uuid_valid(uuid, session_id, parent_session_id, nbf, ct)
                     .map_err(|_| admin_error!("Account is not valid"));
 
                 let Ok(Some(entry)) = valid else {
