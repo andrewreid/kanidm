@@ -1750,6 +1750,7 @@ impl QueryServerWriteV1 {
     pub async fn handle_oauth2_adfs_token(
         &self,
         token_req: AccessTokenRequest,
+        scope: String,
         eventid: Uuid,
     ) -> Result<AccessTokenResponse, Oauth2Error> {
         let mut transaction = self
@@ -1758,7 +1759,8 @@ impl QueryServerWriteV1 {
             .await
             .map_err(Oauth2Error::ServerError)?;
         // The writer can have waited, so this is a new time.
-        let result = transaction.check_oauth2_adfs_token(&token_req, duration_from_epoch_now());
+        let result =
+            transaction.check_oauth2_adfs_token(&token_req, &scope, duration_from_epoch_now());
         // The use of a spent code or refresh token revokes its session.
         if matches!(result, Ok(_) | Err(Oauth2Error::InvalidGrant)) {
             transaction.commit().map_err(Oauth2Error::ServerError)?;
