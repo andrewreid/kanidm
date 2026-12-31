@@ -721,7 +721,8 @@ In the web interface, the first two are on the Advanced tab of the client.
 - The lifetime counts from when the person signs in to the client. Renewing tokens doesn't extend it. If it is shorter
   than the session, access ends earlier than the session, whatever the account policy allows.
 - Each new sign-in gives new access with the full lifetime. While the person is logged in to Kanidm, that can happen
-  without a question if Kanidm [remembers their consent](#remembered-consent) or doesn't ask for it.
+  without a question if Kanidm [remembers their consent](#remembered-consent) or doesn't ask for it. The access from the
+  sign-in before stays until it ends too. So don't set this for a web application that signs people in on every visit.
 - The smallest value of all [account policies](../accounts/account_policy.md#policy-resolution) of a person counts. A
   policy that sets `auth-expiry` but not `oauth2-grant-lifetime` allows nothing beyond the session. The server logs when
   a grant has reached its end, and the limits for it.
