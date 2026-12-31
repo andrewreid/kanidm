@@ -781,7 +781,9 @@ async fn reuse_is_detected(idms: &IdmServer, _idms_delayed: &mut IdmServerDelaye
             (lasting, 5 * DAY, 365 * DAY),
             (lasting, 0, HOUR),
             (lasting, 60, HOUR),
+            (None, 0, 365 * DAY),
             (None, 60, 365 * DAY),
+            (None, 0, HOUR),
             (None, 60, HOUR),
         ] {
             modify(idms, test.client, client_settings(lifetime, 365 * DAY)).await;
@@ -801,6 +803,27 @@ async fn reuse_is_detected(idms: &IdmServer, _idms_delayed: &mut IdmServerDelaye
             // Somebody else may have used it, so the grant has ended.
             test.assert_ended(endpoints, &third, NOW + seconds + 1)
                 .await;
+        }
+    }
+}
+
+/// The clock of another replica can be behind. The refresh there still counts as the later one.
+#[idm_test]
+async fn refresh_with_a_clock_behind(idms: &IdmServer, _idms_delayed: &mut IdmServerDelayed) {
+    let lasting = Some(30 * DAY);
+    let test = Test::new(idms, lasting, Some(90 * DAY)).await;
+    for endpoints in [Standard, Adfs] {
+        for lifetime in [None, lasting] {
+            for idle in [DAY, 2 * DAY, HOUR] {
+                modify(idms, test.client, client_settings(lifetime, DAY)).await;
+                let first = test.sign_in(endpoints).await;
+                let second = test.refresh(endpoints, &first, NOW + 60).await.unwrap();
+                modify(idms, test.client, client_settings(lifetime, idle)).await;
+                let third = test.refresh(endpoints, &second, NOW + 50).await.unwrap();
+                let fourth = test.refresh(endpoints, &third, NOW + 120).await.unwrap();
+                test.assert_ended(endpoints, &second, NOW + 121).await;
+                test.assert_ended(endpoints, &fourth, NOW + 122).await;
+            }
         }
     }
 }
@@ -848,20 +871,26 @@ async fn code_reuse_is_detected(idms: &IdmServer, _idms_delayed: &mut IdmServerD
 /// it ends once somebody uses the tokens that lost.
 #[idm_test]
 async fn code_reuse_on_replicas(idms: &IdmServer, _idms_delayed: &mut IdmServerDelayed) {
+    code_reuse_on_replicas_with(idms, None).await;
+}
+
+#[idm_test]
+async fn code_reuse_on_replicas_lasting(idms: &IdmServer, _idms_delayed: &mut IdmServerDelayed) {
+    code_reuse_on_replicas_with(idms, Some(30 * DAY)).await;
+}
+
+async fn code_reuse_on_replicas_with(idms: &IdmServer, lifetime: Option<u64>) {
     let (replica, _delayed, _audit) = setup_idm_test(TestConfiguration::default()).await;
-    let test = Test::new(idms, None, Some(90 * DAY)).await;
+    let test = Test::new(idms, lifetime, Some(90 * DAY)).await;
     let on_replica = Test {
         idms: &replica,
         client: test.client,
         uat: Mutex::new(test.uat()),
     };
-    let mut codes = Vec::new();
-    for lifetime in [None, Some(30 * DAY)] {
-        modify(idms, test.client, client_settings(lifetime, 365 * DAY)).await;
-        for endpoints in [Standard, Adfs] {
-            codes.push((endpoints, test.approve_code(endpoints).await));
-        }
-    }
+    let codes = [
+        (Standard, test.approve_code(Standard).await),
+        (Adfs, test.approve_code(Adfs).await),
+    ];
     copy_to(idms, &replica, NOW + 1).await;
 
     let mut grants = Vec::new();
@@ -875,13 +904,19 @@ async fn code_reuse_on_replicas(idms: &IdmServer, _idms_delayed: &mut IdmServerD
     }
     replicate(idms, &replica, NOW + 10).await;
     replicate(&replica, idms, NOW + 11).await;
-    let sessions = test
-        .person()
-        .await
-        .get_ava_as_oauth2session_map(Attribute::OAuth2Session)
-        .cloned()
-        .unwrap();
-    assert_eq!(sessions.len(), codes.len());
+    let sessions = async |test: &Test<'_>| {
+        test.person()
+            .await
+            .get_ava_as_oauth2session_map(Attribute::OAuth2Session)
+            .cloned()
+            .unwrap()
+    };
+    let merged = sessions(&test).await;
+    assert_eq!(merged, sessions(&on_replica).await);
+    assert_eq!(merged.len(), codes.len());
+    assert!(merged
+        .values()
+        .all(|session| session.authorised_at.is_some() == lifetime.is_some()));
 
     for (endpoints, first, second) in &grants {
         let second = test.refresh(*endpoints, second, NOW + 60).await.unwrap();

@@ -199,11 +199,13 @@ pub(super) enum AdfsRefresh {
     Rotate {
         /// When it was issued.
         iat: i64,
-        /// The same for the current one.
-        current: OffsetDateTime,
     },
-    /// The current refresh token was issued at this time, and stays valid.
-    Repeat(OffsetDateTime),
+    /// The current refresh token stays valid.
+    Repeat {
+        issued_at: OffsetDateTime,
+        /// When the stored session expires.
+        expires: Option<OffsetDateTime>,
+    },
 }
 
 /// Does a presented client ID match the one that a code or refresh token was issued to? None is a
