@@ -432,7 +432,7 @@ async fn outlook_flow(idms: &IdmServer, _idms_delayed: &mut IdmServerDelayed) {
         .qs_read
         .internal_search_uuid(UUID_TESTPERSON_1)
         .unwrap();
-    assert!(!person.attribute_pres(Attribute::OAuth2ConsentScopeMap));
+    assert!(!person.attribute_pres(Attribute::OAuth2Consent));
     assert!(matches!(
         step(idms, &uat, &transaction).await,
         Ok(AuthoriseStep::Consent { .. })
@@ -905,6 +905,94 @@ async fn audience_of_an_earlier_spelling(idms: &IdmServer, _idms_delayed: &mut I
         verify(idms, &next.access_token).await["aud"],
         json!(with_slash)
     );
+}
+
+/// Both kinds of endpoint can have the same client and address, but anybody can name a client here.
+#[idm_test]
+async fn consent_is_not_shared(idms: &IdmServer, _idms_delayed: &mut IdmServerDelayed) {
+    const REDIRECT: &str = "https://demo.example.com/oauth2/result";
+    let (uat, client) = setup(idms).await;
+    // The standard endpoints only allow what a map has, and ADFS requests always get these.
+    modify(
+        idms,
+        client,
+        vec![Modify::Present(
+            Attribute::OAuth2RsScopeMap,
+            Value::new_oauthscopemap(
+                UUID_IDM_ALL_ACCOUNTS,
+                REQUIRED_SCOPES.map(String::from).into(),
+            )
+            .unwrap(),
+        )],
+    )
+    .await;
+    let challenge =
+        general_purpose::URL_SAFE_NO_PAD.encode(PkceS256Secret::default().to_challenge());
+    let adfs = |client_id: &str| {
+        let parameters = [
+            ("response_type", "code"),
+            ("client_id", client_id),
+            ("redirect_uri", REDIRECT),
+            ("resource", RESOURCE),
+            ("code_challenge", &challenge),
+            ("code_challenge_method", "S256"),
+        ];
+        AuthoriseTransaction::from_adfs(&encode(&parameters), at(NOW)).unwrap()
+    };
+    let standard = AuthoriseTransaction::new(
+        serde_json::from_value(json!({
+            "response_type": "code",
+            "client_id": "test_resource_server",
+            "redirect_uri": REDIRECT,
+            "resource": RESOURCE,
+            "scope": "openid profile email mail",
+            "code_challenge": challenge,
+            "code_challenge_method": "S256",
+        }))
+        .unwrap(),
+        at(NOW),
+    );
+    let asks = async |transaction: &AuthoriseTransaction| match step(idms, &uat, transaction).await
+    {
+        Ok(AuthoriseStep::Consent { .. }) => true,
+        Ok(AuthoriseStep::Redirect { location }) => {
+            assert!(parameter(&location, "code").is_some());
+            false
+        }
+        _ => panic!("unexpected step"),
+    };
+
+    // This approves everything that the person can have, so also what the standard request has.
+    consent(idms, &uat, &adfs(OUTLOOK)).await;
+    assert!(asks(&adfs(OUTLOOK)).await);
+    assert!(asks(&standard).await);
+
+    let Ok(AuthoriseStep::Consent { consent_token, .. }) = step(idms, &uat, &standard).await else {
+        panic!("expected consent");
+    };
+    let mut tx = idms.proxy_write(at(NOW)).await.unwrap();
+    let ident = tx
+        .process_uat_to_identity(&uat, at(NOW), Source::Internal)
+        .unwrap();
+    assert!(matches!(
+        tx.check_oauth2_transaction_permit_ident(&ident, false, &standard, &consent_token, at(NOW)),
+        Ok(AuthoriseStep::Redirect { .. })
+    ));
+    tx.commit().unwrap();
+    assert!(!asks(&standard).await);
+
+    // A request for exactly the same still asks here.
+    for client_id in [OUTLOOK, "test_resource_server"] {
+        let parameters = [
+            ("response_type", "code"),
+            ("client_id", client_id),
+            ("redirect_uri", REDIRECT),
+            ("resource", RESOURCE),
+            ("scope", "mail"),
+        ];
+        let transaction = AuthoriseTransaction::from_adfs(&encode(&parameters), at(NOW)).unwrap();
+        assert!(asks(&transaction).await);
+    }
 }
 
 /// Outlook for Mac sends its scopes with the code again, and only accepts an answer that has them.
@@ -1645,6 +1733,8 @@ async fn removed_resource_of_a_standard_grant(
             "code_challenge": general_purpose::URL_SAFE_NO_PAD.encode(secret.to_challenge()),
             "code_challenge_method": "S256",
             "resource": origin,
+            // This is used twice, and the second one would be remembered.
+            "prompt": "consent",
         });
         let transaction =
             AuthoriseTransaction::new(serde_json::from_value(request).unwrap(), at(NOW));
