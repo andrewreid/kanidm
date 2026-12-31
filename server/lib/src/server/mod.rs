@@ -976,6 +976,7 @@ pub(crate) mod sealed {
                     SyntaxType::UuidN => Err(OperationError::InvalidAttribute("Uuid-Set values can not be supplied through modification".to_string())),
 
                     SyntaxType::Oauth2DcrState => Err(OperationError::InvalidAttribute("Dynamic eligibility state is maintained internally".to_string())),
+                    SyntaxType::Oauth2Consent => Err(OperationError::InvalidAttribute("Consent can only be given by the person, while an OAuth2 client asks for it".to_string())),
                     SyntaxType::AsymmetricAlg => Err(OperationError::InvalidAttribute("Asymmetric algorithm values can not be supplied through modification".to_string())),
                 }
                 }
@@ -1040,6 +1041,7 @@ pub(crate) mod sealed {
                         | SyntaxType::Session
                         | SyntaxType::ApiToken
                         | SyntaxType::Oauth2Session
+                        | SyntaxType::Oauth2Consent
                         | SyntaxType::ApplicationPassword => {
                             let un = self.name_to_uuid(value).unwrap_or(UUID_DOES_NOT_EXIST);
                             Ok(PartialValue::Refer(un))
@@ -1310,6 +1312,7 @@ pub(crate) mod sealed {
                 | SyntaxType::Session
                 | SyntaxType::ApiToken
                 | SyntaxType::Oauth2Session
+                | SyntaxType::Oauth2Consent
                 | SyntaxType::ApplicationPassword => {
                     let JsonValue::String(value) = value else {
                         return Err(OperationError::InvalidAttribute(attr.to_string()));
@@ -2592,11 +2595,11 @@ impl<'a> QueryServerWriteTransaction<'a> {
         }
 
         let mut modl = ModifyList::new_purge_and_set(Attribute::Version, Value::Uint32(level));
-        if level >= DOMAIN_LEVEL_1_14 && self.get_domain_patch_level() < PATCH_LEVEL_6 {
+        if level >= DOMAIN_LEVEL_1_14 && self.get_domain_patch_level() < DOMAIN_TGT_PATCH_LEVEL {
             modl.push_mod(Modify::Purged(Attribute::PatchLevel));
             modl.push_mod(Modify::Present(
                 Attribute::PatchLevel,
-                Value::Uint32(PATCH_LEVEL_6),
+                Value::Uint32(DOMAIN_TGT_PATCH_LEVEL),
             ));
         }
         let udi = PVUUID_DOMAIN_INFO.clone();
@@ -3110,6 +3113,13 @@ impl<'a> QueryServerWriteTransaction<'a> {
             && (previous_patch_level < PATCH_LEVEL_6 || previous_version <= DOMAIN_LEVEL_1_12)
         {
             self.migrate_domain_patch_level_6()?;
+        }
+
+        if domain_info_version >= DOMAIN_LEVEL_1_14
+            && domain_info_patch_level >= PATCH_LEVEL_7
+            && (previous_patch_level < PATCH_LEVEL_7 || previous_version <= DOMAIN_LEVEL_1_12)
+        {
+            self.migrate_domain_patch_level_7()?;
         }
 
         // This is here to catch when we increase domain levels but didn't create the migration

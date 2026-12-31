@@ -153,7 +153,8 @@ test.describe("own sessions", () => {
     await expect(dialog(page)).toHaveAccessibleName("Sign out Mail?");
     await expect(dialog(page)).toContainText(
       `The application that you signed in to on ${day(-9, "short")} loses its access. ` +
-        "A service that already let it in can accept it for up to 15 more minutes.",
+        "A service that already let it in can accept it for up to 15 more minutes. " +
+        "If you use it again, it usually asks for your approval first.",
     );
     await expect(dialog(page).getByRole("button", { name: "Cancel" })).toBeFocused();
     await dialog(page).getByRole("button", { name: "Cancel" }).click();
@@ -344,6 +345,9 @@ test.describe("applications of a person", () => {
     await expect(dialog(page)).toHaveAccessibleName("Sign out Mail?");
     await expect(dialog(page)).toContainText(
       `The application that Carol Jones signed in to on ${day(-9, "short")} loses its access.`,
+    );
+    await expect(dialog(page)).toContainText(
+      "If Carol Jones uses it again, it usually asks for their approval first.",
     );
     await confirm(page).click();
     await expect(items(page, "Applications")).toHaveCount(3);

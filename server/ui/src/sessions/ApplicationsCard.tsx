@@ -131,7 +131,12 @@ export function EndApplicationDialog({
   return (
     <EndDialog
       title={t("sessions.endTitle", { name })}
-      description={[what(), t("sessions.later")].join(" ")}
+      // Not every client asks for consent, and the server doesn't say here whether this one does.
+      description={[
+        what(),
+        t("sessions.later"),
+        person ? t("sessions.endAsksAgainOf", { name: person.name }) : t("sessions.endAsksAgain"),
+      ].join(" ")}
       change={() => endApplication(account, application.id)}
       refused={person ? t("sessions.deniedOf", { name: person.name }) : t("sessions.refused")}
       isOwn={!person}

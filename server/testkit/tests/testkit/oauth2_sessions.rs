@@ -28,7 +28,7 @@ async fn sign_in(browser: &Browser<'_>, window: &mut Window<'_>) -> String {
     let response = window
         .open_path(&format!("{ADFS_AUTHORISE}?{}", encode(&request)))
         .await;
-    // This always asks for consent, as it is for a resource.
+    // The ADFS endpoints always ask for consent.
     let (_, url) = window.consent_to(Window::begun(&response)).await;
     let answer = tokens(
         browser,

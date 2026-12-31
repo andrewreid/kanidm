@@ -32,7 +32,13 @@ const heading = (page: Page) => page.getByRole("heading", { level: 1 });
 const alert = (page: Page) => page.getByRole("alert");
 const button = (page: Page, name: string) => page.getByRole("button", { name, exact: true });
 const username = (page: Page) => page.getByLabel("Username");
-const seen = (page: Page) => page.getByRole("listitem");
+const seen = (page: Page) =>
+  page.getByRole("list", { name: "will be able to see" }).getByRole("listitem");
+/** The technical names, which are closed for most applications. */
+const alsoAsked = (page: Page) =>
+  page.getByRole("list", { name: "It also asked for" }).getByRole("listitem");
+const usedAt = (page: Page) =>
+  page.getByRole("list", { name: "It will use this access at" }).getByRole("listitem");
 
 /** The application, and the addresses in it that the browser went to. */
 const test = base.extend<{ visits: string[] }>({
@@ -67,9 +73,9 @@ async function signIn(page: Page, name = "alice") {
 }
 
 async function enterCode(page: Page) {
-  await expect(page.getByLabel("Authenticator code")).toBeFocused();
-  await page.getByLabel("Authenticator code").fill(CODE);
+  await expect(page.getByLabel("Password", { exact: true })).toBeFocused();
   await page.getByLabel("Password", { exact: true }).fill(PASSWORD);
+  await page.getByLabel("Authenticator code").fill(CODE);
   await page.keyboard.press("Enter");
 }
 
@@ -96,13 +102,15 @@ test("consent, with the keyboard only", async ({ page, api, visits }) => {
   await expect(page).toHaveTitle("Continue to Forgejo? – Example");
   const main = page.getByRole("main");
   await expect(main).toContainText("You're signed in as alice@example.com Not you?");
-  await expect(main).toContainText("Forgejo will be able to see:");
+  await expect(main).toContainText("Forgejo will be able to see");
   await expect(seen(page)).toHaveText([
     "Your name and username",
     "Your email address alice@mail.example",
   ]);
-  await expect(main).toContainText("If it asks for anything else later, you'll be asked again.");
-  await expect(main).not.toContainText("It also asked for");
+  await expect(main).toContainText(
+    "If it asks for anything you haven't approved, you'll be asked again.",
+  );
+  await expect(page.locator("[aria-expanded]")).toHaveCount(0);
   expect(await exposed(page)).not.toContain("synthetic-token");
 
   for (const name of ["Not you?", "Continue"]) {
@@ -134,15 +142,17 @@ test("the unverified app name is only text and approval is explicit", async ({ p
   await expect(main.getByText(label, { exact: true })).toBeVisible();
   await expect(main).toContainText(UNCHECKED);
   await expect(main).toContainText("App ID32323232-0000-4000-8000-000000000123");
-  await expect(main).toContainText("The app will be able to see:");
+  await expect(main).toContainText("The app will be able to see");
   await expect(seen(page)).toHaveText(["Your name and username", "Your email address"]);
-  await expect(main).toContainText("It also asked for: projects.read");
+  // Nobody has checked this app, so the user sees everything at once.
+  await expect(button(page, "1 other permission")).toHaveAttribute("aria-expanded", "true");
+  await expect(alsoAsked(page)).toHaveText(["projects.read"]);
   await expect(main).toContainText(RENEWED);
-  await expect(main).not.toContainText("If it asks for anything else later");
+  await expect(main).not.toContainText("If it asks for anything you haven't approved");
   expect(await exposed(page)).not.toContain("synthetic-token");
   expect(actions(api.authorise)).toEqual(["_next"]);
 
-  for (const name of ["Not you?", "Allow access"]) {
+  for (const name of ["Not you?", "1 other permission", "Allow access"]) {
     await page.keyboard.press("Tab");
     await expect(button(page, name)).toBeFocused();
   }
@@ -167,7 +177,7 @@ test("an unverified app that asks for everything", async ({ page, api }) => {
     "Your SSH public keys",
   ]);
   const main = page.getByRole("main");
-  await expect(main).toContainText("It also asked for: offline_access");
+  await expect(alsoAsked(page)).toHaveText(["offline_access"]);
   await expect(main).toContainText(RENEWED);
 });
 
@@ -214,11 +224,13 @@ test("interactive dynamic consent describes access without background permission
   await expect(main).toContainText("You're signed in as alice@example.com");
   await expect(main).toContainText("32323232-0000-4000-8000-000000000123");
   await expect(seen(page)).toHaveText(["Your name and username", "Your email address"]);
-  await expect(main).toContainText("It also asked for: projects.read");
+  // Nobody has checked this app, so the user sees everything at once.
+  await expect(button(page, "1 other permission")).toHaveAttribute("aria-expanded", "true");
+  await expect(alsoAsked(page)).toHaveText(["projects.read"]);
   await expect(main).toContainText(SHORT);
   await expect(main).not.toContainText(RENEWED);
   await checkAccessibility(page);
-  for (const name of ["Not you?", "Allow access", "Deny access"]) {
+  for (const name of ["Not you?", "1 other permission", "Allow access", "Deny access"]) {
     await page.keyboard.press("Tab");
     await expect(button(page, name)).toBeFocused();
   }
@@ -235,19 +247,32 @@ for (const name of ["consent", "dynamicConsent"] as const) {
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto(PAGE);
     const main = page.getByRole("main");
-    await expect(main).toContainText(`It will use this access at: ${resource}`);
+    // The default scopes of an app that registered itself have one that isn't known here.
+    const [one, two] =
+      name === "consent"
+        ? ["Used at 1 address", "Used at 2 addresses"]
+        : ["1 other permission and 1 address", "1 other permission and 2 addresses"];
+    if (name === "consent") {
+      await expect(usedAt(page)).toHaveCount(0);
+      await button(page, one).click();
+    }
+    await expect(button(page, one)).toHaveAttribute("aria-expanded", "true");
+    await expect(usedAt(page)).toHaveText([resource]);
     await expect(heading(page)).not.toContainText(resource);
     await expect(main.getByRole("link", { name: resource })).toHaveCount(0);
     await checkAccessibility(page);
 
     api.authorise.next = api.authorise[name]({ resources: [resource, "mail.example.test"] });
     await page.reload();
-    await expect(main).toContainText(`It will use this access at: ${resource}, mail.example.test`);
+    if (name === "consent") {
+      await button(page, two).click();
+    }
+    await expect(usedAt(page)).toHaveText([resource, "mail.example.test"]);
 
     api.authorise.next = api.authorise[name]();
     await page.reload();
     await expect(heading(page)).toBeVisible();
-    await expect(main).not.toContainText(/will use this access/);
+    await expect(main).not.toContainText(/will use this access|Used at|and 1 address/);
   });
 }
 
@@ -287,9 +312,14 @@ test("every known scope, and others by name", async ({ page, api }) => {
     "The groups you're in",
     "Your SSH public keys",
   ]);
-  await expect(page.getByText("It also asked for:")).toHaveText(
-    "It also asked for: read, <b>supplement</b>",
-  );
+  const more = button(page, "2 other permissions");
+  await expect(more).toHaveAttribute("aria-expanded", "false");
+  await expect(alsoAsked(page)).toHaveCount(0);
+  await more.focus();
+  await page.keyboard.press("Enter");
+  await expect(alsoAsked(page)).toHaveText(["read", "<b>supplement</b>"]);
+  await page.keyboard.press("Enter");
+  await expect(alsoAsked(page)).toHaveCount(0);
 });
 
 test("an account without an email address", async ({ page, api }) => {
@@ -386,11 +416,11 @@ test.describe("signing in", () => {
     await username(page).fill("alice");
     await page.keyboard.press("Enter");
     await button(page, "Use password and code").click();
-    await page.getByLabel("Authenticator code").fill(CODE);
     await page.getByLabel("Password", { exact: true }).fill("wrong");
+    await page.getByLabel("Authenticator code").fill(CODE);
     await page.keyboard.press("Enter");
     await expect(alert(page)).toHaveText(
-      "The code or password is wrong. Check both, then try again.",
+      "The password or code is wrong. Check both, then try again.",
     );
     expect(actions(api.authorise)).toEqual(["_next"]);
     await enterCode(page);
@@ -459,16 +489,21 @@ test.describe("verifying", () => {
     await enterCode(page);
     await expect(alert(page)).toContainText("Forgejo still needs you to sign in. Try again.");
     await expect(page.getByLabel("Authenticator code")).toHaveValue("");
-    await expect(page.getByLabel("Authenticator code")).toBeFocused();
+    await expect(page.getByLabel("Password", { exact: true })).toBeFocused();
   });
 
   test("lost answer to the password", async ({ page, api }) => {
     await page.goto(PAGE);
-    await expect(page.getByLabel("Authenticator code")).toBeFocused();
-    api.login.answers.push(unreachable);
+    await expect(page.getByLabel("Password", { exact: true })).toBeFocused();
+    // The client sends the code first.
+    api.login.answers.push(state({ continue: ["password"] }), unreachable);
     await enterCode(page);
     await expect(alert(page)).toHaveText(UNREACHABLE);
     await expect(heading(page)).toHaveText("Confirm it's you");
+    expect(api.login.requests.slice(-2)).toEqual([
+      { step: { cred: { totp: Number(CODE) } } },
+      { step: { cred: { password: PASSWORD } } },
+    ]);
   });
 
   test("fails to begin", async ({ page, api }) => {
@@ -476,7 +511,7 @@ test.describe("verifying", () => {
     await page.goto(PAGE);
     await expect(alert(page)).toHaveText(UNREACHABLE);
     await button(page, "Try again").click();
-    await expect(page.getByLabel("Authenticator code")).toBeFocused();
+    await expect(page.getByLabel("Password", { exact: true })).toBeFocused();
   });
 
   test("as someone else", async ({ page, api }) => {
@@ -527,7 +562,7 @@ test.describe("switching account", () => {
     await username(page).fill("bob");
     await page.keyboard.press("Enter");
     await button(page, "Use password and code").click();
-    await expect(page.getByLabel("Authenticator code")).toBeFocused();
+    await expect(page.getByLabel("Password", { exact: true })).toBeFocused();
     api.login.answers.push(unreachable);
     await enterCode(page);
     // The session of the earlier account does not count as success.
@@ -549,7 +584,7 @@ test.describe("switching account", () => {
       await username(page).fill("alice");
       await page.keyboard.press("Enter");
       await button(page, "Use password and code").click();
-      await expect(page.getByLabel("Authenticator code")).toBeFocused();
+      await expect(page.getByLabel("Password", { exact: true })).toBeFocused();
 
       api.session = json(BOB);
       api.authorise.account = BOB;
@@ -574,11 +609,13 @@ test.describe("consent that can't be used", () => {
       await page.goto(PAGE);
       await expect(heading(page)).toHaveText("Continue to Forgejo?");
       api.authorise.expireConsent();
-      api.authorise.next = api.authorise.consent({ scopes: ["openid", "groups"] });
+      api.authorise.next = api.authorise.consent({ scopes: ["openid", "groups", "read"] });
       await button(page, action).click();
       await expect(alert(page)).toHaveText(CHANGED);
       await expect(heading(page)).toBeFocused();
       await expect(seen(page)).toHaveText(["Your name and username", "The groups you're in"]);
+      // The user is told to check the details, so they are open.
+      await expect(alsoAsked(page)).toHaveText(["read"]);
       expect(visits).toEqual([]);
 
       await button(page, "Continue").click();
@@ -880,7 +917,12 @@ for (const colorScheme of ["light", "dark"] as const) {
         "Continue to",
         (mock) => {
           const scopes = ["email", "groups", "ssh_publickeys", "x".repeat(90), "read"];
-          mock.next = mock.consent({ scopes, client_name: LONG });
+          const resources = [
+            `https://mail.example.test/${"x".repeat(90)}`,
+            "https://mail.example.test/jmap",
+            "mail.example.test",
+          ];
+          mock.next = mock.consent({ scopes, resources, client_name: LONG });
         },
       ],
     ];
@@ -893,6 +935,10 @@ for (const colorScheme of ["light", "dark"] as const) {
         await expect(heading(page)).toContainText(title);
         if (name === "verify") {
           await expect(page.getByLabel("Authenticator code")).toBeVisible();
+        }
+        if (name === "consent") {
+          await checkAccessibility(page);
+          await button(page, "2 other permissions and 3 addresses").click();
         }
         await checkAccessibility(page);
       });

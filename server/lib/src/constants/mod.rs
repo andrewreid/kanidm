@@ -51,11 +51,13 @@ pub const PATCH_LEVEL_2: u32 = 2;
 pub const PATCH_LEVEL_3: u32 = 3;
 /// Adds the OAuth2 resource indicator attribute to the built-in management profile.
 pub const PATCH_LEVEL_4: u32 = 4;
-/// Adds the ADFS compatibility attributes to the built-in OAuth2 management profile.
+/// Lets the built-in profiles read and withdraw remembered OAuth2 consent.
 pub const PATCH_LEVEL_5: u32 = 5;
+/// Adds the ADFS compatibility attributes to the built-in OAuth2 management profile.
+pub const PATCH_LEVEL_6: u32 = 6;
 /// Adds the lifetime of OAuth2 grants to the built-in management profiles, and lets people end their
 /// own OAuth2 sessions.
-pub const PATCH_LEVEL_6: u32 = 6;
+pub const PATCH_LEVEL_7: u32 = 7;
 
 /// Domain Level introduced with 1.6.0.
 /// Deprecated as of 1.8.0
@@ -99,7 +101,7 @@ pub const DOMAIN_LEVEL_1_14: DomainVersion = 18;
 // the corresponding level.
 pub const DOMAIN_TGT_LEVEL: DomainVersion = DOMAIN_LEVEL_1_14;
 // The current patch level if any out of band fixes are required.
-pub const DOMAIN_TGT_PATCH_LEVEL: u32 = PATCH_LEVEL_6;
+pub const DOMAIN_TGT_PATCH_LEVEL: u32 = PATCH_LEVEL_7;
 
 // The maximum supported domain functional level. This generally
 // represents a *future* version of the server which doesn't exist

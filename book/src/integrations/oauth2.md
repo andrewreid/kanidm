@@ -401,8 +401,8 @@ approved resources. A token request can name some of these, and the access token
 change the grant, so a later refresh can name others that were approved. A token request without `resource` gives an
 access token for all of them. A resource that was not approved is refused with `invalid_target`, even if it is
 configured. Adding a resource to an existing grant, or switching one from its default audience to a specific resource,
-requires fresh authorization. Kanidm does not remember consent for explicit resources across authorizations. When the
-service requires consent, `prompt=none` returns `interaction_required`.
+requires fresh authorization. Kanidm [remembers consent](#remembered-consent) for the resources that a person approved.
+When the person has to be asked, `prompt=none` returns `interaction_required`.
 
 For client credentials, an authenticated client can send one or more configured resource indicators in the token
 request. The existing service-account token exchange continues to use its legacy audience rules.
@@ -582,7 +582,8 @@ They differ from the standard endpoints as follows:
   `email` are always added. An application always gets a refresh token, with or without `offline_access`. A refresh with
   such scopes keeps those that the application has. If a token request has scopes that contain the resource, the answer
   repeats those that were granted, next to the plain names. The tokens only have the plain names.
-- **Consent**: People are asked every time that they connect an application, and see the scopes and the resource.
+- **Consent**: People are asked every time that they connect an application, and see the scopes and the resource. Kanidm
+  never [remembers](#remembered-consent) this, and an approval on the standard endpoints doesn't count here.
 - **PKCE**: The method can be `S256`, `plain` or absent. If a request has a challenge, the verifier is required. It can
   be shorter than the 43 characters of the standard, as that of macOS is. If a request has no challenge, a verifier is
   ignored and logged, because iOS sends one. A redirect to the device itself, such as to `localhost`, always needs a
@@ -702,7 +703,7 @@ needs is from published reports.
 
 ## Keeping People Signed In
 
-A client loses access when the login session ends in which the person approved it, which is after a day by default.
+A client loses access when the login session ends with which the person signed in to it, which is after a day by default.
 People then have to sign in again. On domain level 1.14, you can let some clients keep access for longer, such as mail
 on a phone or a desktop, without longer sessions in the browser. This needs three settings:
 
@@ -717,8 +718,10 @@ kanidm group account-policy oauth2-grant-lifetime idm_all_accounts 7776000
 
 In the web interface, the first two are on the Advanced tab of the client.
 
-- The lifetime counts from the approval. Renewing tokens doesn't extend it. If it is shorter than the session, access ends
-  earlier than the session, whatever the account policy allows.
+- The lifetime counts from when the person signs in to the client. Renewing tokens doesn't extend it. If it is shorter
+  than the session, access ends earlier than the session, whatever the account policy allows.
+- Each new sign-in gives new access with the full lifetime. While the person is logged in to Kanidm, that can happen
+  without a question if Kanidm [remembers their consent](#remembered-consent) or doesn't ask for it.
 - The smallest value of all [account policies](../accounts/account_policy.md#policy-resolution) of a person counts. A
   policy that sets `auth-expiry` but not `oauth2-grant-lifetime` allows nothing beyond the session. The server logs when
   a grant has reached its end, and the limits for it.
@@ -729,8 +732,8 @@ In the web interface, the first two are on the Advanced tab of the client.
 
 These still end access before that time:
 
-- The person logs out in the browser that approved the client, or somebody ends that session. This also works after the
-  session has expired.
+- The person logs out in the browser with which they signed in to the client, or somebody ends that session. This also
+  works after the session has expired.
 - The password, TOTP or passkey that the person used for that session is changed or removed.
 - The account expires or is deleted.
 - An old refresh token is used again, which can mean that somebody has stolen it.
@@ -756,8 +759,12 @@ kanidm person oauth2-session status <username>
 kanidm person oauth2-session destroy <username> <session id>
 ```
 
+This also withdraws the [remembered consent](#remembered-consent) for that client. The person's other devices keep their
+access to it.
+
 Members of `idm_people_admins` can do this for others, except for high-privilege accounts. If the person also signed in
-to Kanidm on the lost device, then end that login session too with `kanidm person session`, and remove passkeys that
+to Kanidm on the lost device, then they should end that login session too, on the same page or with
+`kanidm person session`. Administrators can't do that for them by default. The person should also remove passkeys that
 were on the device.
 
 ## Resetting a Basic Client Secret
@@ -889,10 +896,54 @@ WebFinger document for that client instead.
 [webfinger-oidc]: https://datatracker.ietf.org/doc/html/rfc7033#section-3.1
 [webfinger-rel]: https://datatracker.ietf.org/doc/html/rfc7033#section-4.3
 
+## Remembered consent
+
+Kanidm asks for consent when a person first authorises an application. It doesn't ask again if one earlier approval of
+that person for the same client covers the whole request:
+
+- The redirect address is the same.
+- Every scope that the application would get was approved.
+- Every [resource](#resource-indicators) in the request was approved. An approval without a resource is only for
+  requests without one, because their tokens are for another audience.
+
+A request can be for less than was approved. Several approvals are never added together. With `prompt=consent`, Kanidm
+asks even if everything was approved, unless you
+[disabled the prompt](#disabling-the-consent-prompt-in-enterprise-environments) of the client. With `prompt=none`, it
+returns `interaction_required` instead of asking.
+
+Kanidm can only skip the question if the redirect address or a secret proves which application it is:
+
+| Client                                                       | Consent is remembered                                   |
+| ------------------------------------------------------------ | ------------------------------------------------------- |
+| Confidential                                                 | At every redirect address                               |
+| Public, registered `https` address of a server               | Yes                                                     |
+| Public, own URI scheme, `http`, `localhost` or loopback IP   | No, any application on a device can use such an address |
+| Registered by the application itself                         | No                                                      |
+| Any, on the [ADFS endpoints](#adfs-compatibility)            | No                                                      |
+
+Kanidm keeps a person's approvals of the last eight different requests for each client, in the attribute
+`oauth2_consent` of the account. They are withdrawn when:
+
+- somebody ends an OAuth2 session of the person with that client by hand, while the session is still valid. People can
+  always do this for their own account, also in a session that isn't unlocked
+- the client is deleted. Restoring it doesn't bring them back
+- the person, a member of `idm_people_admins`, or for a service account somebody who manages it, withdraws them for all
+  clients, with a `DELETE` to `/v1/person/{id}/_attr/oauth2_consent` in a session that is unlocked for changes. This
+  also works when the application has no session. As for other changes, `idm_people_admins` can't do this for members of
+  `idm_high_privilege`. The address for a service account is `/v1/service_account/{id}/_attr/oauth2_consent`.
+
+Consent stays when the person logs out, when somebody ends a login session, when a session expires, and when the
+application revokes its own token. Removing a scope, resource or redirect address from the client makes its requests
+smaller or refuses them. If you add the same one again, the earlier approval counts again.
+
+Withdrawing consent through `oauth2_consent` doesn't end the access that an application already has, which can
+[last longer than the login session](#keeping-people-signed-in). End its OAuth2 sessions for that.
+
 ## Disabling the consent prompt in enterprise environments
 
-By default Kanidm will present the user with a consent prompt when they first authorize an app or when the requested
-scopes change - this is a required part of the OIDC spec ([Section 3.1.2.4][oidc-consent]).
+By default Kanidm will present the user with a consent prompt when they first authorize an app or when a request
+[asks for something that they haven't approved](#remembered-consent) - this is a required part of the OIDC spec
+([Section 3.1.2.4][oidc-consent]).
 
 In some cases, such as an enterprise deployment, this consent can be gathered by other means (e.g. employee contract) and
 the interactive prompt is not necessary. To disable it:

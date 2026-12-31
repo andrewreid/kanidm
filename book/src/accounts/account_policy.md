@@ -33,8 +33,8 @@ The minimum security strength of credentials that may be assigned to this accoun
 
 ### OAuth2 Grant Lifetime
 
-The time in seconds for which OAuth2 clients may keep access after a person approved them, if that is longer than the
-authentication session. This has an effect only for clients with their own
+The time in seconds for which OAuth2 clients may keep access after a person signed in to them, if that is longer than
+the authentication session. This has an effect only for clients with their own
 [grant lifetime](../integrations/oauth2.md#keeping-people-signed-in). By default, all access ends with the session.
 
 ### Password Minimum Length
@@ -129,8 +129,8 @@ kanidm group account-policy auth-expiry my_admin_group 86400
 
 ### Allowing OAuth2 Access to Outlive a Session
 
-OAuth2 clients lose access when the session ends in which the person approved them. The oauth2-grant-lifetime value
-allows clients to keep it for longer, such as mail on a phone. It counts from the approval, and each client also needs
+OAuth2 clients lose access when the session ends with which the person signed in to them. The oauth2-grant-lifetime value
+allows clients to keep it for longer, such as mail on a phone. It counts from that sign-in, and each client also needs
 [its own setting](../integrations/oauth2.md#keeping-people-signed-in).
 
 ```shell

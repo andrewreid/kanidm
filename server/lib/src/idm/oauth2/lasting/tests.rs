@@ -1,11 +1,11 @@
 use super::super::{
     adfs::tests::{
         apple, at, code, code_grant, consent, exchange, is_active, modify, refresh_grant, setup,
-        standard_exchange, APPLE_MAIL, APPLE_REDIRECT, NOW,
+        standard_exchange, step, APPLE_MAIL, APPLE_REDIRECT, NOW,
     },
     tests::UUID_TESTGROUP,
-    AccessTokenResponse, AuthoriseTransaction, GrantTypeReq, PkceS256Secret, TokenRevokeRequest,
-    OAUTH2_ACCESS_TOKEN_EXPIRY,
+    AccessTokenResponse, AuthoriseStep, AuthoriseTransaction, GrantTypeReq, PkceS256Secret,
+    TokenRevokeRequest, OAUTH2_ACCESS_TOKEN_EXPIRY,
 };
 use super::*;
 use crate::{
@@ -101,9 +101,14 @@ impl<'a> Test<'a> {
 
     /// Start a new session, and approve the application with it.
     async fn sign_in(&self, endpoints: Endpoints) -> AccessTokenResponse {
+        let uat = self.log_in().await;
+        *self.uat.lock().unwrap() = uat;
+        self.approve(endpoints, NOW).await
+    }
+
+    async fn log_in(&self) -> UserAuthToken {
         let mut uat = self.uat();
         uat.session_id = Uuid::new_v4();
-        *self.uat.lock().unwrap() = uat.clone();
         let cred_id = self
             .person()
             .await
@@ -125,13 +130,39 @@ impl<'a> Test<'a> {
             Value::Session(uat.session_id, session),
         )];
         self.change_person(NOW, changes).await;
-        self.approve(endpoints, NOW).await
+        uat
+    }
+
+    /// A request at the standard endpoints, and the code verifier for it.
+    fn request() -> (AuthoriseTransaction, PkceS256Secret) {
+        let secret = PkceS256Secret::default();
+        let request = serde_json::from_value(json!({
+            "response_type": "code",
+            "client_id": "test_resource_server",
+            "redirect_uri": REDIRECT,
+            "scope": "openid groups email mail",
+            "code_challenge": URL_SAFE_NO_PAD.encode(secret.to_challenge()),
+            "code_challenge_method": "S256",
+        }))
+        .unwrap();
+        (AuthoriseTransaction::new(request, at(NOW)), secret)
+    }
+
+    /// Whether the person has to consent when they sign in to the application with a new session.
+    async fn asks(&self) -> bool {
+        let uat = self.log_in().await;
+        let (transaction, _) = Self::request();
+        match step(self.idms, &uat, &transaction).await.unwrap() {
+            AuthoriseStep::Consent { .. } => true,
+            AuthoriseStep::Redirect { .. } => false,
+            _ => panic!("unexpected step"),
+        }
     }
 
     /// Approve the application with the current session. It uses the code at this time.
     async fn approve(&self, endpoints: Endpoints, used: u64) -> AccessTokenResponse {
         let uat = self.uat();
-        self.change_person(NOW, vec![Modify::Purged(Attribute::OAuth2ConsentScopeMap)])
+        self.change_person(NOW, vec![Modify::Purged(Attribute::OAuth2Consent)])
             .await;
         match endpoints {
             Adfs => {
@@ -145,17 +176,7 @@ impl<'a> Test<'a> {
                 .await
             }
             Standard => {
-                let secret = PkceS256Secret::default();
-                let request = serde_json::from_value(json!({
-                    "response_type": "code",
-                    "client_id": "test_resource_server",
-                    "redirect_uri": REDIRECT,
-                    "scope": "openid groups email mail",
-                    "code_challenge": URL_SAFE_NO_PAD.encode(secret.to_challenge()),
-                    "code_challenge_method": "S256",
-                }))
-                .unwrap();
-                let transaction = AuthoriseTransaction::new(request, at(NOW));
+                let (transaction, secret) = Self::request();
                 let (_, _, location) = consent(self.idms, &uat, &transaction).await;
                 let code = location
                     .query_pairs()
@@ -591,6 +612,115 @@ async fn early_ends(idms: &IdmServer, _idms_delayed: &mut IdmServerDelayed) {
         .unwrap();
         tx.commit().unwrap();
         assert_ended(endpoints, &tokens).await;
+    }
+}
+
+/// Somebody who ends the access of an application has to be asked before it comes back. Ending a
+/// login session is a logout, also from another device, and keeps the consent like everything else
+/// that the server ends by itself.
+#[idm_test]
+async fn consent_after_the_end(idms: &IdmServer, _idms_delayed: &mut IdmServerDelayed) {
+    consent_after_ends_at(idms, NOW + 10).await;
+}
+
+/// The same long after the login session has expired.
+#[idm_test]
+async fn consent_after_a_late_end(idms: &IdmServer, _idms_delayed: &mut IdmServerDelayed) {
+    consent_after_ends_at(idms, NOW + 5 * DAY).await;
+}
+
+/// The application was last used at this time.
+async fn consent_after_ends_at(idms: &IdmServer, used: u64) {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum End {
+        /// Of the OAuth2 session.
+        ByHand(Uuid),
+        /// Of the login session.
+        Login,
+        ByTheApplication,
+        Reuse,
+        Policy,
+        Itself,
+    }
+    use End::*;
+
+    let test = Test::new(idms, Some(30 * DAY), Some(90 * DAY)).await;
+    for (end, asks) in [
+        (ByHand(UUID_TESTPERSON_1), true),
+        (ByHand(UUID_IDM_ADMIN), true),
+        (Login, false),
+        (ByTheApplication, false),
+        (Reuse, false),
+        (Policy, false),
+        (Itself, false),
+    ] {
+        // Another device of the person has the same application.
+        let other = test.sign_in(Standard).await;
+        let first = test.sign_in(Standard).await;
+        assert!(!test.asks().await);
+        let tokens = test.refresh(Standard, &first, used).await.unwrap();
+
+        let mut late = used + 1;
+        match end {
+            ByHand(_) | Login => {
+                let actor = match end {
+                    ByHand(actor) => actor,
+                    _ => UUID_TESTPERSON_1,
+                };
+                let mut tx = idms.proxy_write(at(late)).await.unwrap();
+                let entry = tx.qs_write.internal_search_uuid(actor).unwrap();
+                // People can end their own without a reauthentication.
+                let ident = if actor == UUID_TESTPERSON_1 {
+                    Identity::from_impersonate_entry_readonly(entry)
+                } else {
+                    Identity::from_impersonate_entry_readwrite(entry)
+                };
+                let login = test.uat().session_id;
+                let person = tx.qs_write.internal_search_uuid(UUID_TESTPERSON_1).unwrap();
+                let (id, _) = person
+                    .get_ava_as_oauth2session_map(Attribute::OAuth2Session)
+                    .and_then(|map| map.iter().find(|(_, s)| s.parent == Some(login)))
+                    .unwrap();
+                let is_login = end == Login;
+                let event = DestroySessionTokenEvent {
+                    ident,
+                    target: UUID_TESTPERSON_1,
+                    token_id: if is_login { login } else { *id },
+                };
+                if is_login {
+                    tx.account_destroy_session_token(&event).unwrap();
+                } else {
+                    tx.account_destroy_oauth2_session(&event).unwrap();
+                }
+                tx.commit().unwrap();
+            }
+            ByTheApplication => {
+                let mut tx = idms.proxy_write(at(late)).await.unwrap();
+                let request = TokenRevokeRequest {
+                    token: tokens.access_token.clone(),
+                    token_type_hint: None,
+                    client_post_auth: Default::default(),
+                };
+                tx.oauth2_token_revoke(&request, at(late)).unwrap();
+                tx.commit().unwrap();
+            }
+            Reuse => test.assert_ended(Standard, &first, late).await,
+            Policy => {
+                modify(idms, UUID_IDM_ALL_ACCOUNTS, policy(None)).await;
+                late = late.max(LOGIN_END);
+            }
+            Itself => late = NOW + 30 * DAY,
+        }
+        test.assert_ended(Standard, &tokens, late).await;
+        assert_eq!(test.asks().await, asks, "{end:?} at {used}");
+        if end == Policy {
+            modify(idms, UUID_IDM_ALL_ACCOUNTS, policy(Some(90 * DAY))).await;
+        } else if end != Itself {
+            assert!(
+                test.refresh(Standard, &other, late).await.is_ok(),
+                "{end:?}"
+            );
+        }
     }
 }
 

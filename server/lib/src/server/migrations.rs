@@ -1110,6 +1110,22 @@ impl QueryServerWriteTransaction<'_> {
             syntax: SyntaxType::ResourceIndicator,
             ..Default::default()
         });
+        for attr in &mut attrs {
+            if attr.name == Attribute::OAuth2ConsentScopeMap {
+                attr.description =
+                    "What this account approved before oauth2_consent. This is no longer used"
+                        .into();
+            }
+        }
+        attrs.push(SchemaAttribute {
+            name: Attribute::OAuth2Consent,
+            uuid: uuid!("b1c39b1e-2a0a-4f4f-9d8e-6c4b8f0f7a35"),
+            description: "The requests of OAuth2 clients that this account has approved".into(),
+            multivalue: true,
+            indexed: true,
+            syntax: SyntaxType::Oauth2Consent,
+            ..Default::default()
+        });
         attrs.push(SchemaAttribute {
             name: Attribute::OAuth2RsAdfsCompat,
             uuid: uuid!("6b0f3a0c-6f0e-4a55-9d0b-0f0a3c1f7e52"),
@@ -1184,72 +1200,126 @@ impl QueryServerWriteTransaction<'_> {
             Attribute::OAuth2RsAdfsCompat,
             Attribute::OAuth2RsAdfsClientId,
         ]);
+        for class in classes.iter_mut().filter(|class| {
+            [EntryClass::Person, EntryClass::ServiceAccount]
+                .iter()
+                .any(|account| class.name == account.as_str())
+        }) {
+            class.systemmay.push(Attribute::OAuth2Consent);
+        }
         self.schema.extend_in_memory(attrs, classes)
     }
 
     pub(crate) fn migrate_domain_patch_level_4(&mut self) -> Result<(), OperationError> {
-        self.extend_oauth2_manage_profile(&[ATTR_OAUTH2_RS_RESOURCE_INDICATORS])
-    }
-
-    pub(crate) fn migrate_domain_patch_level_5(&mut self) -> Result<(), OperationError> {
-        self.extend_oauth2_manage_profile(&[
-            ATTR_OAUTH2_RS_ADFS_COMPAT,
-            ATTR_OAUTH2_RS_ADFS_CLIENT_ID,
-        ])
-    }
-
-    pub(crate) fn migrate_domain_patch_level_6(&mut self) -> Result<(), OperationError> {
-        self.extend_oauth2_manage_profile(&[ATTR_OAUTH2_GRANT_LIFETIME])?;
-        self.extend_profile(
-            UUID_IDM_ACP_GROUP_ACCOUNT_POLICY_MANAGE,
-            &[
-                Attribute::AcpSearchAttr,
-                Attribute::AcpModifyPresentAttr,
-                Attribute::AcpModifyRemovedAttr,
-            ],
-            &[ATTR_OAUTH2_GRANT_LIFETIME_LIMIT],
-        )?;
-        // People could already end their own login sessions.
-        self.extend_profile(
-            UUID_IDM_ACP_SELF_WRITE_V1,
-            &[Attribute::AcpModifyRemovedAttr],
-            &[ATTR_OAUTH2_SESSION],
-        )
-    }
-
-    /// Let the built-in OAuth2 management profile read and change more attributes.
-    fn extend_oauth2_manage_profile(&mut self, names: &[&str]) -> Result<(), OperationError> {
-        self.extend_profile(
+        self.extend_builtin_access(
             UUID_IDM_ACP_OAUTH2_MANAGE_V1,
+            ATTR_OAUTH2_RS_RESOURCE_INDICATORS,
             &[
                 Attribute::AcpSearchAttr,
                 Attribute::AcpCreateAttr,
                 Attribute::AcpModifyPresentAttr,
                 Attribute::AcpModifyRemovedAttr,
             ],
-            names,
         )
     }
 
-    /// Add attributes to these lists of a built-in profile.
-    fn extend_profile(
+    /// People, and those who manage an account, can see and withdraw consent. Nobody can give it for
+    /// somebody else.
+    pub(crate) fn migrate_domain_patch_level_5(&mut self) -> Result<(), OperationError> {
+        for (profile, access) in [
+            (UUID_IDM_ACP_SELF_READ, Attribute::AcpSearchAttr),
+            (UUID_IDM_ACP_SELF_WRITE_V1, Attribute::AcpModifyRemovedAttr),
+            (UUID_IDM_ACP_PEOPLE_READ_V1, Attribute::AcpSearchAttr),
+            (
+                UUID_IDM_ACP_PEOPLE_MANAGE_V1,
+                Attribute::AcpModifyRemovedAttr,
+            ),
+            (
+                UUID_IDM_ACP_SERVICE_ACCOUNT_MANAGE_V1,
+                Attribute::AcpSearchAttr,
+            ),
+            (
+                UUID_IDM_ACP_SERVICE_ACCOUNT_MANAGE_V1,
+                Attribute::AcpModifyRemovedAttr,
+            ),
+            (
+                UUID_IDM_ACP_SERVICE_ACCOUNT_ENTRY_MANAGER_V1,
+                Attribute::AcpSearchAttr,
+            ),
+            (
+                UUID_IDM_ACP_SERVICE_ACCOUNT_ENTRY_MANAGER_V1,
+                Attribute::AcpModifyRemovedAttr,
+            ),
+        ] {
+            self.extend_builtin_access(profile, ATTR_OAUTH2_CONSENT, &[access])?;
+        }
+        // The attribute is new, so its index has to be built. The index metadata comes from the
+        // schema, which may have been extended in this same reload.
+        self.reload_schema()?;
+        self.reindex(false)
+    }
+
+    pub(crate) fn migrate_domain_patch_level_6(&mut self) -> Result<(), OperationError> {
+        for name in [ATTR_OAUTH2_RS_ADFS_COMPAT, ATTR_OAUTH2_RS_ADFS_CLIENT_ID] {
+            self.extend_builtin_access(
+                UUID_IDM_ACP_OAUTH2_MANAGE_V1,
+                name,
+                &[
+                    Attribute::AcpSearchAttr,
+                    Attribute::AcpCreateAttr,
+                    Attribute::AcpModifyPresentAttr,
+                    Attribute::AcpModifyRemovedAttr,
+                ],
+            )?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn migrate_domain_patch_level_7(&mut self) -> Result<(), OperationError> {
+        self.extend_builtin_access(
+            UUID_IDM_ACP_OAUTH2_MANAGE_V1,
+            ATTR_OAUTH2_GRANT_LIFETIME,
+            &[
+                Attribute::AcpSearchAttr,
+                Attribute::AcpCreateAttr,
+                Attribute::AcpModifyPresentAttr,
+                Attribute::AcpModifyRemovedAttr,
+            ],
+        )?;
+        self.extend_builtin_access(
+            UUID_IDM_ACP_GROUP_ACCOUNT_POLICY_MANAGE,
+            ATTR_OAUTH2_GRANT_LIFETIME_LIMIT,
+            &[
+                Attribute::AcpSearchAttr,
+                Attribute::AcpModifyPresentAttr,
+                Attribute::AcpModifyRemovedAttr,
+            ],
+        )?;
+        // People could already end their own login sessions.
+        self.extend_builtin_access(
+            UUID_IDM_ACP_SELF_WRITE_V1,
+            ATTR_OAUTH2_SESSION,
+            &[Attribute::AcpModifyRemovedAttr],
+        )
+    }
+
+    /// Add an attribute to a built-in access control profile, if the profile still exists.
+    fn extend_builtin_access(
         &mut self,
         profile_uuid: Uuid,
-        lists: &[Attribute],
-        names: &[&str],
+        name: &str,
+        access: &[Attribute],
     ) -> Result<(), OperationError> {
         let profile = match self.internal_search_uuid(profile_uuid) {
             Ok(profile) => profile,
             Err(OperationError::NoMatchingEntries) => return Ok(()),
             Err(error) => return Err(error),
         };
+        let partial = PartialValue::new_iutf8(name);
         let mut changes = ModifyList::new();
-        for name in names {
-            let partial = PartialValue::new_iutf8(name);
-            for list in lists {
-                if !profile.attribute_equality(list, &partial) {
-                    changes.push_mod(Modify::Present(list.clone(), Value::new_iutf8n(name)));
-                }
+        for attr in access {
+            if !profile.attribute_equality(attr, &partial) {
+                changes.push_mod(Modify::Present(attr.clone(), Value::new_iutf8n(name)));
             }
         }
         if !changes.is_empty() {
@@ -1530,13 +1600,65 @@ mod tests {
             Attribute::AcpModifyPresentAttr,
             PartialValue::new_iutf8(ATTR_OAUTH2_RS_RESOURCE_INDICATORS),
         );
+        let consent = PartialValue::new_iutf8(ATTR_OAUTH2_CONSENT);
+        let consent_access = [
+            (UUID_IDM_ACP_SELF_READ, Attribute::AcpSearchAttr),
+            (UUID_IDM_ACP_SELF_WRITE_V1, Attribute::AcpModifyRemovedAttr),
+            (UUID_IDM_ACP_PEOPLE_READ_V1, Attribute::AcpSearchAttr),
+            (
+                UUID_IDM_ACP_PEOPLE_MANAGE_V1,
+                Attribute::AcpModifyRemovedAttr,
+            ),
+            (
+                UUID_IDM_ACP_SERVICE_ACCOUNT_MANAGE_V1,
+                Attribute::AcpSearchAttr,
+            ),
+            (
+                UUID_IDM_ACP_SERVICE_ACCOUNT_MANAGE_V1,
+                Attribute::AcpModifyRemovedAttr,
+            ),
+            (
+                UUID_IDM_ACP_SERVICE_ACCOUNT_ENTRY_MANAGER_V1,
+                Attribute::AcpSearchAttr,
+            ),
+            (
+                UUID_IDM_ACP_SERVICE_ACCOUNT_ENTRY_MANAGER_V1,
+                Attribute::AcpModifyRemovedAttr,
+            ),
+        ];
+        // How many of the profiles above have the access.
+        let consent_profiles = async |server: &QueryServer| {
+            let mut tx = server.read().await.unwrap();
+            let mut count = 0;
+            for (profile, access) in &consent_access {
+                let profile = tx.internal_search_uuid(*profile).unwrap();
+                assert!(!profile.attribute_equality(Attribute::AcpModifyPresentAttr, &consent));
+                count += usize::from(profile.attribute_equality(access, &consent));
+            }
+            count
+        };
         let registration_request = RegistrationRequest {
             redirect_uris: vec!["com.example.client:/callback".to_string()],
             ..Default::default()
         };
         let scopes = BTreeSet::from(["read".to_string()]);
 
-        for initial_level in [DOMAIN_LEVEL_1_13, DOMAIN_LEVEL_1_14] {
+        let consent_index = format!("idx_eq_{ATTR_OAUTH2_CONSENT}");
+        let has_consent_index = async |server: &QueryServer| {
+            let mut tx = server.read().await.unwrap();
+            tx.get_be_txn()
+                .list_indexes()
+                .unwrap()
+                .contains(&consent_index)
+        };
+
+        for (initial_level, initial_patch_level) in [
+            (DOMAIN_LEVEL_1_13, None),
+            (DOMAIN_LEVEL_1_14, Some(PATCH_LEVEL_3)),
+            (DOMAIN_LEVEL_1_14, Some(PATCH_LEVEL_4)),
+            (DOMAIN_LEVEL_1_14, Some(PATCH_LEVEL_5)),
+            (DOMAIN_LEVEL_1_14, Some(PATCH_LEVEL_6)),
+        ] {
             let dir = tempfile::tempdir().unwrap();
             let database = dir.path().join("kanidm.db");
             let server = open(&database);
@@ -1565,6 +1687,14 @@ mod tests {
                 has_resource_access(&server).await,
                 initial_level == DOMAIN_LEVEL_1_14
             );
+            assert_eq!(
+                consent_profiles(&server).await,
+                if initial_level == DOMAIN_LEVEL_1_14 {
+                    consent_access.len()
+                } else {
+                    0
+                }
+            );
             let service_uuid = Uuid::new_v4();
             {
                 let mut tx = server.write(duration_from_epoch_now()).await.unwrap();
@@ -1592,18 +1722,34 @@ mod tests {
                     )
                 )])
                 .unwrap();
-                if initial_level == DOMAIN_LEVEL_1_14 {
-                    // Simulate a 1.14 database from before the resource indicator patch.
-                    tx.internal_modify_uuid(UUID_IDM_ACP_OAUTH2_MANAGE_V1, &remove_resource_access)
+                if let Some(patch_level) = initial_patch_level {
+                    // Simulate a 1.14 database from before the patches.
+                    if patch_level < PATCH_LEVEL_4 {
+                        tx.internal_modify_uuid(
+                            UUID_IDM_ACP_OAUTH2_MANAGE_V1,
+                            &remove_resource_access,
+                        )
                         .unwrap();
-                    tx.internal_modify_uuid(UUID_IDM_ACP_OAUTH2_MANAGE_V1, &remove_adfs_access)
-                        .unwrap();
+                    }
+                    if patch_level < PATCH_LEVEL_5 {
+                        for (profile, access) in &consent_access {
+                            tx.internal_modify_uuid(
+                                *profile,
+                                &ModifyList::new_remove(access.clone(), consent.clone()),
+                            )
+                            .unwrap();
+                        }
+                    }
+                    if patch_level < PATCH_LEVEL_6 {
+                        tx.internal_modify_uuid(UUID_IDM_ACP_OAUTH2_MANAGE_V1, &remove_adfs_access)
+                            .unwrap();
+                    }
                     remove_grant_access(&mut tx);
                     tx.internal_modify_uuid(
                         UUID_DOMAIN_INFO,
                         &ModifyList::new_purge_and_set(
                             Attribute::PatchLevel,
-                            Value::Uint32(PATCH_LEVEL_3),
+                            Value::Uint32(patch_level),
                         ),
                     )
                     .unwrap();
@@ -1611,9 +1757,17 @@ mod tests {
                 tx.commit().unwrap();
             }
             drop(server);
+            let had_consent = initial_patch_level.is_some_and(|level| level >= PATCH_LEVEL_5);
+            if initial_patch_level.is_some() && !had_consent {
+                rusqlite::Connection::open(&database)
+                    .unwrap()
+                    .execute(&format!("DROP TABLE {consent_index}"), [])
+                    .unwrap();
+            }
 
             // The new process must build the in-memory schema from either on-disk level.
             let server = open(&database);
+            assert_eq!(has_consent_index(&server).await, had_consent);
             server
                 .initialise_helper(duration_from_epoch_now(), DOMAIN_LEVEL_1_14)
                 .await
@@ -1621,10 +1775,12 @@ mod tests {
             {
                 let tx = server.read().await.unwrap();
                 assert_eq!(tx.get_domain_version(), DOMAIN_LEVEL_1_14);
-                assert_eq!(tx.get_domain_patch_level(), PATCH_LEVEL_6);
+                assert_eq!(tx.get_domain_patch_level(), DOMAIN_TGT_PATCH_LEVEL);
                 assert!(installed(&tx));
             }
             assert!(has_resource_access(&server).await);
+            assert_eq!(consent_profiles(&server).await, consent_access.len());
+            assert!(has_consent_index(&server).await);
             assert_eq!(has_adfs_access(&server).await, [true; 8]);
             assert_eq!(has_grant_access(&server).await, [true; 8]);
             assert!(has_all_indexes(&server).await);
@@ -1679,6 +1835,13 @@ mod tests {
             tx.qs_write
                 .internal_modify_uuid(UUID_IDM_ACP_OAUTH2_MANAGE_V1, &remove_resource_access)
                 .unwrap();
+            let (profile, access) = &consent_access[0];
+            tx.qs_write
+                .internal_modify_uuid(
+                    *profile,
+                    &ModifyList::new_remove(access.clone(), consent.clone()),
+                )
+                .unwrap();
             tx.commit().unwrap();
             drop(idms);
             // The metadata of the server doesn't decide this, so that it can't hide a mistake.
@@ -1699,6 +1862,7 @@ mod tests {
                 .await
                 .unwrap();
             assert!(!has_resource_access(&server).await);
+            assert_eq!(consent_profiles(&server).await, consent_access.len() - 1);
 
             // The next patch adds its own attributes, and keeps the narrower permissions.
             let mut tx = server.write(duration_from_epoch_now()).await.unwrap();
@@ -1706,7 +1870,7 @@ mod tests {
                 .unwrap();
             tx.internal_modify_uuid(
                 UUID_DOMAIN_INFO,
-                &ModifyList::new_purge_and_set(Attribute::PatchLevel, Value::Uint32(PATCH_LEVEL_4)),
+                &ModifyList::new_purge_and_set(Attribute::PatchLevel, Value::Uint32(PATCH_LEVEL_5)),
             )
             .unwrap();
             tx.commit().unwrap();
@@ -1731,6 +1895,7 @@ mod tests {
                 .unwrap();
             assert_eq!(has_adfs_access(&server).await, [true; 8]);
             assert!(!has_resource_access(&server).await);
+            assert_eq!(consent_profiles(&server).await, consent_access.len() - 1);
             assert!(has_all_indexes(&server).await);
 
             // Another replica can have raised the patch level, which doesn't make the indexes here.
@@ -1750,7 +1915,7 @@ mod tests {
             remove_grant_access(&mut tx);
             tx.internal_modify_uuid(
                 UUID_DOMAIN_INFO,
-                &ModifyList::new_purge_and_set(Attribute::PatchLevel, Value::Uint32(PATCH_LEVEL_5)),
+                &ModifyList::new_purge_and_set(Attribute::PatchLevel, Value::Uint32(PATCH_LEVEL_6)),
             )
             .unwrap();
             tx.commit().unwrap();
@@ -1765,11 +1930,12 @@ mod tests {
             assert!(!has_resource_access(&server).await);
 
             // An explicit remigration that reapplies the built-in profiles
-            // also restores the resource indicator permissions.
+            // also restores the permissions from the patches.
             let mut tx = server.write(duration_from_epoch_now()).await.unwrap();
             tx.domain_remigrate(DOMAIN_LEVEL_1_12).unwrap();
             tx.commit().unwrap();
             assert!(has_resource_access(&server).await);
+            assert_eq!(consent_profiles(&server).await, consent_access.len());
         }
     }
 

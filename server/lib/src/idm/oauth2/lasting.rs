@@ -6,6 +6,9 @@
 //! * the approval and the lifetime of the client,
 //! * the end of the session, or later if the account policy of the person allows it.
 //!
+//! The approval is the time of the code. That can be without a question, if the consent is remembered
+//! or the client doesn't ask for it.
+//!
 //! Both settings count as they are at each refresh. [`SessionConsistency`] keeps the expired session
 //! for as long as the grant needs it, so a revoked session always means that somebody ended it.
 //!
