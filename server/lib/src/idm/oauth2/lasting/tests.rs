@@ -161,20 +161,17 @@ impl<'a> Test<'a> {
 
     /// Approve the application with the current session. It uses the code at this time.
     async fn approve(&self, endpoints: Endpoints, used: u64) -> AccessTokenResponse {
+        let code = self.approve_code(endpoints).await;
+        self.use_code(endpoints, &code, used).await.unwrap()
+    }
+
+    /// Approve the application with the current session, and get the code and the verifier for it.
+    async fn approve_code(&self, endpoints: Endpoints) -> (String, Option<String>) {
         let uat = self.uat();
         self.change_person(NOW, vec![Modify::Purged(Attribute::OAuth2Consent)])
             .await;
         match endpoints {
-            Adfs => {
-                let code = code(self.idms, &uat, &apple(&[])).await;
-                exchange(
-                    self.idms,
-                    APPLE_MAIL,
-                    code_grant(&code, APPLE_REDIRECT, None),
-                    at(used),
-                )
-                .await
-            }
+            Adfs => (code(self.idms, &uat, &apple(&[])).await, None),
             Standard => {
                 let (transaction, secret) = Self::request();
                 let (_, _, location) = consent(self.idms, &uat, &transaction).await;
@@ -182,16 +179,23 @@ impl<'a> Test<'a> {
                     .query_pairs()
                     .find_map(|(key, value)| (key == "code").then(|| value.into_owned()))
                     .unwrap();
-                standard_exchange(
-                    self.idms,
-                    "test_resource_server",
-                    code_grant(&code, REDIRECT, Some(secret.verifier())),
-                    at(used),
-                )
-                .await
+                (code, Some(secret.verifier().to_string()))
             }
         }
-        .unwrap()
+    }
+
+    async fn use_code(
+        &self,
+        endpoints: Endpoints,
+        (code, verifier): &(String, Option<String>),
+        ct: u64,
+    ) -> Result<AccessTokenResponse, Oauth2Error> {
+        let redirect = match endpoints {
+            Adfs => APPLE_REDIRECT,
+            Standard => REDIRECT,
+        };
+        let grant = code_grant(code, redirect, verifier.as_deref());
+        self.token(endpoints, grant, ct).await
     }
 
     async fn refresh(
@@ -200,7 +204,15 @@ impl<'a> Test<'a> {
         tokens: &AccessTokenResponse,
         ct: u64,
     ) -> Result<AccessTokenResponse, Oauth2Error> {
-        let grant = refresh_grant(tokens);
+        self.token(endpoints, refresh_grant(tokens), ct).await
+    }
+
+    async fn token(
+        &self,
+        endpoints: Endpoints,
+        grant: GrantTypeReq,
+        ct: u64,
+    ) -> Result<AccessTokenResponse, Oauth2Error> {
         match endpoints {
             Adfs => exchange(self.idms, APPLE_MAIL, grant, at(ct)).await,
             Standard => standard_exchange(self.idms, "test_resource_server", grant, at(ct)).await,
@@ -795,20 +807,89 @@ async fn reuse_is_detected(idms: &IdmServer, _idms_delayed: &mut IdmServerDelaye
     }
 }
 
-/// A code from the ADFS endpoints still works once, and using it again ends the grant.
+/// A code works once, and using it again ends the grant.
 #[idm_test]
 async fn code_reuse_is_detected(idms: &IdmServer, _idms_delayed: &mut IdmServerDelayed) {
-    let test = Test::new(idms, Some(30 * DAY), Some(90 * DAY)).await;
-    let code = code(idms, &test.uat(), &apple(&[])).await;
-    let grant = || code_grant(&code, APPLE_REDIRECT, None);
-    let tokens = exchange(idms, APPLE_MAIL, grant(), at(NOW)).await.unwrap();
-    assert_eq!(
-        exchange(idms, APPLE_MAIL, grant(), at(NOW + 1))
+    let test = Test::new(idms, None, Some(90 * DAY)).await;
+    for lifetime in [None, Some(30 * DAY)] {
+        modify(idms, test.client, client_settings(lifetime, 365 * DAY)).await;
+        for endpoints in [Standard, Adfs] {
+            let other = test.sign_in(endpoints).await;
+            let code = test.approve_code(endpoints).await;
+            let tokens = test.use_code(endpoints, &code, NOW).await.unwrap();
+            // It doesn't matter whether the client has used the refresh token since.
+            let tokens = test.refresh(endpoints, &tokens, NOW + 1).await.unwrap();
+
+            // Without the verifier, nobody can end the grant either.
+            if endpoints == Standard {
+                for verifier in [None, Some(PkceS256Secret::default().verifier().to_string())] {
+                    let stolen = (code.0.clone(), verifier);
+                    assert!(test.use_code(endpoints, &stolen, NOW + 2).await.is_err());
+                }
+            }
+            assert!(is_active(idms, &tokens, at(NOW + 3)).await);
+
+            for seconds in [4, 5] {
+                assert_eq!(
+                    test.use_code(endpoints, &code, NOW + seconds)
+                        .await
+                        .unwrap_err(),
+                    Oauth2Error::InvalidGrant,
+                    "{endpoints:?} {lifetime:?}"
+                );
+            }
+            assert!(!is_active(idms, &tokens, at(NOW + 6)).await);
+            test.assert_ended(endpoints, &tokens, NOW + 6).await;
+            // The other grant of the same login has nothing to do with it.
+            assert!(test.refresh(endpoints, &other, NOW + 7).await.is_ok());
+        }
+    }
+}
+
+/// Two replicas can't know that both of them accepted a code. They have the same session for it, so
+/// it ends once somebody uses the tokens that lost.
+#[idm_test]
+async fn code_reuse_on_replicas(idms: &IdmServer, _idms_delayed: &mut IdmServerDelayed) {
+    let (replica, _delayed, _audit) = setup_idm_test(TestConfiguration::default()).await;
+    let test = Test::new(idms, None, Some(90 * DAY)).await;
+    let on_replica = Test {
+        idms: &replica,
+        client: test.client,
+        uat: Mutex::new(test.uat()),
+    };
+    let mut codes = Vec::new();
+    for lifetime in [None, Some(30 * DAY)] {
+        modify(idms, test.client, client_settings(lifetime, 365 * DAY)).await;
+        for endpoints in [Standard, Adfs] {
+            codes.push((endpoints, test.approve_code(endpoints).await));
+        }
+    }
+    copy_to(idms, &replica, NOW + 1).await;
+
+    let mut grants = Vec::new();
+    for (endpoints, code) in &codes {
+        let first = test.use_code(*endpoints, code, NOW + 2).await.unwrap();
+        let second = on_replica
+            .use_code(*endpoints, code, NOW + 3)
             .await
-            .unwrap_err(),
-        Oauth2Error::InvalidGrant
-    );
-    test.assert_ended(Adfs, &tokens, NOW + 2).await;
+            .unwrap();
+        grants.push((*endpoints, first, second));
+    }
+    replicate(idms, &replica, NOW + 10).await;
+    replicate(&replica, idms, NOW + 11).await;
+    let sessions = test
+        .person()
+        .await
+        .get_ava_as_oauth2session_map(Attribute::OAuth2Session)
+        .cloned()
+        .unwrap();
+    assert_eq!(sessions.len(), codes.len());
+
+    for (endpoints, first, second) in &grants {
+        let second = test.refresh(*endpoints, second, NOW + 60).await.unwrap();
+        test.assert_ended(*endpoints, first, NOW + 120).await;
+        test.assert_ended(*endpoints, &second, NOW + 121).await;
+    }
 }
 
 /// A grant can't keep access that came from a group that the person has left.

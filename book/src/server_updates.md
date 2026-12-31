@@ -86,6 +86,9 @@ for [patch level 6](#114-pilot-patch-level-6). If you upgrade from before patch 
 changes, so also read the notes for each level that you skip. The first replica logs
 `Domain patch level has been raised to 7`.
 
+Every OAuth2 client can now exchange an authorisation code only once. If it does so again, the server ends the access from
+the first time. Sign-ins that are in progress during the upgrade fail, and people have to start them again.
+
 The upgrade gives access to these attributes in the built-in profiles:
 
 - OAuth2 administrators can set `oauth2_grant_lifetime` of a client.

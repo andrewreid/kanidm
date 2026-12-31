@@ -321,6 +321,8 @@ struct TokenExchangeCode {
     // key which gives us the assurance that it's the correct combination.
     pub account_uuid: Uuid,
     pub session_id: Uuid,
+    /// The OAuth2 session that the code creates. A code is spent once this exists.
+    oauth2_session_id: Uuid,
 
     pub expiry: u64,
 
@@ -1914,16 +1916,16 @@ impl IdmServerProxyWriteTransaction<'_> {
             resource: consent_req.resource.clone(),
             account_uuid,
             session_id: ident.get_session_id(),
+            oauth2_session_id: Uuid::new_v4(),
             expiry,
             code_challenge: consent_req.code_challenge,
             redirect_uri: consent_req.redirect_uri.clone(),
             scopes: consent_req.scopes.clone(),
             nonce: consent_req.nonce,
             auth_time: ident.last_verified_at(),
-            adfs: consent_req.adfs_client_id.map(|client_id| AdfsCode {
-                client_id,
-                session_id: Uuid::new_v4(),
-            }),
+            adfs: consent_req
+                .adfs_client_id
+                .map(|client_id| AdfsCode { client_id }),
         };
 
         // Encrypt the exchange token
@@ -2083,20 +2085,20 @@ impl IdmServerProxyWriteTransaction<'_> {
             o2rs.select_granted_resource(resources, code_xchg.resource.as_ref())?
         };
 
-        // PKCE stops somebody else from using a code. Without it, a second use of a code must at
-        // least end the access that the first one gave.
-        if let Some(adfs) = &code_xchg.adfs {
-            let is_spent = self
-                .qs_write
-                .internal_search_uuid(code_xchg.account_uuid)
-                .map_err(Oauth2Error::ServerError)?
-                .get_ava_as_oauth2session_map(Attribute::OAuth2Session)
-                .is_some_and(|sessions| sessions.contains_key(&adfs.session_id));
-            if is_spent {
-                security_info!(session_id = %adfs.session_id, "Attempt to reuse a code detected, destroying session");
-                self.revoke_oauth2_session(code_xchg.account_uuid, adfs.session_id)?;
-                return Err(Oauth2Error::InvalidGrant);
-            }
+        // A code works once. We can't tell who used it first, so a second use also ends the access
+        // from the first one, see RFC 6749 section 4.1.2. This comes after the checks of the secret
+        // and the verifier, so that a code alone isn't enough to end the access of somebody.
+        let session_id = code_xchg.oauth2_session_id;
+        let is_spent = self
+            .qs_write
+            .internal_search_uuid(code_xchg.account_uuid)
+            .map_err(Oauth2Error::ServerError)?
+            .get_ava_as_oauth2session_map(Attribute::OAuth2Session)
+            .is_some_and(|sessions| sessions.contains_key(&session_id));
+        if is_spent {
+            security_info!(%session_id, "Attempt to reuse a code detected, destroying session");
+            self.revoke_oauth2_session(code_xchg.account_uuid, session_id)?;
+            return Err(Oauth2Error::InvalidGrant);
         }
 
         /*
@@ -2128,11 +2130,6 @@ impl IdmServerProxyWriteTransaction<'_> {
             authorised_at,
             ct,
         )?;
-        let session_id = code_xchg
-            .adfs
-            .as_ref()
-            .map_or_else(Uuid::new_v4, |adfs| adfs.session_id);
-
         let scopes = code_xchg.scopes;
         let session_ctx = OAuth2SessionContext {
             auth_time: code_xchg.auth_time,
@@ -3634,6 +3631,7 @@ impl IdmServerProxyReadTransaction<'_> {
                 resource,
                 account_uuid,
                 session_id,
+                oauth2_session_id: Uuid::new_v4(),
                 expiry,
                 code_challenge,
                 redirect_uri: auth_req.redirect_uri.clone(),
@@ -8770,6 +8768,96 @@ mod tests {
         assert!(!valid);
 
         assert!(idms_prox_write.commit().is_ok());
+    }
+
+    /// Without PKCE, only the secret of the client protects a code. It still works once, and nobody
+    /// can end the access without the secret.
+    #[idm_test]
+    async fn test_idm_oauth2_code_reuse_invalidates_session(
+        idms: &IdmServer,
+        _idms_delayed: &mut IdmServerDelayed,
+    ) {
+        let ct = Duration::from_secs(TEST_CURRENT_TIME);
+        let (secret, _uat, ident, _) =
+            setup_oauth2_resource_server_basic(idms, ct, false, false).await;
+
+        let mut idms_prox_read = idms.proxy_read().await.unwrap();
+        let auth_req = AuthorisationRequest {
+            response_type: ResponseType::Code,
+            response_mode: None,
+            client_id: "test_resource_server".to_string(),
+            state: None,
+            pkce_request: None,
+            redirect_uri: Url::parse("https://demo.example.com/oauth2/result").unwrap(),
+            scope: btreeset![OAUTH2_SCOPE_OPENID.to_string()],
+            nonce: None,
+            oidc_ext: Default::default(),
+            max_age: None,
+            ui_locales: Default::default(),
+            prompt: Default::default(),
+            unknown_keys: Default::default(),
+        };
+        let AuthoriseResponse::ConsentRequested { consent_token, .. } = idms_prox_read
+            .check_oauth2_authorisation(
+                Some(&ident),
+                &auth_req,
+                &AuthorisationRequestContext::default(),
+                ct,
+            )
+            .expect("OAuth2 authorisation failed")
+        else {
+            unreachable!();
+        };
+        drop(idms_prox_read);
+
+        let mut idms_prox_write = idms.proxy_write(ct).await.unwrap();
+        let permit_success = idms_prox_write
+            .check_oauth2_authorise_permit(&ident, &consent_token, ct)
+            .expect("Failed to perform OAuth2 permit");
+        idms_prox_write.commit().unwrap();
+
+        let token_req: AccessTokenRequest = GrantTypeReq::AuthorizationCode {
+            resource: Vec::new(),
+            code: permit_success.code,
+            redirect_uri: Url::parse("https://demo.example.com/oauth2/result").unwrap(),
+            code_verifier: None,
+        }
+        .into();
+        let session_states = async || {
+            let mut idms_prox_read = idms.proxy_read().await.unwrap();
+            let entry = idms_prox_read
+                .qs_read
+                .internal_search_uuid(UUID_TESTPERSON_1)
+                .unwrap();
+            entry
+                .get_ava_as_oauth2session_map(Attribute::OAuth2Session)
+                .into_iter()
+                .flat_map(|sessions| sessions.values())
+                .map(|session| session.state.clone())
+                .collect::<Vec<_>>()
+        };
+
+        for (seconds, secret, error, is_revoked) in [
+            (0, secret.as_str(), None, false),
+            (1, "12345", Some(Oauth2Error::AuthenticationRequired), false),
+            (2, secret.as_str(), Some(Oauth2Error::InvalidGrant), true),
+            (3, secret.as_str(), Some(Oauth2Error::InvalidGrant), true),
+        ] {
+            let ct = ct + Duration::from_secs(seconds);
+            let client_authz = ClientAuthInfo::encode_basic("test_resource_server", secret);
+            let mut idms_prox_write = idms.proxy_write(ct).await.unwrap();
+            let result = idms_prox_write.check_oauth2_token_exchange(&client_authz, &token_req, ct);
+            assert_eq!(result.err(), error);
+            idms_prox_write.commit().unwrap();
+
+            let states = session_states().await;
+            assert_eq!(states.len(), 1);
+            assert_eq!(
+                matches!(states[0], SessionState::RevokedAt(_)),
+                is_revoked,
+                "after {seconds} seconds"
+            );
+        }
     }
 
     // Test session divergence. This means that we have to:

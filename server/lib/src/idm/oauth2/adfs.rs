@@ -184,8 +184,6 @@ pub struct AdfsKeySet {
 pub(super) struct AdfsCode {
     /// As the application sent it, which can be a fixed ID.
     pub client_id: String,
-    /// The session that the code creates. A code is spent once this exists.
-    pub session_id: Uuid,
 }
 
 /// How to issue tokens for a grant from these endpoints.
