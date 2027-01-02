@@ -301,11 +301,17 @@ In `server/core/src/lib.rs`, `launch_server_tasks` skips the interval actor duri
 pass explicitly in tests and real startup, shutdown and automatic restart on an isolated server. Keep unset destinations
 inert.
 
+**Paused or disabled destinations.** Commit directory removal evidence and clear it on requalification using the same
+transaction as an enabled pass before opening a provider session. Require the current writer designation and local
+activation. Send zero provider requests while dispatch is stopped. On the first permitted pass, use saved evidence for
+still-due suspensions even after directory purge. Verify that an undelivered suspension clears on requalification as it
+does during a provider outage, while an already inactive account remains subject to reinstatement review.
+
 **Restore before writes.** Exercise `restore_server_core` on a fresh host and in place on a previously activated host.
 Verify the existing local record is invalidated before restore. Check both attempted dispatches and provider traffic.
 Both must remain zero until a new designation generation and explicit activation. Restore a backup predating a
 successful create and verify recovery links the original User or holds uncertain ownership without duplication. Keep the
-previous writer isolated.
+previous writer isolated. Reconcile at the provider if the backup can predate recorded removals.
 
 **Exit.** Run the [first demonstration](#first-demonstration) and every stage 1 failure with the writer. Test a
 rolled-back write, missed wake-up, expiry without a write, a status update that must not retrigger the worker and loss

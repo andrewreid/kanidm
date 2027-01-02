@@ -417,7 +417,8 @@ For an approved, unblocked change, post the destination UUID and `command.apply_
 configuration and routing authority, checks the revision and recomputes the impact in the write transaction. If the
 review is stale, refresh and review again. The preview uses the local directory and the writer's last committed provider
 evidence. Wait for replication after configuration changes or failover and avoid concurrent edits on different replicas.
-Pausing the destination can end an in-flight pass before it records its observations.
+Pausing the destination can end an in-flight pass before it records its provider observations. The activated writer
+keeps recording directory evidence for due suspensions.
 
 After someone edits addresses at the provider, reconcile and check the destination's last completed pass. An inventory
 or recovery review can identify work for follow-up. The writer records changed addresses after verifying the linked User
@@ -1862,6 +1863,16 @@ deletion timers (including the proposed seven-day assignment grace period) and m
 Check person state before interpreting lost group references. Keep historical UUIDs independently of live references
 cleaned by `server/lib/src/plugins/refint.rs`. In `server/lib/src/server/recycle.rs`, `purge_recycled` converts entries
 to tombstones. A missing search result alone never proves purge.
+
+On each pass the designated and activated writer commits directory removal evidence even while the destination is paused
+or disabled. Both states block all provider requests. A suspension that remains due can use this evidence after the
+recycle entry and tombstone are purged. If the person qualifies again before suspension reaches the provider, the writer
+clears the removal evidence as it does during a provider outage. An account already inactive at the provider still
+requires operator review for reinstatement.
+
+Removal evidence is replicated with the assignment and survives a restart. A restored backup only contains evidence
+committed before it was taken. Reconcile directory changes and linked accounts at the provider during restore recovery
+to identify any removals that were missed.
 
 Record suspension intent before sending it. Record confirmed eligibility loss independently in the directory
 authorisation path, covering local commits, replication merges and clock-driven expiry. A worker that sees only the
