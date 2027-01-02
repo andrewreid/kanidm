@@ -2868,7 +2868,7 @@ impl IdmServerProxyWriteTransaction<'_> {
                 Err(err) => return Err(Oauth2Error::ServerError(err)),
             };
 
-            let s_claims = s_claims_for_account(o2rs, &account, &scopes);
+            let mut s_claims = s_claims_for_account(o2rs, &account, &scopes);
             // The administrator chose the custom claims for the manual client.
             let no_claims = BTreeMap::new();
             let claim_map = match &session_ctx.dynamic {
@@ -2878,6 +2878,12 @@ impl IdmServerProxyWriteTransaction<'_> {
             let mut extra_claims = extra_claims_for_account(&account, claim_map, &scopes);
             // A custom claim can't replace these.
             if is_adfs {
+                extra_claims.remove("preferred_username");
+                // Apple Mail on iOS refuses the sign-in if this is another address than that of the
+                // account. It doesn't look at `upn`.
+                if let Some(email) = &email {
+                    s_claims.preferred_username = Some(email.clone());
+                }
                 extra_claims.extend(
                     self.oauth2rs
                         .inner
