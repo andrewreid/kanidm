@@ -14,15 +14,16 @@ use hyper::{
     http::uri::Authority,
     Method, Request,
 };
-use kanidm_client::KanidmClientBuilder;
+use kanidm_client::{KanidmClient, KanidmClientBuilder};
 use kanidm_proto::scim_outbound::{
     AddressPolicy, AliasConfig, Command, EmailMode, Mapping, Mutation, Proposal, Reply, RuleConfig,
     Source, UsernameFormat, WriterBlock,
 };
 use kanidmd_core::{
-    config::{Configuration, TlsConfiguration},
+    config::{Configuration, IntegrationTestConfig, ServerRole, TlsConfiguration},
     create_server_core,
     scim_outbound::{ActivationStore, Hold, Status, Stopped, Writer},
+    CoreHandle,
 };
 use kanidmd_lib::{
     be::{Backend, BackendConfig},
@@ -36,12 +37,14 @@ use kanidmd_lib::{
     schema::Schema,
     testkit::{setup_test, TestConfiguration},
 };
-use kanidmd_testkit::{IDM_ADMIN_TEST_PASSWORD, IDM_ADMIN_TEST_USER};
+use kanidmd_testkit::{
+    ADMIN_TEST_PASSWORD, ADMIN_TEST_USER, IDM_ADMIN_TEST_PASSWORD, IDM_ADMIN_TEST_USER,
+};
 use serde_json::{json, Value as Json};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
-    net::TcpListener,
+    net::{SocketAddr, TcpListener},
     path::Path,
     process::Command as ProcessCommand,
     sync::{Arc, Mutex},
@@ -49,13 +52,13 @@ use std::{
 };
 use tempfile::NamedTempFile;
 
-const DESTINATION: Uuid = uuid!("20b251c4-f496-4b05-9429-71296e73ce05");
+pub(super) const DESTINATION: Uuid = uuid!("20b251c4-f496-4b05-9429-71296e73ce05");
 const PERSON: Uuid = uuid!("4ad544d0-46bb-4a62-82cb-1bc68bb9c27d");
 const RULE: Uuid = uuid!("67c8ce9e-3668-4a84-9f9e-7164b0c877db");
 const GROUP: Uuid = uuid!("5f7e7a2c-6d3c-4c43-9d65-1c1c8f0f4a01");
 const ALIAS: Uuid = uuid!("5f7e7a2c-6d3c-4c43-9d65-1c1c8f0f4a02");
 
-fn check_golden(name: &str, mut record: Json) {
+pub(super) fn check_golden(name: &str, mut record: Json) {
     record.sort_all_objects();
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/testkit/scim_outbound/golden")
@@ -163,7 +166,7 @@ impl Wire {
     }
 }
 
-fn normalise_record(record: &mut Json) {
+pub(super) fn normalise_record(record: &mut Json) {
     match record {
         Json::Object(fields) => {
             for (key, value) in fields {
@@ -205,7 +208,7 @@ fn retry_delay(observed_at: Option<u64>, retry_at: u64, expected: Option<u64>) -
         .unwrap_or(delay)
 }
 
-fn attempt_record(attempt: &Attempt, expected_delay: Option<u64>) -> Json {
+pub(super) fn attempt_record(attempt: &Attempt, expected_delay: Option<u64>) -> Json {
     let mut record = json!(attempt);
     if let Outcome::Rejected {
         retry_at: Some(retry_at),
@@ -222,7 +225,11 @@ fn attempt_record(attempt: &Attempt, expected_delay: Option<u64>) -> Json {
     record
 }
 
-fn status_record(status: &Status, last: Option<&Attempt>, expected_delay: Option<u64>) -> Json {
+pub(super) fn status_record(
+    status: &Status,
+    last: Option<&Attempt>,
+    expected_delay: Option<u64>,
+) -> Json {
     match status {
         Status::Settled => json!("Settled"),
         Status::Held(hold) => match hold {
@@ -270,7 +277,11 @@ fn person_and_group() -> [EntryInitNew; 2] {
     [person, group]
 }
 
-fn modify(tx: &mut QueryServerWriteTransaction<'_>, id: Uuid, changes: ModifyList<ModifyInvalid>) {
+pub(super) fn modify(
+    tx: &mut QueryServerWriteTransaction<'_>,
+    id: Uuid,
+    changes: ModifyList<ModifyInvalid>,
+) {
     let filter = filter!(f_eq(Attribute::Uuid, PartialValue::Uuid(id)));
     let event = ModifyEvent::new_internal(
         filter.validate(tx.get_schema()).unwrap(),
@@ -322,6 +333,185 @@ fn apply_rule(tx: &mut QueryServerWriteTransaction<'_>, operator: &Identity, ali
         |_| None,
     )
     .unwrap();
+}
+
+/// Configure, enable and activate the one destination of a disposable server.
+pub(super) async fn activate_writer(
+    server: &QueryServer,
+    ca: &TestCa,
+    (endpoint, token): (&Url, &str),
+    policy: AddressPolicy,
+    entries: Vec<EntryInitNew>,
+    apply_rules: impl FnOnce(&mut QueryServerWriteTransaction<'_>, &Identity),
+) -> (Identity, Writer) {
+    let mut tx = server.write(duration_from_epoch_now()).await.unwrap();
+    assert_eq!(
+        (tx.get_domain_version(), tx.get_domain_patch_level()),
+        (18, 11)
+    );
+    storage::check_schema(&tx).unwrap();
+    let create = CreateEvent::new_internal(entries);
+    tx.create(&create).unwrap();
+    // This operator already has directory visibility. Give it the separate outbound role.
+    modify(
+        &mut tx,
+        UUID_IDM_SCIM_ADMINS,
+        ModifyList::new_append(Attribute::Member, Value::ReferN(UUID_IDM_ADMIN)),
+    );
+    tx.commit().unwrap();
+    let mut tx = server.write(duration_from_epoch_now()).await.unwrap();
+    let filter = filter!(f_eq(Attribute::Uuid, PartialValue::Uuid(UUID_IDM_ADMIN)))
+        .validate(tx.get_schema())
+        .unwrap();
+    let operator = tx
+        .search(&SearchEvent {
+            ident: create.ident,
+            filter: filter.clone(),
+            filter_orig: filter,
+            attrs: None,
+            effective_access_check: false,
+        })
+        .unwrap()
+        .pop()
+        .unwrap();
+    let operator = Identity::from_impersonate_entry_readwrite(operator);
+    let config = Config::create(&mut tx, DESTINATION, endpoint.clone(), policy).unwrap();
+    let config = config
+        .change(&mut tx, Change::Credential(Some(token.into())))
+        .unwrap();
+    let replica = tx.scim_outbound_replica();
+    let config = config.change(&mut tx, Change::Designate(replica)).unwrap();
+    let designation = config.designation.unwrap();
+    apply_rules(&mut tx, &operator);
+
+    // Seed the saved activation of this one disposable writer. Administration and
+    // handover have their own tests. The writer still reads and checks the actual record.
+    fs::write(
+        ca.dir.path().join("kanidm.db.scim-outbound.json"),
+        json!({"version": 1, "active": {(DESTINATION.to_string()): designation}, "restored": false, "retired": []}).to_string(),
+    )
+    .unwrap();
+    let activation = ActivationStore::for_database(&ca.dir.path().join("kanidm.db"));
+    let revision = Config::read(&mut tx, DESTINATION).unwrap().revision;
+    admin::mutate(
+        &mut tx,
+        &operator,
+        Mutation {
+            destination: Some(DESTINATION),
+            command: Command::Enable {
+                revision,
+                generation: designation.generation,
+            },
+        },
+        |id| activation.get(id).unwrap(),
+    )
+    .unwrap();
+    tx.commit().unwrap();
+    let writer = Writer::new(
+        server.clone(),
+        activation,
+        BTreeMap::from([(DESTINATION, fs::read(ca.certificate_path()).unwrap())]),
+    );
+    (operator, writer)
+}
+
+pub(super) fn free_address() -> SocketAddr {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.local_addr().unwrap()
+}
+
+/// A server with a database on disk, which [`serve`] can open once this one is dropped.
+pub(super) async fn disk_server(ca: &TestCa, origin: &Url) -> QueryServer {
+    let schema = Schema::new().unwrap();
+    let indexes = schema.write().reload_idxmeta();
+    let backend = Backend::new(
+        BackendConfig::new(
+            Some(&ca.dir.path().join("kanidm.db")),
+            1,
+            kanidm_proto::internal::FsType::Generic,
+            Some(2048),
+        ),
+        indexes,
+        false,
+    )
+    .unwrap();
+    let now = duration_from_epoch_now();
+    let domain = origin.host_str().unwrap().to_string();
+    let server = QueryServer::new(backend, schema, domain, now).unwrap();
+    server.initialise_helper(now, 18).await.unwrap();
+    server
+}
+
+pub(super) async fn recover_idm_admin(server: &QueryServer, origin: &Url) {
+    let now = duration_from_epoch_now();
+    let (idm, _, _) = IdmServer::new(server.clone(), origin, true, now)
+        .await
+        .unwrap();
+    let mut tx = idm.proxy_write(now).await.unwrap();
+    tx.recover_account(IDM_ADMIN_TEST_USER, Some(IDM_ADMIN_TEST_PASSWORD))
+        .unwrap();
+    tx.commit().unwrap();
+}
+
+/// What a serving core is for. The test copy of the web client needs the integration-test mode, which
+/// disables the outbound writer, so one core can't have both.
+#[derive(Clone, Copy)]
+pub(super) enum Serve {
+    OutboundWriter,
+    WebClient,
+}
+
+/// Run a serving core on the database of [`disk_server`], and connect to it as an administrator.
+/// This fails if the core can't start, such as when something else took the address.
+pub(super) async fn serve(
+    ca: &TestCa,
+    address: SocketAddr,
+    origin: Url,
+    purpose: Serve,
+) -> Result<(CoreHandle, KanidmClient), ()> {
+    let mut config = Configuration::new_for_test();
+    config.address = vec![address.to_string()];
+    config.adminbindpath = ca
+        .dir
+        .path()
+        .join("admin.sock")
+        .to_str()
+        .unwrap()
+        .to_string();
+    config.db_path = Some(ca.dir.path().join("kanidm.db"));
+    config.migration_path = Some(ca.dir.path().join("migrations"));
+    config.domain = origin.host_str().unwrap().to_string();
+    config.origin = origin;
+    config.tls_config = Some(TlsConfiguration {
+        chain: ca.dir.path().join("chain.pem"),
+        key: ca.dir.path().join("key.pem"),
+        client_ca: None,
+    });
+    config.scim_outbound_ca = BTreeMap::from([(DESTINATION, ca.certificate_path())]);
+    if matches!(purpose, Serve::WebClient) {
+        config.role = ServerRole::WriteReplica;
+        config.integration_test_config = Some(Box::new(IntegrationTestConfig {
+            admin_user: ADMIN_TEST_USER.to_string(),
+            admin_password: ADMIN_TEST_PASSWORD.to_string(),
+            idm_admin_user: IDM_ADMIN_TEST_USER.to_string(),
+            idm_admin_password: IDM_ADMIN_TEST_PASSWORD.to_string(),
+            web_client_path: concat!(env!("CARGO_MANIFEST_DIR"), "/web-client").into(),
+        }));
+    }
+    let core = create_server_core(config, false).await?;
+    let client = KanidmClientBuilder::new()
+        .address(format!("https://localhost:{}", address.port()))
+        .enable_native_ca_roots(false)
+        .no_proxy()
+        .add_root_certificate_filepath(ca.certificate_path().to_str().unwrap())
+        .unwrap()
+        .build()
+        .unwrap();
+    client
+        .auth_simple_password(IDM_ADMIN_TEST_USER, IDM_ADMIN_TEST_PASSWORD)
+        .await
+        .unwrap();
+    Ok((core, client))
 }
 
 struct Lab {
@@ -387,95 +577,30 @@ impl Lab {
         .await;
         let credential = proxy.credential();
 
-        let mut tx = server.write(duration_from_epoch_now()).await.unwrap();
-        assert_eq!(
-            (tx.get_domain_version(), tx.get_domain_patch_level()),
-            (18, 11)
-        );
-        storage::check_schema(&tx).unwrap();
-        let create = CreateEvent::new_internal(person_and_group().into());
-        tx.create(&create).unwrap();
-        // This operator already has directory visibility. Give it the separate outbound role.
-        modify(
-            &mut tx,
-            UUID_IDM_SCIM_ADMINS,
-            ModifyList::new_append(Attribute::Member, Value::ReferN(UUID_IDM_ADMIN)),
-        );
-        tx.commit().unwrap();
-        let mut tx = server.write(duration_from_epoch_now()).await.unwrap();
-        let filter = filter!(f_eq(Attribute::Uuid, PartialValue::Uuid(UUID_IDM_ADMIN)))
-            .validate(tx.get_schema())
-            .unwrap();
-        let operator = tx
-            .search(&SearchEvent {
-                ident: create.ident,
-                filter: filter.clone(),
-                filter_orig: filter,
-                attrs: None,
-                effective_access_check: false,
-            })
-            .unwrap()
-            .pop()
-            .unwrap();
-        let operator = Identity::from_impersonate_entry_readwrite(operator);
-        let config = Config::create(
-            &mut tx,
-            DESTINATION,
-            credential.endpoint().clone(),
-            match mode {
-                EmailMode::ManagedAliases => AddressPolicy {
-                    username_format: UsernameFormat::Email,
-                    email_mode: mode,
-                    allowed_domains: BTreeSet::from([STAFF_DOMAIN.to_string()]),
-                    one_per_person_per_domain: false,
-                },
-                EmailMode::Contacts => AddressPolicy::default(),
+        let policy = match mode {
+            EmailMode::ManagedAliases => AddressPolicy {
+                username_format: UsernameFormat::Email,
+                email_mode: mode,
+                allowed_domains: BTreeSet::from([STAFF_DOMAIN.to_string()]),
+                one_per_person_per_domain: false,
+            },
+            EmailMode::Contacts => AddressPolicy::default(),
+        };
+        let (operator, writer) = activate_writer(
+            &server,
+            &ca,
+            (credential.endpoint(), credential.expose()),
+            policy,
+            person_and_group().into(),
+            |tx, operator| {
+                apply_rule(
+                    tx,
+                    operator,
+                    (mode == EmailMode::ManagedAliases).then_some("fixture-old@example.org"),
+                )
             },
         )
-        .unwrap();
-        let config = config
-            .change(
-                &mut tx,
-                Change::Credential(Some(credential.expose().into())),
-            )
-            .unwrap();
-        let replica = tx.scim_outbound_replica();
-        let config = config.change(&mut tx, Change::Designate(replica)).unwrap();
-        let designation = config.designation.unwrap();
-        apply_rule(
-            &mut tx,
-            &operator,
-            (mode == EmailMode::ManagedAliases).then_some("fixture-old@example.org"),
-        );
-
-        // Seed the saved activation of this one disposable writer. Administration and
-        // handover have their own tests. The writer still reads and checks the actual record.
-        fs::write(
-            ca.dir.path().join("kanidm.db.scim-outbound.json"),
-            json!({"version": 1, "active": {(DESTINATION.to_string()): designation}, "restored": false, "retired": []}).to_string(),
-        )
-        .unwrap();
-        let activation = ActivationStore::for_database(&ca.dir.path().join("kanidm.db"));
-        let revision = Config::read(&mut tx, DESTINATION).unwrap().revision;
-        admin::mutate(
-            &mut tx,
-            &operator,
-            Mutation {
-                destination: Some(DESTINATION),
-                command: Command::Enable {
-                    revision,
-                    generation: designation.generation,
-                },
-            },
-            |id| activation.get(id).unwrap(),
-        )
-        .unwrap();
-        tx.commit().unwrap();
-        let writer = Writer::new(
-            server.clone(),
-            activation,
-            BTreeMap::from([(DESTINATION, fs::read(ca.certificate_path()).unwrap())]),
-        );
+        .await;
         Self {
             server,
             operator,
@@ -793,30 +918,10 @@ async fn users_baseline_contacts() {
 async fn users_baseline_credential_probe() {
     sketching::test_init();
     let ca = TestCa::generate();
-    let db_path = ca.dir.path().join("kanidm.db");
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let address = listener.local_addr().unwrap();
-    drop(listener);
+    let address = free_address();
     let origin = Url::parse(&format!("https://localhost:{}", address.port())).unwrap();
-
-    // Run a serving core on the same disposable database as the direct writer tests.
     // Integration-test server mode disables the outbound writer.
-    let schema = Schema::new().unwrap();
-    let indexes = schema.write().reload_idxmeta();
-    let backend = Backend::new(
-        BackendConfig::new(
-            Some(&db_path),
-            1,
-            kanidm_proto::internal::FsType::Generic,
-            Some(2048),
-        ),
-        indexes,
-        false,
-    )
-    .unwrap();
-    let now = duration_from_epoch_now();
-    let server = QueryServer::new(backend, schema, "localhost".to_string(), now).unwrap();
-    server.initialise_helper(now, 18).await.unwrap();
+    let server = disk_server(&ca, &origin).await;
     let lab = Lab::start_on(
         server,
         ca,
@@ -827,17 +932,10 @@ async fn users_baseline_credential_probe() {
     .await;
     lab.modify(GROUP, ModifyList::new_purge(Attribute::Member))
         .await;
-    let (idm, _, _) = IdmServer::new(lab.server.clone(), &origin, true, now)
-        .await
-        .unwrap();
-    let mut tx = idm.proxy_write(duration_from_epoch_now()).await.unwrap();
-    tx.recover_account(IDM_ADMIN_TEST_USER, Some(IDM_ADMIN_TEST_PASSWORD))
-        .unwrap();
-    let revision = Config::read(&mut tx.qs_write, DESTINATION)
-        .unwrap()
-        .revision;
-    tx.commit().unwrap();
-    drop(idm);
+    recover_idm_admin(&lab.server, &origin).await;
+    let mut tx = lab.server.read().await.unwrap();
+    let revision = Config::read(&mut tx, DESTINATION).unwrap().revision;
+    drop(tx);
     let Lab {
         server,
         writer,
@@ -849,36 +947,7 @@ async fn users_baseline_credential_probe() {
     } = lab;
     drop((server, writer));
 
-    let mut config = Configuration::new_for_test();
-    config.address = vec![address.to_string()];
-    config.adminbindpath = ca
-        .dir
-        .path()
-        .join("admin.sock")
-        .to_str()
-        .unwrap()
-        .to_string();
-    config.db_path = Some(db_path);
-    config.migration_path = Some(ca.dir.path().join("migrations"));
-    config.domain = "localhost".to_string();
-    config.origin = origin.clone();
-    config.tls_config = Some(TlsConfiguration {
-        chain: ca.dir.path().join("chain.pem"),
-        key: ca.dir.path().join("key.pem"),
-        client_ca: None,
-    });
-    config.scim_outbound_ca = BTreeMap::from([(DESTINATION, ca.certificate_path())]);
-    let mut core = create_server_core(config, false).await.unwrap();
-    let client = KanidmClientBuilder::new()
-        .address(origin.to_string())
-        .enable_native_ca_roots(false)
-        .no_proxy()
-        .add_root_certificate_filepath(ca.certificate_path().to_str().unwrap())
-        .unwrap()
-        .build()
-        .unwrap();
-    client
-        .auth_simple_password(IDM_ADMIN_TEST_USER, IDM_ADMIN_TEST_PASSWORD)
+    let (mut core, client) = serve(&ca, address, origin, Serve::OutboundWriter)
         .await
         .unwrap();
     let reply = tokio::time::timeout(Duration::from_secs(5), async {
