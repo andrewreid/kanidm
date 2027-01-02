@@ -22,11 +22,12 @@ confirmed. The historical runs below cover the
 
 ## Users baseline (PIL-01)
 
-The [PIL-01 baseline](https://github.com/andrewreid/kanidm/wiki/Outbound-SCIM-Campaign-Plan#pil-01) pins
-`f9912fc6f95647f84ee379d0e34e0953dcb063f5` (`1.13.0-dev`) at domain level 18 (1.14), patch level 10.
-The writer tests check both levels on freshly migrated databases. They use this repository's HTTPS
-provider fixture with synthetic accounts. The credential probe also runs the serving core with a
-disposable local database.
+The [PIL-01 baseline](https://github.com/andrewreid/kanidm/wiki/Outbound-SCIM-Campaign-Plan#pil-01) was
+originally recorded at `f9912fc6f95647f84ee379d0e34e0953dcb063f5` (`1.13.0-dev`), domain level 18
+(1.14), patch level 10. When UI branding raised the patch level to 11, the baseline was re-recorded.
+Only the recorded `patch_level` fields changed. The writer tests check domain level 18 and patch
+level 11 on freshly migrated databases. They use this repository's HTTPS provider fixture with
+synthetic accounts. The credential probe also runs the serving core with a disposable local database.
 
 - [Lifecycle](golden/lifecycle.json) records inventory, both filtered lookups, individual reads,
   create, conditional display-name and combined alias PATCH, and suspension without a validator.
