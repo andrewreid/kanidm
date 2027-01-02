@@ -133,6 +133,23 @@ fn assignment_vectors() {
     let published: AssignmentVectors =
         serde_json::from_str(include_str!("assignment_id_v1.json")).unwrap();
     assert_eq!(published.version, 1);
+    // Exactly these, so none can be replaced by a copy of another one.
+    let inputs: BTreeSet<_> = published
+        .vectors
+        .iter()
+        .map(|vector| (vector.destination, vector.person, vector.rule))
+        .collect();
+    let leading_zeros = uuid!("00000001-0203-4405-8607-08090a0b0c0d");
+    assert_eq!(
+        inputs,
+        BTreeSet::from([
+            (DEST, SAM, STAFF),
+            (DEST, SAM, CONSULTING),
+            (SAM, DEST, STAFF),
+            (DEST, leading_zeros, STAFF),
+            (Uuid::nil(), Uuid::nil(), Uuid::nil()),
+        ])
+    );
     for vector in published.vectors {
         let (destination, person, rule) = (vector.destination, vector.person, vector.rule);
         assert_eq!(
