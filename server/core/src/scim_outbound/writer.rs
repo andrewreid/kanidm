@@ -462,16 +462,26 @@ impl Writer {
         if !config.configured() {
             return Err(Stopped::NoCredential);
         }
-        let designation = self.designation(replica, config)?;
-        if health.drained && health.ready == Some(designation.generation) {
-            return Err(Stopped::Drained);
-        }
+        let designation = self.active_designation(replica, config, health)?;
         match health.quarantine() {
             Some(quarantine) if purpose != Purpose::Check => {
                 Err(Stopped::Quarantined(quarantine.next_check_at))
             }
             _ => Ok(designation),
         }
+    }
+
+    fn active_designation(
+        &self,
+        replica: Uuid,
+        config: &Config,
+        health: &Health,
+    ) -> Result<Designation, Stopped> {
+        let designation = self.designation(replica, config)?;
+        if health.drained && health.ready == Some(designation.generation) {
+            return Err(Stopped::Drained);
+        }
+        Ok(designation)
     }
 
     /// The committed designation, if it names this server and this host was activated for it.
@@ -803,7 +813,7 @@ impl Writer {
     }
 
     /// Record every suspension that is due, whether or not it can be sent now. It then stays due
-    /// and visible during a quarantine, and after the person's entry is purged.
+    /// and visible while dispatch is blocked, and after the person's entry is purged.
     async fn record_removals(&self, destination: Uuid) -> Result<(), Stopped> {
         let mut tx = self.write().await?;
         let (snapshot, changed) = Snapshot::read_and_record_removals(
@@ -812,16 +822,22 @@ impl Writer {
             duration_from_epoch_now(),
             None,
         )?;
-        self.authorise(
-            tx.scim_outbound_replica(),
-            &snapshot.config,
-            &snapshot.health,
-            Purpose::Check,
-        )?;
+        let replica = tx.scim_outbound_replica();
+        let config = &snapshot.config;
+        let health = &snapshot.health;
+        let dispatch = self.authorise(replica, config, health, Purpose::Check);
+        match &dispatch {
+            Ok(_) => {}
+            // Dispatch stays stopped. The active writer can still commit the
+            // directory evidence, even if the credential was cleared.
+            Err(Stopped::Paused | Stopped::Disabled)
+                if self.active_designation(replica, config, health).is_ok() => {}
+            Err(_) => return dispatch.map(drop),
+        }
         if changed {
             tx.commit()?;
         }
-        Ok(())
+        dispatch.map(drop)
     }
 
     /// Record every suspended User that was now seen active, before anything else can fail.

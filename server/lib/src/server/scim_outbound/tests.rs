@@ -237,6 +237,7 @@ mod handover;
 mod host_restore;
 mod live;
 mod operations;
+mod paused;
 mod process;
 
 /// One writer and its provider, which share a clock that skips the writer's delays.

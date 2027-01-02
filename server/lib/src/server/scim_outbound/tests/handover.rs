@@ -392,6 +392,72 @@ async fn assert_replicated(server: &QueryServer, expected: &Snapshot) {
     assert_eq!(actual.assignments, expected.assignments);
 }
 
+#[qs_pair_test(domain_level = DOMAIN_LEVEL_1_14)]
+async fn only_the_activated_writer_captures_removal_during_handover_pause(
+    a: &QueryServer,
+    b: &QueryServer,
+) {
+    let mut lab = Lab::start(a, Behaviour::default()).await;
+    lab.pass().await;
+    let staff = lab.row(STAFF_ID).await.unwrap();
+    let consulting = lab.row(CONSULTING_ID).await.unwrap();
+    let mut tx = write(a).await;
+    change(&mut tx, Change::Paused(true));
+    tx.commit().unwrap();
+    lab.leave_staff().await;
+    refresh(a, b).await;
+
+    let requests = lab.proxy.events().len();
+    let dir = tempfile::tempdir().unwrap();
+    let replacement = Writer::new(
+        b.clone(),
+        ActivationStore::for_database(&dir.path().join("kanidm.db")),
+        BTreeMap::from([(DEST, std::fs::read(lab.ca.certificate_path()).unwrap())]),
+    );
+    assert_eq!(
+        replacement.reconcile(DEST).await.stopped,
+        Some(Stopped::Paused)
+    );
+    assert_eq!(row(b).await.as_ref(), Some(&staff));
+    assert_silent(&lab, Stopped::Paused).await;
+    let pending = lab.row(STAFF_ID).await.unwrap();
+    assert!(pending.pending_suspension() && pending.confirmed_removal());
+    lab.writer.drain(DEST).await.unwrap();
+    increment(a, b).await;
+    assert_eq!(row(b).await.as_ref(), Some(&pending));
+
+    // Repeat with B designated but not activated. Draining A and designating B
+    // do not let either host record a newly discovered removal.
+    lab.modify(CONTRACTORS, m_purge(Attribute::Member)).await;
+    assert_silent(&lab, Stopped::Paused).await;
+    assert_eq!(lab.row(CONSULTING_ID).await.as_ref(), Some(&consulting));
+    increment(a, b).await;
+    lab.server = b.clone();
+    lab.writer = replacement;
+    let generation = lab.designate().await;
+    assert_silent(&lab, Stopped::Paused).await;
+    assert_eq!(lab.row(CONSULTING_ID).await.as_ref(), Some(&consulting));
+    lab.writer.activate(DEST, generation).await.unwrap();
+    assert_silent(&lab, Stopped::Paused).await;
+    let second = lab.row(CONSULTING_ID).await.unwrap();
+    assert!(second.pending_suspension() && second.confirmed_removal());
+    assert_eq!(second.attempts, consulting.attempts);
+    assert_eq!(lab.row(STAFF_ID).await.as_ref(), Some(&pending));
+    assert_eq!(lab.proxy.events().len(), requests);
+
+    let mut tx = write(b).await;
+    change(&mut tx, Change::Paused(false));
+    tx.commit().unwrap();
+    assert_eq!(
+        lab.pass().await,
+        BTreeMap::from([
+            (STAFF_ID, Status::Settled),
+            (CONSULTING_ID, Status::Settled)
+        ])
+    );
+    assert_eq!((lab.forwarded("POST"), lab.forwarded("PATCH")), (2, 2));
+}
+
 /// A lost the response to one suspension and never sent the other. After purge,
 /// B has only the replicated removal evidence and its own reads of the linked Users.
 /// Rebuild B after purge, then return its results to A incrementally before a full rebuild.
