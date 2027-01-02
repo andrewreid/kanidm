@@ -97,6 +97,7 @@
   - [Replication Coordinator](developers/designs/replication_coordinator.md)
   - [Replication Design and Notes](developers/designs/replication_design_and_notes.md)
   - [Outbound SCIM provisioning](developers/designs/scim_outbound.md)
+    - [Assignment identifier](developers/designs/scim_outbound_assignment_id.md)
     - [Implementation plan](developers/designs/scim_outbound_implementation.md)
     - [Extraction provenance](developers/designs/scim_outbound_provenance.md)
   - [REST Interface](developers/designs/rest_interface.md)
