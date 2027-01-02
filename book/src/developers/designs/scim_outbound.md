@@ -95,6 +95,9 @@ The pilot adapts this model in four ways.
 
 Use synthetic accounts on disposable instances. Run provisioning and sign-in checks separately.
 
+The [pilot contract](scim_outbound_pilot_contract.md) states what the exporter sends, what a provider must do, and how to
+stop a Users pilot.
+
 1. **Provisioning.** Assign Sam to Staff directly and through a group, then add Consulting. Expect two linked Users. Add
    a cross-domain alias to Staff. Remove one Staff path, then the last. Only the last removal suspends Staff. Verify
    continued delivery and unaffected Consulting and Finance membership. Repeat with the writer offline.

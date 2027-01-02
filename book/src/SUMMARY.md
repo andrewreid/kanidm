@@ -100,6 +100,7 @@
     - [Assignment identifier](developers/designs/scim_outbound_assignment_id.md)
     - [Implementation plan](developers/designs/scim_outbound_implementation.md)
     - [Extraction provenance](developers/designs/scim_outbound_provenance.md)
+    - [Pilot contract](developers/designs/scim_outbound_pilot_contract.md)
   - [REST Interface](developers/designs/rest_interface.md)
   - [Unixd Multi Resolver 2024](developers/designs/unixd_multi_resolver_2024.md)
   - [Web Client and HTTP API](developers/designs/web_client_api.md)
