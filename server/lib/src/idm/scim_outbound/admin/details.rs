@@ -278,7 +278,7 @@ impl Target {
                 person,
                 rule,
             });
-            if row.pending_suspension() {
+            if row.suspension_due() {
                 pending_suspensions.push(PendingSuspension {
                     assignment,
                     person,

@@ -1867,12 +1867,19 @@ to tombstones. A missing search result alone never proves purge.
 On each pass the designated and activated writer commits directory removal evidence even while the destination is paused
 or disabled. Both states block all provider requests. A suspension that remains due can use this evidence after the
 recycle entry and tombstone are purged. If the person qualifies again before suspension reaches the provider, the writer
-clears the removal evidence as it does during a provider outage. An account already inactive at the provider still
-requires operator review for reinstatement.
+clears the removal evidence and due time as it does during a provider outage. Status stops reporting that suspension as
+due. The change to suspended intent still advanced its revision and reset the first failure time. Returning to present
+intent advances the revision again, so a previously refused approved edit can be retried without an operator retry. An
+account already inactive at the provider still requires operator review for reinstatement.
 
 Removal evidence is replicated with the assignment and survives a restart. A restored backup only contains evidence
 committed before it was taken. Reconcile directory changes and linked accounts at the provider during restore recovery
 to identify any removals that were missed.
+
+An endpoint change clears the designation and disables dispatch. Recording stops until a writer is designated and
+activated again. Recording also stops during deactivation, from drain until the successor is activated, and during
+server downtime. Restore requires a fresh designation and activation. Arrange for an authorised pass before the
+remaining directory retention expires, or check affected accounts at the provider and suspend them there when needed.
 
 Record suspension intent before sending it. Record confirmed eligibility loss independently in the directory
 authorisation path, covering local commits, replication merges and clock-driven expiry. A worker that sees only the

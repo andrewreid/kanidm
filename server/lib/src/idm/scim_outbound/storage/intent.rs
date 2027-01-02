@@ -305,6 +305,12 @@ impl Assignment {
         self.desired == Desired::Suspended && self.completed_revision != Some(self.revision)
     }
 
+    /// Requalification can clear the removal and due time before reconciliation revises the intent.
+    /// A confirmed removal also covers older assignments saved without a due time.
+    pub(crate) fn suspension_due(&self) -> bool {
+        self.pending_suspension() && (self.suspension_due_at.is_some() || self.confirmed_removal())
+    }
+
     pub(crate) fn confirmed_removal(&self) -> bool {
         self.desired == Desired::Suspended
             && self.removal.as_ref().is_some_and(|removal| {

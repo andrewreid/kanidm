@@ -943,10 +943,19 @@ async fn drain_does_not_queue_behind_a_pass(server: &QueryServer) {
     assert!(!lab.status(&actor).await.health.drained);
 }
 
-#[qs_test]
-async fn drain_survives_a_failed_local_write(server: &QueryServer) {
+async fn drain_with_failed_local_write(server: &QueryServer, paused: bool) {
     let lab = Lab::start(server, Behaviour::default()).await;
+    lab.only_staff().await;
+    lab.pass().await;
+    let original = lab.row(STAFF_ID).await.unwrap();
     let actor = lab.operator().await;
+    if paused {
+        let revision = lab.revision().await;
+        assert!(matches!(
+            lab.administer(&actor, Command::Pause { revision }).await,
+            Ok(Reply::Applied { .. })
+        ));
+    }
     let current = lab.activation().get(DEST).unwrap().unwrap();
     let revision = lab.revision().await;
     let drain = || Command::Drain {
@@ -963,7 +972,17 @@ async fn drain_survives_a_failed_local_write(server: &QueryServer) {
     ));
     assert!(lab.status(&actor).await.health.drained);
     assert_eq!(lab.activation().get(DEST), Ok(Some(current)));
-    assert_silent(&lab, Stopped::Drained).await;
+    let mut tx = write(server).await;
+    tx.internal_delete_uuid(SAM).unwrap();
+    tx.commit().unwrap();
+    let stopped = if paused {
+        Stopped::Paused
+    } else {
+        Stopped::Drained
+    };
+    let requests = lab.proxy.events().len();
+    assert_silent(&lab, stopped).await;
+    assert_eq!(lab.row(STAFF_ID).await.as_ref(), Some(&original));
 
     std::fs::remove_dir(temporary).unwrap();
     assert!(matches!(
@@ -971,7 +990,17 @@ async fn drain_survives_a_failed_local_write(server: &QueryServer) {
         Ok(Reply::Drained)
     ));
     assert_eq!(lab.activation().get(DEST), Ok(None));
-    assert!(lab.proxy.events().is_empty());
+    assert_eq!(lab.proxy.events().len(), requests);
+}
+
+#[qs_test]
+async fn drain_survives_a_failed_local_write(server: &QueryServer) {
+    drain_with_failed_local_write(server, false).await;
+}
+
+#[qs_test]
+async fn paused_drain_survives_a_failed_local_write(server: &QueryServer) {
+    drain_with_failed_local_write(server, true).await;
 }
 
 /// The same application gets another address.

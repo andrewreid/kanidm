@@ -16,7 +16,7 @@ impl Dispatch {
         match self {
             Self::Paused => change(&mut tx, Change::Paused(true)),
             Self::Disabled => change(&mut tx, Change::Credential(None)),
-            Self::Outage => return,
+            Self::Outage => return lab.proxy.fence(true),
         };
         tx.commit().unwrap();
     }
@@ -26,7 +26,6 @@ impl Dispatch {
             Self::Paused => assert_silent(lab, Stopped::Paused).await,
             Self::Disabled => assert_silent(lab, Stopped::Disabled).await,
             Self::Outage => {
-                lab.proxy.inject(Fault::RefuseConnection);
                 let report = lab.writer.reconcile(DEST).await;
                 assert_eq!(report.stopped, Some(Stopped::Unreachable));
             }
@@ -41,7 +40,7 @@ impl Dispatch {
                 &mut tx,
                 Change::Credential(Some(lab.proxy.credential().expose().to_owned())),
             ),
-            Self::Outage => return,
+            Self::Outage => return lab.proxy.fence(false),
         };
         tx.commit().unwrap();
         if matches!(self, Self::Disabled) {
@@ -59,8 +58,37 @@ async fn assert_pending(lab: &Lab, id: Uuid, original: &Assignment) -> Assignmen
     row
 }
 
+async fn assert_reported_suspensions(lab: &Lab, actor: &Identity, expected: &[Uuid]) {
+    let status = lab.status(actor).await;
+    assert_eq!(status.pending_suspensions, expected.len());
+    assert_eq!(
+        status.health.suspension_due_since.is_some(),
+        !expected.is_empty()
+    );
+    let mut tx = lab.server.read().await.unwrap();
+    let Reply::Details(Some(details)) = admin::query(
+        &mut tx,
+        actor,
+        DEST,
+        Query::Details,
+        duration_from_epoch_now(),
+    )
+    .unwrap() else {
+        panic!("Expected visible assignment details");
+    };
+    let listed: BTreeSet<_> = details
+        .pending_suspensions
+        .unwrap()
+        .iter()
+        .map(|row| row.assignment)
+        .collect();
+    assert_eq!(listed, expected.iter().copied().collect());
+    assert_eq!(details.outstanding.unwrap().len(), 2);
+}
+
 async fn requalification(server: &QueryServer, dispatch: Dispatch) {
     let lab = Lab::start(server, Behaviour::default()).await;
+    let actor = lab.operator().await;
     lab.pass().await;
     let staff = lab.row(STAFF_ID).await.unwrap();
     let consulting = lab.row(CONSULTING_ID).await.unwrap();
@@ -74,20 +102,19 @@ async fn requalification(server: &QueryServer, dispatch: Dispatch) {
     for (id, original) in [(STAFF_ID, &staff), (CONSULTING_ID, &consulting)] {
         assert_pending(&lab, id, original).await;
     }
+    assert_reported_suspensions(&lab, &actor, &[STAFF_ID, CONSULTING_ID]).await;
     for group in [STAFF_GROUP, CONTRACTORS] {
         lab.modify(group, m_pres(Attribute::Member, &Value::ReferN(SAM)))
             .await;
     }
-    // The outage reference resumes contact on the next pass. Pause and disable can
-    // already clear the evidence without any provider contact.
-    if !matches!(dispatch, Dispatch::Outage) {
-        dispatch.pass(&lab).await;
-        for id in [STAFF_ID, CONSULTING_ID] {
-            let row = lab.row(id).await.unwrap();
-            assert!(!row.confirmed_removal());
-            assert_eq!(row.suspension_due_at, None);
-        }
+    dispatch.pass(&lab).await;
+    for id in [STAFF_ID, CONSULTING_ID] {
+        let row = lab.row(id).await.unwrap();
+        assert!(row.pending_suspension());
+        assert!(!row.confirmed_removal());
+        assert_eq!(row.suspension_due_at, None);
     }
+    assert_reported_suspensions(&lab, &actor, &[]).await;
     dispatch.resume(&lab).await;
     let report = lab.pass().await;
     assert_eq!(report[&STAFF_ID], Status::Settled);
@@ -118,6 +145,66 @@ async fn requalification_while_paused(server: &QueryServer) {
 #[qs_test]
 async fn requalification_while_disabled(server: &QueryServer) {
     requalification(server, Dispatch::Disabled).await;
+}
+
+async fn refused_edit_after_requalification(server: &QueryServer, dispatch: Dispatch) {
+    let lab = Lab::start(server, Behaviour::default()).await;
+    lab.only_staff().await;
+    lab.pass().await;
+    lab.modify(
+        SAM,
+        Modify::Set(
+            Attribute::DisplayName,
+            ValueSetUtf8::new("Sam Changed".into()),
+        ),
+    )
+    .await;
+    lab.proxy.inject(Fault::RefuseUpdate);
+    let refused = Status::Held(Hold::Refused(403));
+    assert_eq!(lab.pass().await[&STAFF_ID], refused);
+    let rejected = lab.row(STAFF_ID).await.unwrap();
+    assert!(rejected.first_failure_at.is_some());
+    assert_eq!(lab.pass().await[&STAFF_ID], refused);
+    assert_eq!(lab.row(STAFF_ID).await.as_ref(), Some(&rejected));
+
+    dispatch.stop(&lab).await;
+    lab.leave_staff().await;
+    dispatch.pass(&lab).await;
+    lab.modify(STAFF_GROUP, m_pres(Attribute::Member, &Value::ReferN(SAM)))
+        .await;
+    dispatch.pass(&lab).await;
+    let returned = lab.row(STAFF_ID).await.unwrap();
+    assert_eq!(returned.desired, Desired::Suspended);
+    assert_eq!(returned.revision, rejected.revision + 1);
+    assert_eq!(returned.first_failure_at, None);
+    assert!(!returned.confirmed_removal());
+    assert_eq!(returned.suspension_due_at, None);
+    assert_eq!(returned.attempts, rejected.attempts);
+
+    dispatch.resume(&lab).await;
+    assert_eq!(lab.pass().await[&STAFF_ID], Status::Settled);
+    let edited = lab.row(STAFF_ID).await.unwrap();
+    assert_eq!(edited.revision, rejected.revision + 2);
+    assert!(edited.attempts.starts_with(&rejected.attempts));
+    assert_eq!(edited.attempts.len(), rejected.attempts.len() + 1);
+    assert!(matches!(
+        &edited.attempts.last().unwrap().request,
+        Request::UpdateDisplayName { display_name, .. } if display_name == "Sam Changed"
+    ));
+    let confirmed = edited.confirmed.unwrap();
+    assert_eq!(confirmed.active, Some(true));
+    assert_eq!(confirmed.display_name.as_deref(), Some("Sam Changed"));
+    assert_eq!((lab.forwarded("POST"), lab.forwarded("PATCH")), (1, 1));
+}
+
+#[qs_test]
+async fn refused_edit_can_retry_after_requalification_during_outage(server: &QueryServer) {
+    refused_edit_after_requalification(server, Dispatch::Outage).await;
+}
+
+#[qs_test]
+async fn refused_edit_can_retry_after_requalification_during_pause(server: &QueryServer) {
+    refused_edit_after_requalification(server, Dispatch::Paused).await;
 }
 
 async fn delete_sam(lab: &Lab) {
@@ -155,8 +242,8 @@ async fn deletion(server: &QueryServer, dispatch: Dispatch, retention: Retention
     let mut lab = Lab::start(server, Behaviour::default()).await;
     lab.only_staff().await;
     if matches!(retention, Retention::Tombstone) {
-        // This rule can be reviewed at enablement even while the person is a tombstone.
-        // The purge cases also exercise enablement of the saved direct assignment.
+        // A direct assignment blocks enablement while the person is a tombstone. Use a group
+        // source here, then exercise the saved direct assignment in the cases that purge it.
         let mut tx = write(server).await;
         apply_rule(
             &mut tx,
