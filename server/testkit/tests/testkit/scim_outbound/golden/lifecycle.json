@@ -89,6 +89,9 @@
           "cache-control": [
             "no-cache"
           ],
+          "host": [
+            "<fixture host:port>"
+          ],
           "x-correlation-id": [
             "<uuid>"
           ]
@@ -107,6 +110,9 @@
           ],
           "cache-control": [
             "no-cache"
+          ],
+          "host": [
+            "<fixture host:port>"
           ],
           "x-correlation-id": [
             "<uuid>"
@@ -132,6 +138,9 @@
           ],
           "content-type": [
             "application/scim+json"
+          ],
+          "host": [
+            "<fixture host:port>"
           ],
           "if-match": [
             "\"2\""
@@ -173,6 +182,9 @@
           ],
           "cache-control": [
             "no-cache"
+          ],
+          "host": [
+            "<fixture host:port>"
           ],
           "x-correlation-id": [
             "<uuid>"
@@ -285,6 +297,9 @@
           "cache-control": [
             "no-cache"
           ],
+          "host": [
+            "<fixture host:port>"
+          ],
           "x-correlation-id": [
             "<uuid>"
           ]
@@ -304,6 +319,9 @@
           "cache-control": [
             "no-cache"
           ],
+          "host": [
+            "<fixture host:port>"
+          ],
           "x-correlation-id": [
             "<uuid>"
           ]
@@ -322,6 +340,9 @@
           ],
           "cache-control": [
             "no-cache"
+          ],
+          "host": [
+            "<fixture host:port>"
           ],
           "x-correlation-id": [
             "<uuid>"
@@ -347,6 +368,9 @@
           ],
           "content-type": [
             "application/scim+json"
+          ],
+          "host": [
+            "<fixture host:port>"
           ],
           "x-correlation-id": [
             "<uuid>"
@@ -379,6 +403,9 @@
           ],
           "cache-control": [
             "no-cache"
+          ],
+          "host": [
+            "<fixture host:port>"
           ],
           "x-correlation-id": [
             "<uuid>"
@@ -475,6 +502,9 @@
           "cache-control": [
             "no-cache"
           ],
+          "host": [
+            "<fixture host:port>"
+          ],
           "x-correlation-id": [
             "<uuid>"
           ]
@@ -493,6 +523,9 @@
           ],
           "cache-control": [
             "no-cache"
+          ],
+          "host": [
+            "<fixture host:port>"
           ],
           "x-correlation-id": [
             "<uuid>"
@@ -518,6 +551,9 @@
           ],
           "content-type": [
             "application/scim+json"
+          ],
+          "host": [
+            "<fixture host:port>"
           ],
           "if-match": [
             "\"1\""
@@ -551,6 +587,9 @@
           ],
           "cache-control": [
             "no-cache"
+          ],
+          "host": [
+            "<fixture host:port>"
           ],
           "x-correlation-id": [
             "<uuid>"
@@ -663,6 +702,9 @@
           "cache-control": [
             "no-cache"
           ],
+          "host": [
+            "<fixture host:port>"
+          ],
           "x-correlation-id": [
             "<uuid>"
           ]
@@ -681,6 +723,9 @@
           ],
           "cache-control": [
             "no-cache"
+          ],
+          "host": [
+            "<fixture host:port>"
           ],
           "x-correlation-id": [
             "<uuid>"
@@ -781,6 +826,9 @@
           "cache-control": [
             "no-cache"
           ],
+          "host": [
+            "<fixture host:port>"
+          ],
           "x-correlation-id": [
             "<uuid>"
           ]
@@ -880,6 +928,9 @@
           "cache-control": [
             "no-cache"
           ],
+          "host": [
+            "<fixture host:port>"
+          ],
           "x-correlation-id": [
             "<uuid>"
           ]
@@ -904,6 +955,9 @@
           ],
           "content-type": [
             "application/scim+json"
+          ],
+          "host": [
+            "<fixture host:port>"
           ],
           "x-correlation-id": [
             "<uuid>"
@@ -934,6 +988,9 @@
           ],
           "cache-control": [
             "no-cache"
+          ],
+          "host": [
+            "<fixture host:port>"
           ],
           "x-correlation-id": [
             "<uuid>"

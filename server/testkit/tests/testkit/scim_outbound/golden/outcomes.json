@@ -17,6 +17,9 @@
           "cache-control": [
             "no-cache"
           ],
+          "host": [
+            "<fixture host:port>"
+          ],
           "x-correlation-id": [
             "<uuid>"
           ]
@@ -104,6 +107,9 @@
           "cache-control": [
             "no-cache"
           ],
+          "host": [
+            "<fixture host:port>"
+          ],
           "x-correlation-id": [
             "<uuid>"
           ]
@@ -123,6 +129,9 @@
           "cache-control": [
             "no-cache"
           ],
+          "host": [
+            "<fixture host:port>"
+          ],
           "x-correlation-id": [
             "<uuid>"
           ]
@@ -141,6 +150,9 @@
           ],
           "cache-control": [
             "no-cache"
+          ],
+          "host": [
+            "<fixture host:port>"
           ],
           "x-correlation-id": [
             "<uuid>"
@@ -179,7 +191,7 @@
         "observed_at": "<time>",
         "outcome": {
           "Rejected": {
-            "retry_at": "<time>",
+            "retry_delay_seconds": 3600,
             "scim_type": null,
             "status": 429
           }
@@ -231,6 +243,9 @@
           "cache-control": [
             "no-cache"
           ],
+          "host": [
+            "<fixture host:port>"
+          ],
           "x-correlation-id": [
             "<uuid>"
           ]
@@ -250,6 +265,9 @@
           "cache-control": [
             "no-cache"
           ],
+          "host": [
+            "<fixture host:port>"
+          ],
           "x-correlation-id": [
             "<uuid>"
           ]
@@ -268,6 +286,9 @@
           ],
           "cache-control": [
             "no-cache"
+          ],
+          "host": [
+            "<fixture host:port>"
           ],
           "x-correlation-id": [
             "<uuid>"
@@ -293,6 +314,9 @@
           ],
           "content-type": [
             "application/scim+json"
+          ],
+          "host": [
+            "<fixture host:port>"
           ],
           "x-correlation-id": [
             "<uuid>"
@@ -326,6 +350,9 @@
           "cache-control": [
             "no-cache"
           ],
+          "host": [
+            "<fixture host:port>"
+          ],
           "x-correlation-id": [
             "<uuid>"
           ]
@@ -345,6 +372,9 @@
           "cache-control": [
             "no-cache"
           ],
+          "host": [
+            "<fixture host:port>"
+          ],
           "x-correlation-id": [
             "<uuid>"
           ]
@@ -355,7 +385,459 @@
       }
     ],
     "status": {
-      "RateLimited": "<time>"
+      "RateLimited": {
+        "retry_delay_seconds": 3600
+      }
+    },
+    "stopped": null,
+    "unresolved": 0
+  },
+  "rate_limited_date": {
+    "assignment": {
+      "attempt_count": 1,
+      "completed_revision": null,
+      "confirmed": null,
+      "desired": {
+        "Present": {
+          "aliases": {
+            "5f7e7a2c-6d3c-4c43-9d65-1c1c8f0f4a02": "fixture-old@example.org"
+          },
+          "display_name": "Sam Example",
+          "login": "sam@example.org"
+        }
+      },
+      "last_attempt": {
+        "alias_mappings": {
+          "5f7e7a2c-6d3c-4c43-9d65-1c1c8f0f4a02": "fixture-old@example.org"
+        },
+        "config_revision": "<uuid>",
+        "correlation_id": "<uuid>",
+        "endpoint": "/scim/v2",
+        "observed_at": "<time>",
+        "outcome": {
+          "Rejected": {
+            "retry_delay_seconds": 3600,
+            "scim_type": null,
+            "status": 429
+          }
+        },
+        "recovery": null,
+        "request": {
+          "Create": {
+            "aliases": [
+              "fixture-old@example.org"
+            ],
+            "display_name": "Sam Example",
+            "login": "sam@example.org",
+            "preflight": {
+              "by_external_id": {
+                "complete": true,
+                "matches": [],
+                "provider_time": "<time>"
+              },
+              "by_login": {
+                "complete": true,
+                "matches": [],
+                "provider_time": "<time>"
+              },
+              "login": "sam@example.org",
+              "observed_at": "<time>"
+            }
+          }
+        },
+        "revision": 1,
+        "started_at": "<time>"
+      },
+      "managed_aliases": {},
+      "revision": 1,
+      "suspension_pending": false
+    },
+    "domain_level": 18,
+    "incomplete_read": false,
+    "inventory_complete": true,
+    "patch_level": 10,
+    "requests": [
+      {
+        "headers": {
+          "accept": [
+            "application/scim+json"
+          ],
+          "authorization": [
+            "<authenticated bearer>"
+          ],
+          "cache-control": [
+            "no-cache"
+          ],
+          "host": [
+            "<fixture host:port>"
+          ],
+          "x-correlation-id": [
+            "<uuid>"
+          ]
+        },
+        "method": "GET",
+        "payload": null,
+        "target": "/scim/v2/Users?startIndex=1&count=100"
+      },
+      {
+        "headers": {
+          "accept": [
+            "application/scim+json"
+          ],
+          "authorization": [
+            "<authenticated bearer>"
+          ],
+          "cache-control": [
+            "no-cache"
+          ],
+          "host": [
+            "<fixture host:port>"
+          ],
+          "x-correlation-id": [
+            "<uuid>"
+          ]
+        },
+        "method": "GET",
+        "payload": null,
+        "target": "/scim/v2/Users?filter=externalId+eq+%220a4550af-9b12-5cc1-841f-60ba20c50cfd%22&startIndex=1&count=10"
+      },
+      {
+        "headers": {
+          "accept": [
+            "application/scim+json"
+          ],
+          "authorization": [
+            "<authenticated bearer>"
+          ],
+          "cache-control": [
+            "no-cache"
+          ],
+          "host": [
+            "<fixture host:port>"
+          ],
+          "x-correlation-id": [
+            "<uuid>"
+          ]
+        },
+        "method": "GET",
+        "payload": null,
+        "target": "/scim/v2/Users?filter=userName+eq+%22sam%40example.org%22&startIndex=1&count=10"
+      },
+      {
+        "headers": {
+          "accept": [
+            "application/scim+json"
+          ],
+          "authorization": [
+            "<authenticated bearer>"
+          ],
+          "cache-control": [
+            "no-cache"
+          ],
+          "content-length": [
+            "228"
+          ],
+          "content-type": [
+            "application/scim+json"
+          ],
+          "host": [
+            "<fixture host:port>"
+          ],
+          "x-correlation-id": [
+            "<uuid>"
+          ]
+        },
+        "method": "POST",
+        "payload": {
+          "active": true,
+          "displayName": "Sam Example",
+          "emails": [
+            {
+              "value": "fixture-old@example.org"
+            }
+          ],
+          "externalId": "0a4550af-9b12-5cc1-841f-60ba20c50cfd",
+          "schemas": [
+            "urn:ietf:params:scim:schemas:core:2.0:User"
+          ],
+          "userName": "sam@example.org"
+        },
+        "target": "/scim/v2/Users"
+      },
+      {
+        "headers": {
+          "accept": [
+            "application/scim+json"
+          ],
+          "authorization": [
+            "<authenticated bearer>"
+          ],
+          "cache-control": [
+            "no-cache"
+          ],
+          "host": [
+            "<fixture host:port>"
+          ],
+          "x-correlation-id": [
+            "<uuid>"
+          ]
+        },
+        "method": "GET",
+        "payload": null,
+        "target": "/scim/v2/Users?filter=externalId+eq+%220a4550af-9b12-5cc1-841f-60ba20c50cfd%22&startIndex=1&count=10"
+      },
+      {
+        "headers": {
+          "accept": [
+            "application/scim+json"
+          ],
+          "authorization": [
+            "<authenticated bearer>"
+          ],
+          "cache-control": [
+            "no-cache"
+          ],
+          "host": [
+            "<fixture host:port>"
+          ],
+          "x-correlation-id": [
+            "<uuid>"
+          ]
+        },
+        "method": "GET",
+        "payload": null,
+        "target": "/scim/v2/Users?filter=userName+eq+%22sam%40example.org%22&startIndex=1&count=10"
+      }
+    ],
+    "status": {
+      "RateLimited": {
+        "retry_delay_seconds": 3600
+      }
+    },
+    "stopped": null,
+    "unresolved": 0
+  },
+  "rate_limited_default": {
+    "assignment": {
+      "attempt_count": 1,
+      "completed_revision": null,
+      "confirmed": null,
+      "desired": {
+        "Present": {
+          "aliases": {
+            "5f7e7a2c-6d3c-4c43-9d65-1c1c8f0f4a02": "fixture-old@example.org"
+          },
+          "display_name": "Sam Example",
+          "login": "sam@example.org"
+        }
+      },
+      "last_attempt": {
+        "alias_mappings": {
+          "5f7e7a2c-6d3c-4c43-9d65-1c1c8f0f4a02": "fixture-old@example.org"
+        },
+        "config_revision": "<uuid>",
+        "correlation_id": "<uuid>",
+        "endpoint": "/scim/v2",
+        "observed_at": "<time>",
+        "outcome": {
+          "Rejected": {
+            "retry_delay_seconds": 60,
+            "scim_type": null,
+            "status": 429
+          }
+        },
+        "recovery": null,
+        "request": {
+          "Create": {
+            "aliases": [
+              "fixture-old@example.org"
+            ],
+            "display_name": "Sam Example",
+            "login": "sam@example.org",
+            "preflight": {
+              "by_external_id": {
+                "complete": true,
+                "matches": [],
+                "provider_time": "<time>"
+              },
+              "by_login": {
+                "complete": true,
+                "matches": [],
+                "provider_time": "<time>"
+              },
+              "login": "sam@example.org",
+              "observed_at": "<time>"
+            }
+          }
+        },
+        "revision": 1,
+        "started_at": "<time>"
+      },
+      "managed_aliases": {},
+      "revision": 1,
+      "suspension_pending": false
+    },
+    "domain_level": 18,
+    "incomplete_read": false,
+    "inventory_complete": true,
+    "patch_level": 10,
+    "requests": [
+      {
+        "headers": {
+          "accept": [
+            "application/scim+json"
+          ],
+          "authorization": [
+            "<authenticated bearer>"
+          ],
+          "cache-control": [
+            "no-cache"
+          ],
+          "host": [
+            "<fixture host:port>"
+          ],
+          "x-correlation-id": [
+            "<uuid>"
+          ]
+        },
+        "method": "GET",
+        "payload": null,
+        "target": "/scim/v2/Users?startIndex=1&count=100"
+      },
+      {
+        "headers": {
+          "accept": [
+            "application/scim+json"
+          ],
+          "authorization": [
+            "<authenticated bearer>"
+          ],
+          "cache-control": [
+            "no-cache"
+          ],
+          "host": [
+            "<fixture host:port>"
+          ],
+          "x-correlation-id": [
+            "<uuid>"
+          ]
+        },
+        "method": "GET",
+        "payload": null,
+        "target": "/scim/v2/Users?filter=externalId+eq+%220a4550af-9b12-5cc1-841f-60ba20c50cfd%22&startIndex=1&count=10"
+      },
+      {
+        "headers": {
+          "accept": [
+            "application/scim+json"
+          ],
+          "authorization": [
+            "<authenticated bearer>"
+          ],
+          "cache-control": [
+            "no-cache"
+          ],
+          "host": [
+            "<fixture host:port>"
+          ],
+          "x-correlation-id": [
+            "<uuid>"
+          ]
+        },
+        "method": "GET",
+        "payload": null,
+        "target": "/scim/v2/Users?filter=userName+eq+%22sam%40example.org%22&startIndex=1&count=10"
+      },
+      {
+        "headers": {
+          "accept": [
+            "application/scim+json"
+          ],
+          "authorization": [
+            "<authenticated bearer>"
+          ],
+          "cache-control": [
+            "no-cache"
+          ],
+          "content-length": [
+            "228"
+          ],
+          "content-type": [
+            "application/scim+json"
+          ],
+          "host": [
+            "<fixture host:port>"
+          ],
+          "x-correlation-id": [
+            "<uuid>"
+          ]
+        },
+        "method": "POST",
+        "payload": {
+          "active": true,
+          "displayName": "Sam Example",
+          "emails": [
+            {
+              "value": "fixture-old@example.org"
+            }
+          ],
+          "externalId": "0a4550af-9b12-5cc1-841f-60ba20c50cfd",
+          "schemas": [
+            "urn:ietf:params:scim:schemas:core:2.0:User"
+          ],
+          "userName": "sam@example.org"
+        },
+        "target": "/scim/v2/Users"
+      },
+      {
+        "headers": {
+          "accept": [
+            "application/scim+json"
+          ],
+          "authorization": [
+            "<authenticated bearer>"
+          ],
+          "cache-control": [
+            "no-cache"
+          ],
+          "host": [
+            "<fixture host:port>"
+          ],
+          "x-correlation-id": [
+            "<uuid>"
+          ]
+        },
+        "method": "GET",
+        "payload": null,
+        "target": "/scim/v2/Users?filter=externalId+eq+%220a4550af-9b12-5cc1-841f-60ba20c50cfd%22&startIndex=1&count=10"
+      },
+      {
+        "headers": {
+          "accept": [
+            "application/scim+json"
+          ],
+          "authorization": [
+            "<authenticated bearer>"
+          ],
+          "cache-control": [
+            "no-cache"
+          ],
+          "host": [
+            "<fixture host:port>"
+          ],
+          "x-correlation-id": [
+            "<uuid>"
+          ]
+        },
+        "method": "GET",
+        "payload": null,
+        "target": "/scim/v2/Users?filter=userName+eq+%22sam%40example.org%22&startIndex=1&count=10"
+      }
+    ],
+    "status": {
+      "RateLimited": {
+        "retry_delay_seconds": 60
+      }
     },
     "stopped": null,
     "unresolved": 0
@@ -377,6 +859,9 @@
           ],
           "cache-control": [
             "no-cache"
+          ],
+          "host": [
+            "<fixture host:port>"
           ],
           "x-correlation-id": [
             "<uuid>"
@@ -467,6 +952,9 @@
           "cache-control": [
             "no-cache"
           ],
+          "host": [
+            "<fixture host:port>"
+          ],
           "x-correlation-id": [
             "<uuid>"
           ]
@@ -486,6 +974,9 @@
           "cache-control": [
             "no-cache"
           ],
+          "host": [
+            "<fixture host:port>"
+          ],
           "x-correlation-id": [
             "<uuid>"
           ]
@@ -504,6 +995,9 @@
           ],
           "cache-control": [
             "no-cache"
+          ],
+          "host": [
+            "<fixture host:port>"
           ],
           "x-correlation-id": [
             "<uuid>"
@@ -529,6 +1023,9 @@
           ],
           "content-type": [
             "application/scim+json"
+          ],
+          "host": [
+            "<fixture host:port>"
           ],
           "x-correlation-id": [
             "<uuid>"
@@ -562,6 +1059,9 @@
           "cache-control": [
             "no-cache"
           ],
+          "host": [
+            "<fixture host:port>"
+          ],
           "x-correlation-id": [
             "<uuid>"
           ]
@@ -580,6 +1080,9 @@
           ],
           "cache-control": [
             "no-cache"
+          ],
+          "host": [
+            "<fixture host:port>"
           ],
           "x-correlation-id": [
             "<uuid>"
@@ -614,6 +1117,9 @@
           "cache-control": [
             "no-cache"
           ],
+          "host": [
+            "<fixture host:port>"
+          ],
           "x-correlation-id": [
             "<uuid>"
           ]
@@ -633,6 +1139,9 @@
           "cache-control": [
             "no-cache"
           ],
+          "host": [
+            "<fixture host:port>"
+          ],
           "x-correlation-id": [
             "<uuid>"
           ]
@@ -651,6 +1160,9 @@
           ],
           "cache-control": [
             "no-cache"
+          ],
+          "host": [
+            "<fixture host:port>"
           ],
           "x-correlation-id": [
             "<uuid>"
@@ -750,6 +1262,9 @@
           "cache-control": [
             "no-cache"
           ],
+          "host": [
+            "<fixture host:port>"
+          ],
           "x-correlation-id": [
             "<uuid>"
           ]
@@ -769,6 +1284,9 @@
           "cache-control": [
             "no-cache"
           ],
+          "host": [
+            "<fixture host:port>"
+          ],
           "x-correlation-id": [
             "<uuid>"
           ]
@@ -787,6 +1305,9 @@
           ],
           "cache-control": [
             "no-cache"
+          ],
+          "host": [
+            "<fixture host:port>"
           ],
           "x-correlation-id": [
             "<uuid>"
@@ -812,6 +1333,9 @@
           ],
           "content-type": [
             "application/scim+json"
+          ],
+          "host": [
+            "<fixture host:port>"
           ],
           "x-correlation-id": [
             "<uuid>"
@@ -845,6 +1369,9 @@
           "cache-control": [
             "no-cache"
           ],
+          "host": [
+            "<fixture host:port>"
+          ],
           "x-correlation-id": [
             "<uuid>"
           ]
@@ -863,6 +1390,9 @@
           ],
           "cache-control": [
             "no-cache"
+          ],
+          "host": [
+            "<fixture host:port>"
           ],
           "x-correlation-id": [
             "<uuid>"
@@ -951,6 +1481,9 @@
           "cache-control": [
             "no-cache"
           ],
+          "host": [
+            "<fixture host:port>"
+          ],
           "x-correlation-id": [
             "<uuid>"
           ]
@@ -969,6 +1502,9 @@
           ],
           "cache-control": [
             "no-cache"
+          ],
+          "host": [
+            "<fixture host:port>"
           ],
           "x-correlation-id": [
             "<uuid>"
@@ -994,6 +1530,9 @@
           ],
           "content-type": [
             "application/scim+json"
+          ],
+          "host": [
+            "<fixture host:port>"
           ],
           "if-match": [
             "\"1\""
@@ -1028,6 +1567,9 @@
           "cache-control": [
             "no-cache"
           ],
+          "host": [
+            "<fixture host:port>"
+          ],
           "x-correlation-id": [
             "<uuid>"
           ]
@@ -1052,6 +1594,9 @@
           ],
           "content-type": [
             "application/scim+json"
+          ],
+          "host": [
+            "<fixture host:port>"
           ],
           "if-match": [
             "\"2\""
@@ -1086,6 +1631,9 @@
           "cache-control": [
             "no-cache"
           ],
+          "host": [
+            "<fixture host:port>"
+          ],
           "x-correlation-id": [
             "<uuid>"
           ]
@@ -1110,6 +1658,9 @@
           ],
           "content-type": [
             "application/scim+json"
+          ],
+          "host": [
+            "<fixture host:port>"
           ],
           "if-match": [
             "\"3\""
@@ -1144,6 +1695,9 @@
           "cache-control": [
             "no-cache"
           ],
+          "host": [
+            "<fixture host:port>"
+          ],
           "x-correlation-id": [
             "<uuid>"
           ]
@@ -1168,6 +1722,9 @@
           ],
           "content-type": [
             "application/scim+json"
+          ],
+          "host": [
+            "<fixture host:port>"
           ],
           "if-match": [
             "\"4\""
@@ -1202,6 +1759,9 @@
           "cache-control": [
             "no-cache"
           ],
+          "host": [
+            "<fixture host:port>"
+          ],
           "x-correlation-id": [
             "<uuid>"
           ]
@@ -1226,6 +1786,9 @@
           ],
           "content-type": [
             "application/scim+json"
+          ],
+          "host": [
+            "<fixture host:port>"
           ],
           "if-match": [
             "\"5\""
@@ -1260,6 +1823,9 @@
           "cache-control": [
             "no-cache"
           ],
+          "host": [
+            "<fixture host:port>"
+          ],
           "x-correlation-id": [
             "<uuid>"
           ]
@@ -1284,6 +1850,9 @@
           ],
           "content-type": [
             "application/scim+json"
+          ],
+          "host": [
+            "<fixture host:port>"
           ],
           "if-match": [
             "\"6\""
@@ -1318,6 +1887,9 @@
           "cache-control": [
             "no-cache"
           ],
+          "host": [
+            "<fixture host:port>"
+          ],
           "x-correlation-id": [
             "<uuid>"
           ]
@@ -1342,6 +1914,9 @@
           ],
           "content-type": [
             "application/scim+json"
+          ],
+          "host": [
+            "<fixture host:port>"
           ],
           "if-match": [
             "\"7\""
@@ -1376,6 +1951,9 @@
           "cache-control": [
             "no-cache"
           ],
+          "host": [
+            "<fixture host:port>"
+          ],
           "x-correlation-id": [
             "<uuid>"
           ]
@@ -1400,6 +1978,9 @@
           ],
           "content-type": [
             "application/scim+json"
+          ],
+          "host": [
+            "<fixture host:port>"
           ],
           "if-match": [
             "\"8\""
@@ -1515,6 +2096,9 @@
           "cache-control": [
             "no-cache"
           ],
+          "host": [
+            "<fixture host:port>"
+          ],
           "x-correlation-id": [
             "<uuid>"
           ]
@@ -1534,6 +2118,9 @@
           "cache-control": [
             "no-cache"
           ],
+          "host": [
+            "<fixture host:port>"
+          ],
           "x-correlation-id": [
             "<uuid>"
           ]
@@ -1552,6 +2139,9 @@
           ],
           "cache-control": [
             "no-cache"
+          ],
+          "host": [
+            "<fixture host:port>"
           ],
           "x-correlation-id": [
             "<uuid>"
@@ -1577,6 +2167,9 @@
           ],
           "content-type": [
             "application/scim+json"
+          ],
+          "host": [
+            "<fixture host:port>"
           ],
           "x-correlation-id": [
             "<uuid>"
@@ -1610,6 +2203,9 @@
           "cache-control": [
             "no-cache"
           ],
+          "host": [
+            "<fixture host:port>"
+          ],
           "x-correlation-id": [
             "<uuid>"
           ]
@@ -1629,6 +2225,9 @@
           "cache-control": [
             "no-cache"
           ],
+          "host": [
+            "<fixture host:port>"
+          ],
           "x-correlation-id": [
             "<uuid>"
           ]
@@ -1647,6 +2246,9 @@
           ],
           "cache-control": [
             "no-cache"
+          ],
+          "host": [
+            "<fixture host:port>"
           ],
           "x-correlation-id": [
             "<uuid>"
