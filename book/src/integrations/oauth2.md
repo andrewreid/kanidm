@@ -605,6 +605,9 @@ They differ from the standard endpoints as follows:
   same as `upn`, `oid` and `uid`, which are the UUID of the person, `sid`, which is a Windows security identifier that
   Kanidm makes from the UUID, and `tid`, which is the same for everybody. They replace custom claims of these names. The
   `sid` starts with `S-1-12-1`, and isn't the identifier that the person has in a Windows domain.
+- **Name**: In the ID token, `preferred_username` is the primary mail address of the person, also if the client
+  [prefers short names](#short-names). Without one, it is the same as on the standard endpoints. It always replaces a
+  custom claim of this name.
 - **Certificates**: Each key that can sign has a self-signed certificate in `x5c`, because some applications refuse a
   key without one. It proves nothing about the key. Applications trust it because it comes from this server.
 
@@ -744,6 +747,9 @@ of a token client doesn't have it.
 People have to sign in again when their login session ends, which is after a day by default, or if the application
 hasn't connected for 16 hours. You can [keep them signed in](#keeping-people-signed-in) for longer. The sign-in window
 of macOS may not offer a saved passkey. People who add an account there may need a password and TOTP.
+
+People have to add the account with their primary mail address. Apple Mail on iOS compares the address of the account
+with `preferred_username`, and otherwise says that the email address doesn't match.
 
 On a Mac, several processes use the same sign-in, and one can still have the old refresh token minutes or days after
 another replaced it. People then have to sign in again. To prevent that,

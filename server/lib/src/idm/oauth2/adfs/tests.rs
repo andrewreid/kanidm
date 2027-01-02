@@ -273,6 +273,12 @@ pub(in crate::idm::oauth2) async fn is_active(
         .active
 }
 
+/// The claims as text, without a check of the signature.
+fn payload(token: &str) -> String {
+    let payload = token.split('.').nth(1).unwrap();
+    String::from_utf8(general_purpose::URL_SAFE_NO_PAD.decode(payload).unwrap()).unwrap()
+}
+
 /// Verify a token as a mail server does, with only the published keys.
 async fn verify(idms: &IdmServer, token: &str) -> Json {
     let jwks = idms
@@ -1311,6 +1317,73 @@ async fn upn_without_a_mail_address(idms: &IdmServer, _idms_delayed: &mut IdmSer
     }
 }
 
+/// Apple Mail on iOS compares this name with the address of the account.
+#[idm_test]
+async fn preferred_username_is_the_mail_address(
+    idms: &IdmServer,
+    _idms_delayed: &mut IdmServerDelayed,
+) {
+    let (uat, client) = setup(idms).await;
+    // A custom claim doesn't replace it, or appear next to it.
+    let custom = Value::OauthClaimValue(
+        "preferred_username".to_string(),
+        UUID_IDM_ALL_PERSONS,
+        ["custom".to_string()].into(),
+    );
+    modify(
+        idms,
+        client,
+        vec![Modify::Present(Attribute::OAuth2RsClaimMap, custom)],
+    )
+    .await;
+    let name = async |tokens: &AccessTokenResponse| {
+        let id_token = tokens.id_token.as_deref().unwrap();
+        assert_eq!(payload(id_token).matches("preferred_username").count(), 1);
+        verify(idms, id_token).await["preferred_username"].clone()
+    };
+    let prefer_short_username = |enabled| {
+        vec![
+            Modify::Purged(Attribute::OAuth2PreferShortUsername),
+            Modify::Present(Attribute::OAuth2PreferShortUsername, Value::Bool(enabled)),
+        ]
+    };
+    for (is_short, name_without_mail) in [(false, "testperson1@example.com"), (true, "testperson1")]
+    {
+        modify(idms, client, prefer_short_username(is_short)).await;
+        let first = code(idms, &uat, &apple(&[])).await;
+        let without_mail = code(idms, &uat, &apple(&[])).await;
+        let grant = |code: &str| code_grant(code, APPLE_REDIRECT, None);
+        let first = exchange(idms, APPLE_MAIL, grant(&first), at(NOW))
+            .await
+            .unwrap();
+        let second = exchange(idms, APPLE_MAIL, refresh_grant(&first), at(NOW))
+            .await
+            .unwrap();
+        for tokens in [&first, &second] {
+            assert_eq!(name(tokens).await, MAIL);
+        }
+
+        // Without a mail address, the setting of the client decides, as on the standard endpoints.
+        let address = Value::new_email_address_primary_s(MAIL).unwrap();
+        modify(
+            idms,
+            UUID_TESTPERSON_1,
+            vec![Modify::Purged(Attribute::Mail)],
+        )
+        .await;
+        let tokens = exchange(idms, APPLE_MAIL, grant(&without_mail), at(NOW))
+            .await
+            .unwrap();
+        assert_eq!(name(&tokens).await, name_without_mail);
+        modify(
+            idms,
+            UUID_TESTPERSON_1,
+            vec![Modify::Present(Attribute::Mail, address)],
+        )
+        .await;
+    }
+}
+
 /// A service would otherwise open the mailbox of somebody else, who has no mail address.
 #[idm_test]
 async fn mail_address_that_is_the_spn_of_another_account(
@@ -1671,6 +1744,9 @@ async fn isolation_of_an_enabled_client(idms: &IdmServer, _idms_delayed: &mut Id
             .alg,
         JwaAlg::ES256
     );
+    // The name isn't the mail address here, although the person has one.
+    let id: Json = serde_json::from_str(&payload(tokens.id_token.as_deref().unwrap())).unwrap();
+    assert_eq!(id["preferred_username"], "testperson1@example.com");
     assert_eq!(
         exchange(idms, name, refresh_grant(&tokens), at(NOW))
             .await

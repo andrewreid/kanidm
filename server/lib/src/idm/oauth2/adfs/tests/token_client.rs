@@ -461,7 +461,17 @@ async fn tokens_with_and_without_the_setting(
             );
             let id = verify(idms, tokens.id_token.as_deref().unwrap()).await;
             assert_eq!(claim_names(&id), claim_names(&id_before));
-            for name in ["iss", "aud", "sub", "upn", "email", "nonce", "tid", "sid"] {
+            for name in [
+                "iss",
+                "aud",
+                "sub",
+                "upn",
+                "preferred_username",
+                "email",
+                "nonce",
+                "tid",
+                "sid",
+            ] {
                 assert_eq!(id[name], id_before[name], "{name}");
             }
             // The grant belongs to `exchange`.
