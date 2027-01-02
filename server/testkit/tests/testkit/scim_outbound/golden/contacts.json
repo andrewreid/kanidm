@@ -1,0 +1,924 @@
+{
+  "lifecycle": {
+    "created": {
+      "assignment": {
+        "attempt_count": 1,
+        "completed_revision": 1,
+        "confirmed": {
+          "active": true,
+          "aliases": [],
+          "created": "<time>",
+          "display_name": "Sam Example",
+          "etag": "\"1\"",
+          "external_id": "0a4550af-9b12-5cc1-841f-60ba20c50cfd",
+          "id": "fixture:1",
+          "login": "sam",
+          "version": null
+        },
+        "desired": {
+          "Present": {
+            "aliases": {},
+            "display_name": "Sam Example",
+            "login": "sam"
+          }
+        },
+        "last_attempt": {
+          "alias_mappings": {},
+          "config_revision": "<uuid>",
+          "correlation_id": "<uuid>",
+          "endpoint": "/scim/v2",
+          "observed_at": "<time>",
+          "outcome": {
+            "Confirmed": {
+              "active": true,
+              "aliases": [],
+              "created": "<time>",
+              "display_name": "Sam Example",
+              "etag": "\"1\"",
+              "external_id": "0a4550af-9b12-5cc1-841f-60ba20c50cfd",
+              "id": "fixture:1",
+              "login": "sam",
+              "version": null
+            }
+          },
+          "recovery": null,
+          "request": {
+            "Create": {
+              "aliases": [],
+              "display_name": "Sam Example",
+              "login": "sam",
+              "preflight": {
+                "by_external_id": {
+                  "complete": true,
+                  "matches": [],
+                  "provider_time": "<time>"
+                },
+                "by_login": {
+                  "complete": true,
+                  "matches": [],
+                  "provider_time": "<time>"
+                },
+                "login": "sam",
+                "observed_at": "<time>"
+              }
+            }
+          },
+          "revision": 1,
+          "started_at": "<time>"
+        },
+        "managed_aliases": {},
+        "revision": 1,
+        "suspension_pending": false
+      },
+      "create_wait_seconds": 3,
+      "domain_level": 18,
+      "incomplete_read": false,
+      "inventory_complete": true,
+      "patch_level": 10,
+      "requests": [
+        {
+          "headers": {
+            "accept": [
+              "application/scim+json"
+            ],
+            "authorization": [
+              "<authenticated bearer>"
+            ],
+            "cache-control": [
+              "no-cache"
+            ],
+            "host": [
+              "<fixture host:port>"
+            ],
+            "x-correlation-id": [
+              "<uuid>"
+            ]
+          },
+          "method": "GET",
+          "payload": null,
+          "target": "/scim/v2/Users?startIndex=1&count=100"
+        },
+        {
+          "headers": {
+            "accept": [
+              "application/scim+json"
+            ],
+            "authorization": [
+              "<authenticated bearer>"
+            ],
+            "cache-control": [
+              "no-cache"
+            ],
+            "host": [
+              "<fixture host:port>"
+            ],
+            "x-correlation-id": [
+              "<uuid>"
+            ]
+          },
+          "method": "GET",
+          "payload": null,
+          "target": "/scim/v2/Users?filter=externalId+eq+%220a4550af-9b12-5cc1-841f-60ba20c50cfd%22&startIndex=1&count=10"
+        },
+        {
+          "headers": {
+            "accept": [
+              "application/scim+json"
+            ],
+            "authorization": [
+              "<authenticated bearer>"
+            ],
+            "cache-control": [
+              "no-cache"
+            ],
+            "host": [
+              "<fixture host:port>"
+            ],
+            "x-correlation-id": [
+              "<uuid>"
+            ]
+          },
+          "method": "GET",
+          "payload": null,
+          "target": "/scim/v2/Users?filter=userName+eq+%22sam%22&startIndex=1&count=10"
+        },
+        {
+          "headers": {
+            "accept": [
+              "application/scim+json"
+            ],
+            "authorization": [
+              "<authenticated bearer>"
+            ],
+            "cache-control": [
+              "no-cache"
+            ],
+            "content-length": [
+              "169"
+            ],
+            "content-type": [
+              "application/scim+json"
+            ],
+            "host": [
+              "<fixture host:port>"
+            ],
+            "x-correlation-id": [
+              "<uuid>"
+            ]
+          },
+          "method": "POST",
+          "payload": {
+            "active": true,
+            "displayName": "Sam Example",
+            "externalId": "0a4550af-9b12-5cc1-841f-60ba20c50cfd",
+            "schemas": [
+              "urn:ietf:params:scim:schemas:core:2.0:User"
+            ],
+            "userName": "sam"
+          },
+          "target": "/scim/v2/Users"
+        },
+        {
+          "headers": {
+            "accept": [
+              "application/scim+json"
+            ],
+            "authorization": [
+              "<authenticated bearer>"
+            ],
+            "cache-control": [
+              "no-cache"
+            ],
+            "host": [
+              "<fixture host:port>"
+            ],
+            "x-correlation-id": [
+              "<uuid>"
+            ]
+          },
+          "method": "GET",
+          "payload": null,
+          "target": "/scim/v2/Users/fixture:1"
+        }
+      ],
+      "status": "Settled",
+      "stopped": null,
+      "unresolved": 0
+    },
+    "display_name": {
+      "assignment": {
+        "attempt_count": 2,
+        "completed_revision": 2,
+        "confirmed": {
+          "active": true,
+          "aliases": [],
+          "created": "<time>",
+          "display_name": "Sam Example Updated",
+          "etag": "\"2\"",
+          "external_id": "0a4550af-9b12-5cc1-841f-60ba20c50cfd",
+          "id": "fixture:1",
+          "login": "sam",
+          "version": null
+        },
+        "desired": {
+          "Present": {
+            "aliases": {},
+            "display_name": "Sam Example Updated",
+            "login": "sam"
+          }
+        },
+        "last_attempt": {
+          "alias_mappings": {},
+          "config_revision": "<uuid>",
+          "correlation_id": "<uuid>",
+          "endpoint": "/scim/v2",
+          "observed_at": "<time>",
+          "outcome": {
+            "Confirmed": {
+              "active": true,
+              "aliases": [],
+              "created": "<time>",
+              "display_name": "Sam Example Updated",
+              "etag": "\"2\"",
+              "external_id": "0a4550af-9b12-5cc1-841f-60ba20c50cfd",
+              "id": "fixture:1",
+              "login": "sam",
+              "version": null
+            }
+          },
+          "recovery": null,
+          "request": {
+            "UpdateDisplayName": {
+              "display_name": "Sam Example Updated",
+              "etag": "\"1\"",
+              "id": "fixture:1"
+            }
+          },
+          "revision": 2,
+          "started_at": "<time>"
+        },
+        "managed_aliases": {},
+        "revision": 2,
+        "suspension_pending": false
+      },
+      "domain_level": 18,
+      "incomplete_read": false,
+      "inventory_complete": true,
+      "patch_level": 10,
+      "requests": [
+        {
+          "headers": {
+            "accept": [
+              "application/scim+json"
+            ],
+            "authorization": [
+              "<authenticated bearer>"
+            ],
+            "cache-control": [
+              "no-cache"
+            ],
+            "host": [
+              "<fixture host:port>"
+            ],
+            "x-correlation-id": [
+              "<uuid>"
+            ]
+          },
+          "method": "GET",
+          "payload": null,
+          "target": "/scim/v2/Users?startIndex=1&count=100"
+        },
+        {
+          "headers": {
+            "accept": [
+              "application/scim+json"
+            ],
+            "authorization": [
+              "<authenticated bearer>"
+            ],
+            "cache-control": [
+              "no-cache"
+            ],
+            "host": [
+              "<fixture host:port>"
+            ],
+            "x-correlation-id": [
+              "<uuid>"
+            ]
+          },
+          "method": "GET",
+          "payload": null,
+          "target": "/scim/v2/Users/fixture:1"
+        },
+        {
+          "headers": {
+            "accept": [
+              "application/scim+json"
+            ],
+            "authorization": [
+              "<authenticated bearer>"
+            ],
+            "cache-control": [
+              "no-cache"
+            ],
+            "content-length": [
+              "144"
+            ],
+            "content-type": [
+              "application/scim+json"
+            ],
+            "host": [
+              "<fixture host:port>"
+            ],
+            "if-match": [
+              "\"1\""
+            ],
+            "x-correlation-id": [
+              "<uuid>"
+            ]
+          },
+          "method": "PATCH",
+          "payload": {
+            "Operations": [
+              {
+                "op": "replace",
+                "path": "displayName",
+                "value": "Sam Example Updated"
+              }
+            ],
+            "schemas": [
+              "urn:ietf:params:scim:api:messages:2.0:PatchOp"
+            ]
+          },
+          "target": "/scim/v2/Users/fixture:1"
+        },
+        {
+          "headers": {
+            "accept": [
+              "application/scim+json"
+            ],
+            "authorization": [
+              "<authenticated bearer>"
+            ],
+            "cache-control": [
+              "no-cache"
+            ],
+            "host": [
+              "<fixture host:port>"
+            ],
+            "x-correlation-id": [
+              "<uuid>"
+            ]
+          },
+          "method": "GET",
+          "payload": null,
+          "target": "/scim/v2/Users/fixture:1"
+        }
+      ],
+      "status": "Settled",
+      "stopped": null,
+      "unresolved": 0
+    },
+    "paginated_inventory": {
+      "assignment": {
+        "attempt_count": 3,
+        "completed_revision": 3,
+        "confirmed": {
+          "active": false,
+          "aliases": [],
+          "created": "<time>",
+          "display_name": "Sam Example Updated",
+          "etag": "\"3\"",
+          "external_id": "0a4550af-9b12-5cc1-841f-60ba20c50cfd",
+          "id": "fixture:1",
+          "login": "sam",
+          "version": null
+        },
+        "desired": "Suspended",
+        "last_attempt": {
+          "alias_mappings": {},
+          "config_revision": "<uuid>",
+          "correlation_id": "<uuid>",
+          "endpoint": "/scim/v2",
+          "observed_at": "<time>",
+          "outcome": {
+            "Confirmed": {
+              "active": false,
+              "aliases": [],
+              "created": "<time>",
+              "display_name": "Sam Example Updated",
+              "etag": "\"3\"",
+              "external_id": "0a4550af-9b12-5cc1-841f-60ba20c50cfd",
+              "id": "fixture:1",
+              "login": "sam",
+              "version": null
+            }
+          },
+          "recovery": null,
+          "request": {
+            "Suspend": {
+              "id": "fixture:1",
+              "preflight": {
+                "observed_at": "<time>",
+                "user": {
+                  "active": true,
+                  "aliases": [],
+                  "created": "<time>",
+                  "display_name": "Sam Example Updated",
+                  "etag": "\"2\"",
+                  "external_id": "0a4550af-9b12-5cc1-841f-60ba20c50cfd",
+                  "id": "fixture:1",
+                  "login": "sam",
+                  "version": null
+                }
+              }
+            }
+          },
+          "revision": 3,
+          "started_at": "<time>"
+        },
+        "managed_aliases": {},
+        "revision": 3,
+        "suspension_pending": false
+      },
+      "domain_level": 18,
+      "incomplete_read": false,
+      "inventory_complete": true,
+      "patch_level": 10,
+      "requests": [
+        {
+          "headers": {
+            "accept": [
+              "application/scim+json"
+            ],
+            "authorization": [
+              "<authenticated bearer>"
+            ],
+            "cache-control": [
+              "no-cache"
+            ],
+            "host": [
+              "<fixture host:port>"
+            ],
+            "x-correlation-id": [
+              "<uuid>"
+            ]
+          },
+          "method": "GET",
+          "payload": null,
+          "target": "/scim/v2/Users?startIndex=1&count=100"
+        },
+        {
+          "headers": {
+            "accept": [
+              "application/scim+json"
+            ],
+            "authorization": [
+              "<authenticated bearer>"
+            ],
+            "cache-control": [
+              "no-cache"
+            ],
+            "host": [
+              "<fixture host:port>"
+            ],
+            "x-correlation-id": [
+              "<uuid>"
+            ]
+          },
+          "method": "GET",
+          "payload": null,
+          "target": "/scim/v2/Users?startIndex=101&count=100"
+        },
+        {
+          "headers": {
+            "accept": [
+              "application/scim+json"
+            ],
+            "authorization": [
+              "<authenticated bearer>"
+            ],
+            "cache-control": [
+              "no-cache"
+            ],
+            "host": [
+              "<fixture host:port>"
+            ],
+            "x-correlation-id": [
+              "<uuid>"
+            ]
+          },
+          "method": "GET",
+          "payload": null,
+          "target": "/scim/v2/Users?startIndex=1&count=100"
+        },
+        {
+          "headers": {
+            "accept": [
+              "application/scim+json"
+            ],
+            "authorization": [
+              "<authenticated bearer>"
+            ],
+            "cache-control": [
+              "no-cache"
+            ],
+            "host": [
+              "<fixture host:port>"
+            ],
+            "x-correlation-id": [
+              "<uuid>"
+            ]
+          },
+          "method": "GET",
+          "payload": null,
+          "target": "/scim/v2/Users?startIndex=101&count=100"
+        }
+      ],
+      "status": "Settled",
+      "stopped": null,
+      "unresolved": 0
+    },
+    "suspended": {
+      "assignment": {
+        "attempt_count": 3,
+        "completed_revision": 3,
+        "confirmed": {
+          "active": false,
+          "aliases": [],
+          "created": "<time>",
+          "display_name": "Sam Example Updated",
+          "etag": "\"3\"",
+          "external_id": "0a4550af-9b12-5cc1-841f-60ba20c50cfd",
+          "id": "fixture:1",
+          "login": "sam",
+          "version": null
+        },
+        "desired": "Suspended",
+        "last_attempt": {
+          "alias_mappings": {},
+          "config_revision": "<uuid>",
+          "correlation_id": "<uuid>",
+          "endpoint": "/scim/v2",
+          "observed_at": "<time>",
+          "outcome": {
+            "Confirmed": {
+              "active": false,
+              "aliases": [],
+              "created": "<time>",
+              "display_name": "Sam Example Updated",
+              "etag": "\"3\"",
+              "external_id": "0a4550af-9b12-5cc1-841f-60ba20c50cfd",
+              "id": "fixture:1",
+              "login": "sam",
+              "version": null
+            }
+          },
+          "recovery": null,
+          "request": {
+            "Suspend": {
+              "id": "fixture:1",
+              "preflight": {
+                "observed_at": "<time>",
+                "user": {
+                  "active": true,
+                  "aliases": [],
+                  "created": "<time>",
+                  "display_name": "Sam Example Updated",
+                  "etag": "\"2\"",
+                  "external_id": "0a4550af-9b12-5cc1-841f-60ba20c50cfd",
+                  "id": "fixture:1",
+                  "login": "sam",
+                  "version": null
+                }
+              }
+            }
+          },
+          "revision": 3,
+          "started_at": "<time>"
+        },
+        "managed_aliases": {},
+        "revision": 3,
+        "suspension_pending": false
+      },
+      "domain_level": 18,
+      "incomplete_read": false,
+      "inventory_complete": false,
+      "patch_level": 10,
+      "requests": [
+        {
+          "headers": {
+            "accept": [
+              "application/scim+json"
+            ],
+            "authorization": [
+              "<authenticated bearer>"
+            ],
+            "cache-control": [
+              "no-cache"
+            ],
+            "host": [
+              "<fixture host:port>"
+            ],
+            "x-correlation-id": [
+              "<uuid>"
+            ]
+          },
+          "method": "GET",
+          "payload": null,
+          "target": "/scim/v2/Users/fixture:1"
+        },
+        {
+          "headers": {
+            "accept": [
+              "application/scim+json"
+            ],
+            "authorization": [
+              "<authenticated bearer>"
+            ],
+            "cache-control": [
+              "no-cache"
+            ],
+            "content-length": [
+              "123"
+            ],
+            "content-type": [
+              "application/scim+json"
+            ],
+            "host": [
+              "<fixture host:port>"
+            ],
+            "x-correlation-id": [
+              "<uuid>"
+            ]
+          },
+          "method": "PATCH",
+          "payload": {
+            "Operations": [
+              {
+                "op": "replace",
+                "path": "active",
+                "value": false
+              }
+            ],
+            "schemas": [
+              "urn:ietf:params:scim:api:messages:2.0:PatchOp"
+            ]
+          },
+          "target": "/scim/v2/Users/fixture:1"
+        },
+        {
+          "headers": {
+            "accept": [
+              "application/scim+json"
+            ],
+            "authorization": [
+              "<authenticated bearer>"
+            ],
+            "cache-control": [
+              "no-cache"
+            ],
+            "host": [
+              "<fixture host:port>"
+            ],
+            "x-correlation-id": [
+              "<uuid>"
+            ]
+          },
+          "method": "GET",
+          "payload": null,
+          "target": "/scim/v2/Users/fixture:1"
+        }
+      ],
+      "status": "Settled",
+      "stopped": null,
+      "unresolved": 0
+    }
+  },
+  "location_only": {
+    "assignment": {
+      "attempt_count": 1,
+      "completed_revision": 1,
+      "confirmed": {
+        "active": true,
+        "aliases": [],
+        "created": "<time>",
+        "display_name": "Sam Example",
+        "etag": "\"1\"",
+        "external_id": "0a4550af-9b12-5cc1-841f-60ba20c50cfd",
+        "id": "fixture:1",
+        "login": "sam",
+        "version": null
+      },
+      "desired": {
+        "Present": {
+          "aliases": {},
+          "display_name": "Sam Example",
+          "login": "sam"
+        }
+      },
+      "last_attempt": {
+        "alias_mappings": {},
+        "config_revision": "<uuid>",
+        "correlation_id": "<uuid>",
+        "endpoint": "/",
+        "observed_at": "<time>",
+        "outcome": {
+          "Confirmed": {
+            "active": true,
+            "aliases": [],
+            "created": "<time>",
+            "display_name": "Sam Example",
+            "etag": "\"1\"",
+            "external_id": "0a4550af-9b12-5cc1-841f-60ba20c50cfd",
+            "id": "fixture:1",
+            "login": "sam",
+            "version": null
+          }
+        },
+        "recovery": null,
+        "request": {
+          "Create": {
+            "aliases": [],
+            "display_name": "Sam Example",
+            "login": "sam",
+            "preflight": {
+              "by_external_id": {
+                "complete": true,
+                "matches": [],
+                "provider_time": "<time>"
+              },
+              "by_login": {
+                "complete": true,
+                "matches": [],
+                "provider_time": "<time>"
+              },
+              "login": "sam",
+              "observed_at": "<time>"
+            }
+          }
+        },
+        "revision": 1,
+        "started_at": "<time>"
+      },
+      "managed_aliases": {},
+      "revision": 1,
+      "suspension_pending": false
+    },
+    "domain_level": 18,
+    "incomplete_read": false,
+    "inventory_complete": true,
+    "patch_level": 10,
+    "requests": [
+      {
+        "headers": {
+          "accept": [
+            "application/scim+json"
+          ],
+          "authorization": [
+            "<authenticated bearer>"
+          ],
+          "cache-control": [
+            "no-cache"
+          ],
+          "host": [
+            "<fixture host:port>"
+          ],
+          "x-correlation-id": [
+            "<uuid>"
+          ]
+        },
+        "method": "GET",
+        "payload": null,
+        "target": "/Users?startIndex=1&count=100"
+      },
+      {
+        "headers": {
+          "accept": [
+            "application/scim+json"
+          ],
+          "authorization": [
+            "<authenticated bearer>"
+          ],
+          "cache-control": [
+            "no-cache"
+          ],
+          "host": [
+            "<fixture host:port>"
+          ],
+          "x-correlation-id": [
+            "<uuid>"
+          ]
+        },
+        "method": "GET",
+        "payload": null,
+        "target": "/Users?filter=externalId+eq+%220a4550af-9b12-5cc1-841f-60ba20c50cfd%22&startIndex=1&count=10"
+      },
+      {
+        "headers": {
+          "accept": [
+            "application/scim+json"
+          ],
+          "authorization": [
+            "<authenticated bearer>"
+          ],
+          "cache-control": [
+            "no-cache"
+          ],
+          "host": [
+            "<fixture host:port>"
+          ],
+          "x-correlation-id": [
+            "<uuid>"
+          ]
+        },
+        "method": "GET",
+        "payload": null,
+        "target": "/Users?filter=userName+eq+%22sam%22&startIndex=1&count=10"
+      },
+      {
+        "headers": {
+          "accept": [
+            "application/scim+json"
+          ],
+          "authorization": [
+            "<authenticated bearer>"
+          ],
+          "cache-control": [
+            "no-cache"
+          ],
+          "content-length": [
+            "169"
+          ],
+          "content-type": [
+            "application/scim+json"
+          ],
+          "host": [
+            "<fixture host:port>"
+          ],
+          "x-correlation-id": [
+            "<uuid>"
+          ]
+        },
+        "method": "POST",
+        "payload": {
+          "active": true,
+          "displayName": "Sam Example",
+          "externalId": "0a4550af-9b12-5cc1-841f-60ba20c50cfd",
+          "schemas": [
+            "urn:ietf:params:scim:schemas:core:2.0:User"
+          ],
+          "userName": "sam"
+        },
+        "target": "/Users"
+      },
+      {
+        "headers": {
+          "accept": [
+            "application/scim+json"
+          ],
+          "authorization": [
+            "<authenticated bearer>"
+          ],
+          "cache-control": [
+            "no-cache"
+          ],
+          "host": [
+            "<fixture host:port>"
+          ],
+          "x-correlation-id": [
+            "<uuid>"
+          ]
+        },
+        "method": "GET",
+        "payload": null,
+        "target": "/Users/fixture:1"
+      },
+      {
+        "headers": {
+          "accept": [
+            "application/scim+json"
+          ],
+          "authorization": [
+            "<authenticated bearer>"
+          ],
+          "cache-control": [
+            "no-cache"
+          ],
+          "host": [
+            "<fixture host:port>"
+          ],
+          "x-correlation-id": [
+            "<uuid>"
+          ]
+        },
+        "method": "GET",
+        "payload": null,
+        "target": "/Users/fixture:1"
+      }
+    ],
+    "status": "Settled",
+    "stopped": null,
+    "unresolved": 0
+  }
+}

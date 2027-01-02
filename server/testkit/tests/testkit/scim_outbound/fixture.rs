@@ -90,6 +90,15 @@ pub enum Outage {
     Everything,
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+#[allow(dead_code)] // The integration test captures these alternatives.
+pub enum RetryAfterFormat {
+    #[default]
+    Seconds,
+    Absent,
+    Date,
+}
+
 #[derive(Clone, Debug)]
 pub struct Behaviour {
     pub outage: Outage,
@@ -131,6 +140,7 @@ pub struct Behaviour {
     pub lower_case_names: bool,
     /// Refuse all creates because of a rate limit, with this `Retry-After`.
     pub rate_limit: Option<u64>,
+    pub retry_after_format: RetryAfterFormat,
     /// Store and return `externalId`.
     pub store_external_id: bool,
     pub filters: FilterSupport,
@@ -162,6 +172,7 @@ impl Default for Behaviour {
             omit_change_emails: false,
             lower_case_names: false,
             rate_limit: None,
+            retry_after_format: RetryAfterFormat::Seconds,
             store_external_id: true,
             filters: FilterSupport::Supported,
             hold_changes_version: false,
@@ -494,11 +505,16 @@ impl State {
 
     fn create(&mut self, body: &Value, base: &str) -> Result<Response<Bytes>, ScimError> {
         if let Some(seconds) = self.behaviour.rate_limit {
-            return Ok(Response::builder()
-                .status(StatusCode::TOO_MANY_REQUESTS)
-                .header(RETRY_AFTER, seconds)
-                .body(Bytes::new())
-                .expect("Invalid response"));
+            let response = Response::builder().status(StatusCode::TOO_MANY_REQUESTS);
+            let response = match self.behaviour.retry_after_format {
+                RetryAfterFormat::Seconds => response.header(RETRY_AFTER, seconds),
+                RetryAfterFormat::Absent => response,
+                RetryAfterFormat::Date => response.header(
+                    RETRY_AFTER,
+                    http_date((now() + Duration::from_secs(seconds)).into()),
+                ),
+            };
+            return Ok(response.body(Bytes::new()).expect("Invalid response"));
         }
         require_schema(body, USER_SCHEMA)?;
         let text = |name: &str| body[name].as_str().map(str::to_string);

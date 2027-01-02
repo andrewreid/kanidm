@@ -20,6 +20,82 @@ conflicting evidence holds routing-dependent writes. Suspension can proceed for 
 confirmed. The historical runs below cover the
 [non-mail provider](#non-mail-provider) and the [Stalwart pilot](#stalwart).
 
+## Users baseline (PIL-01)
+
+The [PIL-01 baseline](https://github.com/andrewreid/kanidm/wiki/Outbound-SCIM-Campaign-Plan#pil-01) pins
+`f9912fc6f95647f84ee379d0e34e0953dcb063f5` (`1.13.0-dev`) at domain level 18 (1.14), patch level 10.
+The writer tests check both levels on freshly migrated databases. They use this repository's HTTPS
+provider fixture with synthetic accounts. The credential probe also runs the serving core with a
+disposable local database.
+
+- [Lifecycle](golden/lifecycle.json) records inventory, both filtered lookups, individual reads,
+  create, conditional display-name and combined alias PATCH, and suspension without a validator.
+  It also records the holds for a missing validator and a person who qualifies again after suspension.
+- [Contacts](golden/contacts.json) records the exporter with the default contacts policy and no alias
+  mapping. It covers create without `emails`, display-name PATCH, suspension, and a create confirmed
+  by reading the returned `Location`. A multi-page inventory records the second page and the repeated
+  full read.
+- [Credential probe](golden/credential-probe.json) records the successful result and provider GET
+  from an authenticated `TestCredential` request to the serving core.
+- [Outcomes](golden/outcomes.json) records every committed attempt outcome class alongside lifecycle
+  (`Confirmed`, `NotSent`, `Rejected`, `Uncertain` and `Unverified`). Together the files cover every
+  writer hold class. Issue values and destination stop reasons are recorded for the scenarios exercised.
+  The provider refuses creates, rate-limits them with a numeric, absent or dated `Retry-After`, drops a
+  request and returns an unreadable location. Separate cases show a login conflict, a restored
+  destination that needs review, and concurrent provider edits that exhaust reconciliation. With no
+  provider `Date`, the writer sends no create and reports `Storage(InvalidState)`.
+- [Provider checks](golden/provider.json) describe the fixture as measured by the independent test
+  client. In the managed-alias fixture, duplicate external IDs are accepted and duplicate logins and
+  routing collisions receive HTTP 409 `uniqueness`. The minimal contacts fixture returns `Location`
+  without a User or an ETag.
+
+The JSON contains observed wire requests and selected committed assignment fields, including the last
+attempt, attempt count and confirmed User. The fixture options and injected faults are scenario inputs.
+The checked-in JSON is the expectation for subsequent runs. A provider error body is represented only by
+the parsed status and `scimType` where the writer records them. The fixture does not qualify a live provider.
+
+Request targets keep the exact relative path and query. The capture keeps every header received by
+the proxy and replaces the validated bearer, correlation UUID and localhost authority with placeholders.
+The test compares each mutation's wire correlation UUID with its committed attempt before normalising
+either value. Stored `endpoint` and `Location` keep their paths after checking that the origin is HTTPS
+on localhost. Stored correlation and configuration revision UUIDs become `<uuid>`. Absolute clocks
+become `<time>`. Retry deadlines become delays from the stored observation time, normalised to the
+scenario's expected delay within one second for rounding. That records the 60-second fallback and
+3,600-second numeric and dated delays. The contacts create checks a monotonic interval of at least 3
+seconds and under 4.75 seconds from the login preflight arriving at the fixture proxy to the POST.
+That interval allows local I/O and scheduling time while rejecting a five-second wait. The snapshots
+keep fixed fixture identifiers, logical revisions, fixture ETags and JSON array order. Object keys are
+sorted throughout.
+
+Regenerate the JSON explicitly from the repository root. Regeneration is refused when `CI` is set.
+Use a normal run to verify the records and see a unified diff on mismatch.
+
+```sh
+UPDATE_SCIM_USERS_BASELINE=1 cargo test --locked -p kanidmd_testkit --test integration_test scim_outbound::golden
+```
+
+The recorded runs used Rust 1.100.1 on arm64 macOS.
+
+| Command | Observed result |
+| --- | --- |
+| `cargo fmt --all -- --check` | Passed |
+| `cargo test --locked -p kanidmd_lib scim_outbound` | 311 passed, 2 ignored |
+| `cargo test --locked -p kanidmd_core --lib scim_outbound` | 44 passed |
+| `cargo test --locked -p kanidmd_testkit --test integration_test scim_outbound` (twice) | 86 passed per run, including 81 existing and 5 golden tests. 15 ignored per run. Both runs matched the same golden bytes. |
+| `cargo test --locked -p kanidmd_lib adfs` | 48 passed |
+| `cargo test --locked -p kanidmd_testkit --test integration_test adfs` | 6 passed |
+| `cargo clippy --quiet --lib --bins --examples -p kanidmd_testkit` | Passed |
+| `cargo clippy --quiet -p kanidmd_testkit --test integration_test` | Four pre-existing lint errors in the ADFS and OAuth2 tests |
+| `cargo build --locked --workspace` | Passed |
+
+The existing exporter and ADFS tests reported zero failures. Ignored tests require disposable external
+providers. The supplemental test-target lint reports `needless_borrow` in
+[`adfs.rs`](../adfs.rs#L763), `cloned_ref_to_slice_refs` in
+[`oauth2_sessions.rs`](../oauth2_sessions.rs#L201), and two `needless_borrows_for_generic_args` in
+[`oauth2_test.rs`](../oauth2_test.rs#L279). The affected files match the pinned revision.
+See [the ADFS test list](golden/adfs-tests.txt) for the names captured at this revision. The integration
+filter selects five tests in the ADFS module and one ADFS administration test.
+
 ## Decision table
 
 The fixture and the disposable [Stalwart instance](#stalwart) demonstrated each row. Live results apply to that
