@@ -1,0 +1,41 @@
+{
+  "version": 1,
+  "namespace": "99858a72-5bb0-46c7-8fb0-aedd398852dc",
+  "vectors": [
+    {
+      "description": "One person, selected by one rule",
+      "destination": "20b251c4-f496-4b05-9429-71296e73ce05",
+      "person": "4ad544d0-46bb-4a62-82cb-1bc68bb9c27d",
+      "rule": "67c8ce9e-3668-4a84-9f9e-7164b0c877db",
+      "externalId": "0a4550af-9b12-5cc1-841f-60ba20c50cfd"
+    },
+    {
+      "description": "The same person and destination, with another rule",
+      "destination": "20b251c4-f496-4b05-9429-71296e73ce05",
+      "person": "4ad544d0-46bb-4a62-82cb-1bc68bb9c27d",
+      "rule": "aeeb55b3-9dee-4222-8103-1acaf381a4fd",
+      "externalId": "60d7df29-56a5-58ef-815c-dc27c6bd6563"
+    },
+    {
+      "description": "The first vector with destination and person exchanged, because the order matters",
+      "destination": "4ad544d0-46bb-4a62-82cb-1bc68bb9c27d",
+      "person": "20b251c4-f496-4b05-9429-71296e73ce05",
+      "rule": "67c8ce9e-3668-4a84-9f9e-7164b0c877db",
+      "externalId": "55555d13-8fdd-59b0-be15-afa80abe6bce"
+    },
+    {
+      "description": "A person with leading zero octets, which belong to the name",
+      "destination": "20b251c4-f496-4b05-9429-71296e73ce05",
+      "person": "00000001-0203-4405-8607-08090a0b0c0d",
+      "rule": "67c8ce9e-3668-4a84-9f9e-7164b0c877db",
+      "externalId": "4347ac0b-1164-59d9-8a05-994c35263756"
+    },
+    {
+      "description": "Only zero octets",
+      "destination": "00000000-0000-0000-0000-000000000000",
+      "person": "00000000-0000-0000-0000-000000000000",
+      "rule": "00000000-0000-0000-0000-000000000000",
+      "externalId": "9e6bc08a-f764-5963-a1e1-c342106b36e9"
+    }
+  ]
+}

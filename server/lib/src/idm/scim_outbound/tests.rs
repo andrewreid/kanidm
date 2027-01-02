@@ -108,14 +108,49 @@ fn evaluate_one<'a>(
         .expect("Staff assignment")
 }
 
+/// The published vectors. Other implementations read the same file, so it only changes with a new
+/// version of the identifier.
+#[derive(serde::Deserialize)]
+struct AssignmentVectors {
+    version: u8,
+    namespace: Uuid,
+    vectors: [AssignmentVector; 5],
+}
+
+#[derive(serde::Deserialize)]
+struct AssignmentVector {
+    description: String,
+    destination: Uuid,
+    person: Uuid,
+    rule: Uuid,
+    /// The exact text that a provider receives.
+    #[serde(rename = "externalId")]
+    external_id: String,
+}
+
 #[test]
 fn assignment_vectors() {
-    assert_eq!(assignment_id(DEST, SAM, STAFF), STAFF_ID);
-    assert_eq!(assignment_id(DEST, SAM, CONSULTING), CONSULTING_ID);
-    assert_eq!(
-        assignment_id(SAM, DEST, STAFF),
-        uuid!("55555d13-8fdd-59b0-be15-afa80abe6bce")
-    );
+    let published: AssignmentVectors =
+        serde_json::from_str(include_str!("assignment_id_v1.json")).unwrap();
+    assert_eq!(published.version, 1);
+    for vector in published.vectors {
+        let (destination, person, rule) = (vector.destination, vector.person, vector.rule);
+        assert_eq!(
+            assignment_id(destination, person, rule).to_string(),
+            vector.external_id,
+            "{}",
+            vector.description
+        );
+        // The published namespace is the one that the vectors use.
+        let name = [destination, person, rule].map(Uuid::into_bytes).concat();
+        assert_eq!(
+            Uuid::new_v5(&published.namespace, &name).to_string(),
+            vector.external_id,
+            "{}",
+            vector.description
+        );
+    }
+    // Every input counts.
     assert_ne!(assignment_id(CONSULTING, SAM, STAFF), STAFF_ID);
     assert_ne!(assignment_id(DEST, CONSULTING, STAFF), STAFF_ID);
 }
