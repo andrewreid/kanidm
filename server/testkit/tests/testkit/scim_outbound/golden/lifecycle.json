@@ -76,7 +76,7 @@
     "domain_level": 18,
     "incomplete_read": false,
     "inventory_complete": true,
-    "patch_level": 10,
+    "patch_level": 11,
     "requests": [
       {
         "headers": {
@@ -284,7 +284,7 @@
     "domain_level": 18,
     "incomplete_read": false,
     "inventory_complete": true,
-    "patch_level": 10,
+    "patch_level": 11,
     "requests": [
       {
         "headers": {
@@ -489,7 +489,7 @@
     "domain_level": 18,
     "incomplete_read": false,
     "inventory_complete": true,
-    "patch_level": 10,
+    "patch_level": 11,
     "requests": [
       {
         "headers": {
@@ -689,7 +689,7 @@
     "domain_level": 18,
     "incomplete_read": false,
     "inventory_complete": true,
-    "patch_level": 10,
+    "patch_level": 11,
     "requests": [
       {
         "headers": {
@@ -813,7 +813,7 @@
     "domain_level": 18,
     "incomplete_read": false,
     "inventory_complete": true,
-    "patch_level": 10,
+    "patch_level": 11,
     "requests": [
       {
         "headers": {
@@ -915,7 +915,7 @@
     "domain_level": 18,
     "incomplete_read": false,
     "inventory_complete": false,
-    "patch_level": 10,
+    "patch_level": 11,
     "requests": [
       {
         "headers": {

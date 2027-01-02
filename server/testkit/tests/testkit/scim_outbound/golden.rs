@@ -390,7 +390,7 @@ impl Lab {
         let mut tx = server.write(duration_from_epoch_now()).await.unwrap();
         assert_eq!(
             (tx.get_domain_version(), tx.get_domain_patch_level()),
-            (18, 10)
+            (18, 11)
         );
         storage::check_schema(&tx).unwrap();
         let create = CreateEvent::new_internal(person_and_group().into());
