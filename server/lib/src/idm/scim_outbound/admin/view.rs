@@ -16,7 +16,7 @@ pub(super) fn health(
         unresolved: health.unresolved,
         suspension_due_since: records
             .values()
-            .filter(|row| row.pending_suspension())
+            .filter(|row| row.suspension_due())
             .filter_map(|row| row.suspension_due_at)
             .min(),
         failure: health
@@ -164,10 +164,7 @@ impl Target {
             policy: reviewable.then(|| self.config.policy.clone()),
             designation: self.config.designation,
             loss_threshold: self.config.loss_threshold,
-            pending_suspensions: records
-                .values()
-                .filter(|row| row.pending_suspension())
-                .count(),
+            pending_suspensions: records.values().filter(|row| row.suspension_due()).count(),
             outstanding: records
                 .values()
                 .filter(|row| row.completed_revision != Some(row.revision))
