@@ -1,6 +1,6 @@
 # Outbound SCIM assignment identifier
 
-Kanidm sends an `externalId` with every User that it creates at a SCIM destination. This page specifies version 1 of
+Kanidm sends an `externalId` with every request to create a User at a SCIM destination. This page specifies version 1 of
 that value, so that a provider, an application or a script can calculate the same one. It describes what Kanidm already
 does. The [outbound SCIM design](scim_outbound.md#assignment-and-identity) explains why an assignment has an identifier.
 
@@ -52,7 +52,10 @@ not used.
 
 The vectors are in
 [`assignment_id_v1.json`](https://github.com/andrewreid/kanidm/blob/HEAD/server/lib/src/idm/scim_outbound/assignment_id_v1.json).
-Kanidm's unit tests read this file. The UUIDs are made up.
+Kanidm's unit tests read this file. The UUIDs are made up, and the table has all of the vectors.
+
+The links to files on this page follow the default branch of the repository. To depend on a file, take it from the tag
+of a release that contains it, or keep a copy.
 
 | Destination                            | Person                                 | Rule                                   | `externalId`                           |
 | -------------------------------------- | -------------------------------------- | -------------------------------------- | -------------------------------------- |
@@ -63,7 +66,7 @@ Kanidm's unit tests read this file. The UUIDs are made up.
 | `00000000-0000-0000-0000-000000000000` | `00000000-0000-0000-0000-000000000000` | `00000000-0000-0000-0000-000000000000` | `9e6bc08a-f764-5963-a1e1-c342106b36e9` |
 
 1. One person, selected by one rule.
-2. The same person and destination with another rule, which gives another identifier.
+2. The same person and destination with another rule, which has an identifier of its own.
 3. The first vector with destination and person exchanged, which shows that the order matters.
 4. A person with leading zero octets. An implementation that treats a UUID as a number can lose them.
 5. Only zero octets. This tests an implementation and isn't a real assignment, because Kanidm refuses such a rule.
@@ -77,8 +80,9 @@ Run it from the root of the repository:
 python3 scripts/scim_outbound/check_assignment_ids.py
 ```
 
-It prints one line for each vector, and ends with an error if it can't reproduce all of them. To check another copy of
-the file, give its path as the argument. CI doesn't run this script, so run it when you change the script or the file.
+It prints one line for each vector, and ends with an error if it can't reproduce all of them, or if the file doesn't
+have exactly these five. To check another copy of the file, give its path as the argument. CI doesn't run this script,
+so run it when you change the script or the file.
 
 ## What it does not prove
 
@@ -92,8 +96,11 @@ The identifier helps to find a User again. It is a correlation value and no evid
 - **Not authentication or authorisation.** It doesn't show who sent a request, or that the person still qualifies. The
   value stays the same while an account is suspended.
 - **Not a secret.** Anybody who knows the three UUIDs can calculate it. Don't use it as a password, token or capability.
-- **No privacy guarantee.** Two destinations get different values for one person, but these aren't pairwise identifiers
-  as in OpenID Connect. Somebody who knows the UUIDs can connect them.
+- **No privacy guarantee.** The values of one person at two destinations are derived independently, but these aren't
+  pairwise identifiers as in OpenID Connect. Somebody who knows the UUIDs can connect them.
+- **Not guaranteed to be unique.** A UUIDv5 keeps 122 bits of the digest, so different inputs can have the same result.
+  That is very unlikely to happen by chance, but the calculation doesn't exclude it. An equal identifier is therefore no
+  proof of equal inputs.
 - **Not the origin.** A restored or copied directory calculates the same values as the original. So does a destination
   whose endpoint now belongs to another provider.
 - **Not reversible.** The person, rule and destination can't be read from it. A UUIDv5 that Kanidm can't explain can
@@ -101,26 +108,32 @@ The identifier helps to find a User again. It is a correlation value and no evid
 
 ## Life cycle
 
-The identifier depends only on the three UUIDs. It stays the same as long as all three do, and is different as soon as
-one of them is. Kanidm calculates it and never chooses it.
+The identifier depends only on the three UUIDs. The same three always give the same identifier. If one of them changes,
+the identifier is derived independently of the old one. "New" in this table means such a value, which is
+[not guaranteed](#what-it-does-not-prove) to be different. Kanidm calculates the identifier and never chooses it.
 
-| Event                                                       | Identifier              | What happens                                                                                                                                                                      |
-| ----------------------------------------------------------- | ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| The person, a group, the rule or the destination is renamed | Same                    | The account keeps the login that it was created with. Kanidm reports it if the rule would now give another one.                                                                   |
-| The sources or mappings of a rule change                    | Same                    | The rule is evaluated again. Accounts of people who no longer qualify are suspended.                                                                                              |
-| The person qualifies through several paths of one rule      | One value               | One account.                                                                                                                                                                      |
-| The person qualifies under several rules                    | One value for each rule | One account for each rule, by design. Each is suspended on its own.                                                                                                               |
-| The account is suspended, and the person qualifies again    | Same                    | The link stays. Kanidm doesn't activate the account again by itself: an administrator of the provider reviews and [reinstates](scim_outbound.md#deprovisioning-and-retention) it. |
-| The person is deleted, and restored from the recycle bin    | Same                    | As for a suspension.                                                                                                                                                              |
-| The person is deleted, and a new one is created             | New                     | A new account. The old one is never adopted, even if the name is the same.                                                                                                        |
-| Another replica becomes the writer                          | Same                    | The new writer calculates the same value, which helps it to [find what the old one created](scim_outbound.md#manual-failover).                                                    |
-| The credential changes                                      | Same                    | None.                                                                                                                                                                             |
-| A rule is retired, and a new one replaces it                | New                     | The new rule has another UUID, even with the same name and content. Accounts of the old rule keep their links and can still be suspended. None is adopted.                        |
-| The endpoint of a destination changes                       | Same                    | Kanidm clears the credential and the designated writer, and disables the destination. Only keep the destination if the new endpoint is for the same provider tenant.              |
-| A new destination is created, even for the same provider    | New                     | New accounts. Create a new destination for another provider or tenant.                                                                                                            |
-| The directory is restored from a backup or replicated       | Same                    | The UUIDs of the entries don't change.                                                                                                                                            |
+| Event                                                       | Identifier         | What Kanidm does                                                                                                                                                                                                                     |
+| ----------------------------------------------------------- | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| The person, a group, the rule or the destination is renamed | Same               | Doesn't change the login of an existing account. It reports if the rule would now give another one.                                                                                                                                  |
+| The sources or mappings of a rule change                    | Same               | Evaluates the rule again. If somebody with a linked account no longer qualifies, its suspension becomes due.                                                                                                                         |
+| The person qualifies through several paths of one rule      | Same for all paths | Has one assignment. The person qualifies until the last path is gone.                                                                                                                                                                |
+| The person qualifies under several rules                    | One for each rule  | Has one assignment for each rule, by design. Each can lead to an account of its own, and is held or suspended separately. If the policy allows a person one account per domain, assignments with logins in the same domain are held. |
+| The person no longer qualifies                              | Same               | Keeps the link, if there is one. The suspension of the account is due until the provider confirms it.                                                                                                                                |
+| The person qualifies again after a suspension               | Same               | Keeps the link, and holds the assignment until somebody [reinstates](scim_outbound.md#deprovisioning-and-retention) the account at the provider. It doesn't activate it.                                                             |
+| The person is deleted, and restored from the recycle bin    | Same               | As when the person no longer qualifies, and qualifies again.                                                                                                                                                                         |
+| The person is deleted, and a new one is created             | New                | Has a new assignment. It never adopts the old account, even if the name is the same.                                                                                                                                                 |
+| Another replica becomes the writer                          | Same               | Calculates the same value on the new writer, which helps to [find what the old one created](scim_outbound.md#manual-failover).                                                                                                       |
+| The credential is replaced                                  | Same               | Changes the revision of the configuration. Work that began with the old revision stops before its next request, and a later pass uses the new credential.                                                                            |
+| The credential is cleared                                   | Same               | Disables the destination. It sends nothing until there is a credential and somebody enables the destination again.                                                                                                                   |
+| A rule is retired, and a new one replaces it                | New                | Has new assignments, because the new rule has another UUID, even with the same name and content. The old assignments keep their links, and the suspensions of their accounts become due. No account is adopted.                      |
+| The endpoint of a destination changes                       | Same               | Clears the credential and the designated writer, and disables the destination. Only keep the destination if the new endpoint is for the same provider tenant.                                                                        |
+| A new destination is created, even for the same provider    | New                | Has new assignments. Create a new destination for another provider or tenant.                                                                                                                                                        |
+| The directory is restored from a backup or replicated       | Same               | Keeps the UUIDs of the entries.                                                                                                                                                                                                      |
 
-A new account can still be held, for example if an old one occupies its login.
+The identifier says nothing about the state of the account at the provider. Kanidm only requests an account if its
+checks pass, and it holds the assignment otherwise, for example if another account has the login. A suspension can also
+remain due: Kanidm doesn't send it while it can't verify that the account is the one it created, or can't reach the
+provider.
 
 ## Changes to this specification
 
