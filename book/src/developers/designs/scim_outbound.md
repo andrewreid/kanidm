@@ -1091,10 +1091,10 @@ suspension, requalification and handover. It carries no proof of ownership or co
 destination or rule UUID produces a different assignment. Keep the same destination identity only for the same provider
 tenant.
 
-**Proposed encoding.** Use the workspace `uuid` crate's UUIDv5 support with a fixed, dedicated namespace and the three
-UUIDs' canonical 16-byte representations concatenated in the order shown. Freeze the namespace, byte order and test
-vectors before writing any links. Never include addresses, credential versions or writer generations. Treat changes to
-that encoding as a migration.
+**Encoding.** [Version 1](scim_outbound_assignment_id.md) is a UUIDv5 with a fixed, dedicated namespace. Its name is the
+three UUIDs' canonical 16-byte representations, concatenated in the order shown. That page publishes the namespace, the
+byte order, the test vectors and the life cycle. Never include addresses, credential versions or writer generations.
+Treat changes to that encoding as a migration.
 
 Keep the provider's opaque `id` separately. Enforce one current link per tuple across retries, recovery and full scans.
 A renamed group, person or rule retains its UUID. A recreated rule cannot adopt earlier links by name. Preserve links
