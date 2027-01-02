@@ -10,6 +10,7 @@ mod decision;
 mod fixture;
 mod golden;
 mod live;
+mod pilot;
 mod proxy;
 mod suite;
 mod tls;
