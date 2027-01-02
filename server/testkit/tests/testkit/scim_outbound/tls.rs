@@ -7,7 +7,12 @@ use rustls::{
     pki_types::{pem::PemObject, CertificateDer, PrivateKeyDer},
     ServerConfig,
 };
-use std::{future::Future, net::Ipv4Addr, path::PathBuf, sync::Arc};
+use std::{
+    future::Future,
+    net::{Ipv4Addr, Ipv6Addr},
+    path::PathBuf,
+    sync::Arc,
+};
 use tempfile::TempDir;
 use tokio::{net::TcpListener, task::JoinHandle};
 use tokio_rustls::TlsAcceptor;
@@ -68,9 +73,18 @@ impl Server {
             .local_addr()
             .expect("Listener has no address")
             .port();
+        // Clients of `localhost` try `::1` first. If this port were free there, the system could also
+        // use it for the client's end, and the client would then connect to itself. There may be no IPv6.
+        let ipv6 = TcpListener::bind((Ipv6Addr::LOCALHOST, port)).await.ok();
 
         let accept_task = tokio::spawn(async move {
-            while let Ok((stream, _)) = listener.accept().await {
+            while let Ok((stream, _)) = match &ipv6 {
+                Some(ipv6) => tokio::select! {
+                    accepted = listener.accept() => accepted,
+                    accepted = ipv6.accept() => accepted,
+                },
+                None => listener.accept().await,
+            } {
                 if !admit() {
                     continue;
                 }

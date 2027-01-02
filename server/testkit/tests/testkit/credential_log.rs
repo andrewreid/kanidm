@@ -48,12 +48,12 @@ use tokio::{
 use url::Url;
 
 /// Set in the process that has only this test.
-const OWN_PROCESS: &str = "TESTKIT_CREDENTIAL_LOG_OWN_PROCESS";
+const OWN_PROCESS: &str = "TESTKIT_OWN_PROCESS";
 
 const COMPARED_PASSWORD: &str = "synthetic-compared-password";
 
 #[derive(Clone, Default)]
-struct Log(Arc<Mutex<Vec<u8>>>);
+pub(crate) struct Log(Arc<Mutex<Vec<u8>>>);
 
 impl Write for Log {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
@@ -70,7 +70,7 @@ impl Log {
         self.0.lock().expect("Poisoned log").clear();
     }
 
-    fn text(&self) -> String {
+    pub(crate) fn text(&self) -> String {
         String::from_utf8(self.0.lock().expect("Poisoned log").clone()).expect("Invalid log")
     }
 }
@@ -90,24 +90,29 @@ async fn tokens(response: Response) -> AccessTokenResponse {
 }
 
 /// The filters of a subscriber have state that all subscribers of a process share, so that a second
-/// one disturbs the tests that run at the same time. This test runs again in a process of its own.
+/// one disturbs the tests that run at the same time. A test with its own subscriber runs again in a
+/// process of its own. This returns whether the caller is in that process.
+pub(crate) fn in_own_process(test: &str) -> bool {
+    if env::var_os(OWN_PROCESS).is_some() {
+        return true;
+    }
+    let output = Command::new(env::current_exe().expect("Unknown test executable"))
+        .args(["--exact", test])
+        .env(OWN_PROCESS, "1")
+        .output()
+        .expect("Failed to run the test");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stdout.contains("1 passed"),
+        "{stdout}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    false
+}
+
 #[test]
 fn test_credentials_are_not_logged() {
-    if env::var_os(OWN_PROCESS).is_none() {
-        let output = Command::new(env::current_exe().expect("Unknown test executable"))
-            .args([
-                "--exact",
-                "testkit::credential_log::test_credentials_are_not_logged",
-            ])
-            .env(OWN_PROCESS, "1")
-            .output()
-            .expect("Failed to run the test");
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        assert!(
-            output.status.success() && stdout.contains("1 passed"),
-            "{stdout}\n{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
+    if !in_own_process("testkit::credential_log::test_credentials_are_not_logged") {
         return;
     }
 

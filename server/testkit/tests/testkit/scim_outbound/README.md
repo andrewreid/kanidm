@@ -97,6 +97,117 @@ providers. The supplemental test-target lint reports `needless_borrow` in
 See [the ADFS test list](golden/adfs-tests.txt) for the names captured at this revision. The integration
 filter selects five tests in the ADFS module and one ADFS administration test.
 
+## Pilot contract (PIL-02)
+
+[PIL-02](https://github.com/andrewreid/kanidm/wiki/Outbound-SCIM-Campaign-Plan#pil-02) plays the cases of the
+[pilot contract](../../../../../book/src/developers/designs/scim_outbound_pilot_contract.md) against the activated
+writer, with the contacts profile. The build is `f964db29a23f7678a662f52ca1a0e47a66a629c9`. Since PIL-01, the exporter has
+only changed in [FIX-01](https://github.com/andrewreid/kanidm/pull/60).
+
+| File                                      | Content                                                                             |
+| ----------------------------------------- | ----------------------------------------------------------------------------------- |
+| [`pilot/provider.rs`](pilot/provider.rs)  | The provider, with its own clock, versions, paging, policy and faults               |
+| [`pilot/exchange.rs`](pilot/exchange.rs)  | The record of an exchange, and the peer that replays one                            |
+| [`pilot/mod.rs`](pilot/mod.rs)            | The pinned values and the cases                                                     |
+| [`pilot/sign_in.rs`](pilot/sign_in.rs)    | Signed tokens, a model of the consumer's sign-in, and both ways to stop with the running server |
+| [`golden/pilot`](golden/pilot)            | The recorded exchange of each case, with the exporter's state after every pass      |
+
+**The provider is independent.** The older fixture was written together with the exporter, so a mistake that both share
+can't be seen. This provider is a separate implementation of RFC 7643, RFC 7644 and RFC 9110. It doesn't use the
+exporter's types, parsers or comparisons, `kanidm_proto`, or the older fixture. It reads and writes plain JSON, formats
+the three HTTP dates itself, and implements filters, versions and uniqueness itself. It shares only the HTTPS listener
+and the test certificate authority in [`tls.rs`](tls.rs). `provider_meets_the_contract` tests it with an ordinary HTTP
+client, without the exporter.
+
+**Each case runs twice.** First the provider answers, and the test compares both sides with the record. Then a second
+exporter with an empty database talks to a peer that has no provider behaviour. It reads the record from disk, returns
+each response in order, and accepts only the recorded requests. The exporter must reach the same state. The peer puts
+current times in the placeholders for dates, as the exporter compares them with its own clock.
+
+Each record leaves out headers that are the same in every request, after checking them. It keeps all others. Times,
+correlation and configuration UUIDs, the local address and the bearer become placeholders. A correlation UUID must
+first match a stored attempt.
+
+Before a correlation UUID is replaced, the test checks that no two requests of a scene have the same one. The replay
+checks this again for its own requests.
+
+**Sign-in.** `pilot_sign_in` gets signed tokens from a running Kanidm. Its relying party is a model of what the contract
+asks of the consumer, so it is no evidence of what a consumer does. It verifies each token for one issuer and one
+client, calculates the identifier from `sub`, and looks for the account at the provider. The record has the claims and
+the decision, and never a token. The replay gets new tokens. One token differs from a correct one only in `iss`.
+
+`pilot_operator_procedures` has no record. It pauses and resumes through the API while the writer runs by itself. It
+runs in its own process, reads the log there, and waits until the log shows a complete pass. It uses two serving cores on
+one database, one after the other, as the test copy of the web client needs the integration-test mode, and that mode
+disables the writer. If a port was taken since it was chosen, the test starts the core again with another one. The
+PIL-01 probe still fails in that case.
+
+Regenerate the records from the repository root. This is refused when `CI` is set.
+
+```sh
+UPDATE_SCIM_USERS_BASELINE=1 cargo test --locked -p kanidmd_testkit --test integration_test scim_outbound::pilot
+```
+
+### Findings
+
+The contract lists
+[every difference](../../../../../book/src/developers/designs/scim_outbound_pilot_contract.md#where-expectations-and-behaviour-differ).
+The cases below keep the observed behaviour. If the exporter changes, they fail and the contract needs a new version.
+
+- `second_clean_up_while_paused`: the person is deleted during a pause, and the directory removes the last trace. The
+  first pass after **Resume** suspends the account. Before FIX-01, it stayed active for good.
+- `clean_ups_without_a_writer`: the same without a pass in between, as while the server is down. Nothing was recorded, so
+  the account stays active.
+- `membership_changes_while_paused` and `membership_changes_while_disabled`: somebody leaves and returns, and keeps the
+  account without a review. The tests of FIX-01 show that an outage has the same result. After the return,
+  `suspension_due` is false, and `desired` still has the stored intent, which changes only in the next permitted pass.
+  After every pass, the test compares the number of due suspensions with the status that an operator sees.
+- `create_arrives_after_departure`: a create that arrives late gives an active account to somebody who has left. The next
+  successful pass suspends it.
+- `rfc850_date` and `asctime_date`: two valid forms of a date are refused.
+
+### Results
+
+The recorded runs used Rust 1.100.1 on arm64 macOS. They had a build directory of their own. Two working trees that
+share one can run each other's build of these crates. They can also look for the web client in the other tree, and then no
+core starts. So don't share it. Each pilot test also
+passes when it runs alone, and when the provider takes 350 ms for each response.
+
+The shared listener now also serves `::1`. Clients of `localhost` try that address first. If nothing listens there, the
+system can give the client the same port for its own end, and the client then connects to itself. On macOS this happened
+5 times in 80,000 connections.
+
+The older network tests, such as those in `transport.rs`, sometimes fail because a local connection can't be made. We ran
+them 192 times with this listener and 192 times with the one of PIL-01, eight runs at a time. Four runs and three runs had
+a failure, each time of one test and mostly of a different one. So the new listener isn't the cause. The cause isn't known.
+
+| Command | Observed result |
+| --- | --- |
+| `cargo fmt --all -- --check` | Passed |
+| `cargo test --locked -p kanidmd_lib scim_outbound` | 327 passed, 2 ignored. This includes the tests of FIX-01 |
+| `cargo test --locked -p kanidmd_core --lib scim_outbound` | 44 passed, as for PIL-01 |
+| `cargo test --locked -p kanidmd_testkit --test integration_test scim_outbound` (twice) | 102 passed per run, which is 86 from PIL-01 and 16 new. 15 ignored per run. Both runs matched the same records, and those of PIL-01 are unchanged |
+| `cargo test --locked -p kanidmd_testkit --test integration_test credential_log` | 1 passed. Its helper for a separate process is now shared |
+| `cargo test --locked -p kanidmd_lib adfs`, and the same for `kanidmd_testkit` | 48 and 6 passed, with the names in the [list](golden/adfs-tests.txt) |
+| `cargo clippy --quiet --lib --bins --examples -p kanidmd_testkit -p kanidmd_lib -p kanidmd_core` | Passed |
+| `cargo clippy --quiet -p kanidmd_testkit --test integration_test` | The same four lint errors as for PIL-01, and none in these files |
+| `cargo build --locked --workspace` | Passed |
+
+Deliberate changes to the exporter show that the cases depend on its behaviour. They were made one at a time in a copy
+outside the repository, with its own build directory, which was then deleted. Without a change, all 16 tests passed
+there.
+
+| Change to the exporter | Tests that failed |
+| --- | --- |
+| Use one correlation UUID for every read | All 13 that talk to the exporter |
+| Ignore a difference between two complete inventories | `pilot_paging` |
+| No delay between the lookups and a create | `pilot_dropped_delivery`, `pilot_delayed_delivery` |
+| No `If-Match` on an edit | `pilot_stale_edits`, `pilot_delayed_delivery`, `pilot_two_people` |
+| Use the local clock in place of `Date` | `pilot_ingress_dates` |
+| Accept a read with `Age` | `pilot_ingress_dates` |
+| Send while paused | `pilot_stop_procedures`, `pilot_sign_in`, `pilot_operator_procedures` |
+| Record nothing while stopped, as before FIX-01 | `pilot_stop_procedures`, `pilot_sign_in`, `pilot_operator_procedures` |
+
 ## Decision table
 
 The fixture and the disposable [Stalwart instance](#stalwart) demonstrated each row. Live results apply to that

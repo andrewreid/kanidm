@@ -1,0 +1,1525 @@
+{
+  "two_people": {
+    "provider_accounts": [
+      {
+        "active": true,
+        "id": "acct-1",
+        "userName": "local@example.org",
+        "version": "\"acct-1.1\""
+      },
+      {
+        "active": true,
+        "displayName": "Sam Updated",
+        "externalId": "0a4550af-9b12-5cc1-841f-60ba20c50cfd",
+        "id": "acct-2",
+        "userName": "sam@example.org",
+        "version": "\"acct-2.4\""
+      },
+      {
+        "active": true,
+        "displayName": "Kai Example",
+        "externalId": "4347ac0b-1164-59d9-8a05-994c35263756",
+        "id": "acct-3",
+        "userName": "kai@example.org",
+        "version": "\"acct-3.1\""
+      }
+    ],
+    "steps": [
+      {
+        "exchange": [
+          {
+            "operator": {
+              "active": true,
+              "adds": "local@example.org"
+            }
+          },
+          {
+            "delivery": "answered",
+            "request": {
+              "headers": {},
+              "method": "GET",
+              "payload": null,
+              "target": "/scim/v2/pilot/Users?startIndex=1&count=100"
+            },
+            "response": {
+              "body": {
+                "Resources": [
+                  {
+                    "active": true,
+                    "id": "acct-1",
+                    "meta": {
+                      "created": "<created>",
+                      "lastModified": "<modified>",
+                      "location": "<origin>/scim/v2/pilot/Users/acct-1",
+                      "resourceType": "User",
+                      "version": "\"acct-1.1\""
+                    },
+                    "schemas": [
+                      "urn:ietf:params:scim:schemas:core:2.0:User"
+                    ],
+                    "userName": "local@example.org"
+                  }
+                ],
+                "itemsPerPage": 1,
+                "schemas": [
+                  "urn:ietf:params:scim:api:messages:2.0:ListResponse"
+                ],
+                "startIndex": 1,
+                "totalResults": 1
+              },
+              "headers": {
+                "date": "IMF-fixdate"
+              },
+              "status": 200
+            }
+          },
+          {
+            "delivery": "answered",
+            "request": {
+              "headers": {},
+              "method": "GET",
+              "payload": null,
+              "target": "/scim/v2/pilot/Users?filter=externalId+eq+%220a4550af-9b12-5cc1-841f-60ba20c50cfd%22&startIndex=1&count=10"
+            },
+            "response": {
+              "body": {
+                "itemsPerPage": 0,
+                "schemas": [
+                  "urn:ietf:params:scim:api:messages:2.0:ListResponse"
+                ],
+                "startIndex": 1,
+                "totalResults": 0
+              },
+              "headers": {
+                "date": "IMF-fixdate"
+              },
+              "status": 200
+            }
+          },
+          {
+            "delivery": "answered",
+            "request": {
+              "headers": {},
+              "method": "GET",
+              "payload": null,
+              "target": "/scim/v2/pilot/Users?filter=userName+eq+%22sam%40example.org%22&startIndex=1&count=10"
+            },
+            "response": {
+              "body": {
+                "itemsPerPage": 0,
+                "schemas": [
+                  "urn:ietf:params:scim:api:messages:2.0:ListResponse"
+                ],
+                "startIndex": 1,
+                "totalResults": 0
+              },
+              "headers": {
+                "date": "IMF-fixdate"
+              },
+              "status": 200
+            }
+          },
+          {
+            "delivery": "answered",
+            "request": {
+              "headers": {
+                "content-length": [
+                  "181"
+                ],
+                "content-type": [
+                  "application/scim+json"
+                ]
+              },
+              "method": "POST",
+              "payload": {
+                "active": true,
+                "displayName": "Sam Example",
+                "externalId": "0a4550af-9b12-5cc1-841f-60ba20c50cfd",
+                "schemas": [
+                  "urn:ietf:params:scim:schemas:core:2.0:User"
+                ],
+                "userName": "sam@example.org"
+              },
+              "target": "/scim/v2/pilot/Users"
+            },
+            "response": {
+              "body": {
+                "active": true,
+                "displayName": "Sam Example",
+                "externalId": "0a4550af-9b12-5cc1-841f-60ba20c50cfd",
+                "id": "acct-2",
+                "meta": {
+                  "created": "<created>",
+                  "lastModified": "<modified>",
+                  "location": "<origin>/scim/v2/pilot/Users/acct-2",
+                  "resourceType": "User",
+                  "version": "\"acct-2.1\""
+                },
+                "schemas": [
+                  "urn:ietf:params:scim:schemas:core:2.0:User"
+                ],
+                "userName": "sam@example.org"
+              },
+              "headers": {
+                "date": "IMF-fixdate",
+                "etag": "\"acct-2.1\"",
+                "location": "<origin>/scim/v2/pilot/Users/acct-2"
+              },
+              "status": 201
+            }
+          },
+          {
+            "delivery": "answered",
+            "request": {
+              "headers": {},
+              "method": "GET",
+              "payload": null,
+              "target": "/scim/v2/pilot/Users/acct-2"
+            },
+            "response": {
+              "body": {
+                "active": true,
+                "displayName": "Sam Example",
+                "externalId": "0a4550af-9b12-5cc1-841f-60ba20c50cfd",
+                "id": "acct-2",
+                "meta": {
+                  "created": "<created>",
+                  "lastModified": "<modified>",
+                  "location": "<origin>/scim/v2/pilot/Users/acct-2",
+                  "resourceType": "User",
+                  "version": "\"acct-2.1\""
+                },
+                "schemas": [
+                  "urn:ietf:params:scim:schemas:core:2.0:User"
+                ],
+                "userName": "sam@example.org"
+              },
+              "headers": {
+                "date": "IMF-fixdate",
+                "etag": "\"acct-2.1\""
+              },
+              "status": 200
+            }
+          },
+          {
+            "delivery": "answered",
+            "request": {
+              "headers": {},
+              "method": "GET",
+              "payload": null,
+              "target": "/scim/v2/pilot/Users?filter=externalId+eq+%224347ac0b-1164-59d9-8a05-994c35263756%22&startIndex=1&count=10"
+            },
+            "response": {
+              "body": {
+                "itemsPerPage": 0,
+                "schemas": [
+                  "urn:ietf:params:scim:api:messages:2.0:ListResponse"
+                ],
+                "startIndex": 1,
+                "totalResults": 0
+              },
+              "headers": {
+                "date": "IMF-fixdate"
+              },
+              "status": 200
+            }
+          },
+          {
+            "delivery": "answered",
+            "request": {
+              "headers": {},
+              "method": "GET",
+              "payload": null,
+              "target": "/scim/v2/pilot/Users?filter=userName+eq+%22kai%40example.org%22&startIndex=1&count=10"
+            },
+            "response": {
+              "body": {
+                "itemsPerPage": 0,
+                "schemas": [
+                  "urn:ietf:params:scim:api:messages:2.0:ListResponse"
+                ],
+                "startIndex": 1,
+                "totalResults": 0
+              },
+              "headers": {
+                "date": "IMF-fixdate"
+              },
+              "status": 200
+            }
+          },
+          {
+            "delivery": "answered",
+            "request": {
+              "headers": {
+                "content-length": [
+                  "181"
+                ],
+                "content-type": [
+                  "application/scim+json"
+                ]
+              },
+              "method": "POST",
+              "payload": {
+                "active": true,
+                "displayName": "Kai Example",
+                "externalId": "4347ac0b-1164-59d9-8a05-994c35263756",
+                "schemas": [
+                  "urn:ietf:params:scim:schemas:core:2.0:User"
+                ],
+                "userName": "kai@example.org"
+              },
+              "target": "/scim/v2/pilot/Users"
+            },
+            "response": {
+              "body": {
+                "active": true,
+                "displayName": "Kai Example",
+                "externalId": "4347ac0b-1164-59d9-8a05-994c35263756",
+                "id": "acct-3",
+                "meta": {
+                  "created": "<created>",
+                  "lastModified": "<modified>",
+                  "location": "<origin>/scim/v2/pilot/Users/acct-3",
+                  "resourceType": "User",
+                  "version": "\"acct-3.1\""
+                },
+                "schemas": [
+                  "urn:ietf:params:scim:schemas:core:2.0:User"
+                ],
+                "userName": "kai@example.org"
+              },
+              "headers": {
+                "date": "IMF-fixdate",
+                "etag": "\"acct-3.1\"",
+                "location": "<origin>/scim/v2/pilot/Users/acct-3"
+              },
+              "status": 201
+            }
+          },
+          {
+            "delivery": "answered",
+            "request": {
+              "headers": {},
+              "method": "GET",
+              "payload": null,
+              "target": "/scim/v2/pilot/Users/acct-3"
+            },
+            "response": {
+              "body": {
+                "active": true,
+                "displayName": "Kai Example",
+                "externalId": "4347ac0b-1164-59d9-8a05-994c35263756",
+                "id": "acct-3",
+                "meta": {
+                  "created": "<created>",
+                  "lastModified": "<modified>",
+                  "location": "<origin>/scim/v2/pilot/Users/acct-3",
+                  "resourceType": "User",
+                  "version": "\"acct-3.1\""
+                },
+                "schemas": [
+                  "urn:ietf:params:scim:schemas:core:2.0:User"
+                ],
+                "userName": "kai@example.org"
+              },
+              "headers": {
+                "date": "IMF-fixdate",
+                "etag": "\"acct-3.1\""
+              },
+              "status": 200
+            }
+          }
+        ],
+        "exporter": {
+          "assignments": {
+            "0a4550af-9b12-5cc1-841f-60ba20c50cfd": {
+              "changed_attempts": {
+                "1": {
+                  "alias_mappings": {},
+                  "config_revision": "<uuid>",
+                  "correlation_id": "<uuid>",
+                  "endpoint": "/scim/v2/pilot",
+                  "observed_at": "<time>",
+                  "outcome": {
+                    "Confirmed": {
+                      "active": true,
+                      "aliases": [],
+                      "created": "<time>",
+                      "display_name": "Sam Example",
+                      "etag": "\"acct-2.1\"",
+                      "external_id": "0a4550af-9b12-5cc1-841f-60ba20c50cfd",
+                      "id": "acct-2",
+                      "login": "sam@example.org",
+                      "version": null
+                    }
+                  },
+                  "recovery": null,
+                  "request": {
+                    "Create": {
+                      "aliases": [],
+                      "display_name": "Sam Example",
+                      "login": "sam@example.org",
+                      "preflight": {
+                        "by_external_id": {
+                          "complete": true,
+                          "matches": [],
+                          "provider_time": "<time>"
+                        },
+                        "by_login": {
+                          "complete": true,
+                          "matches": [],
+                          "provider_time": "<time>"
+                        },
+                        "login": "sam@example.org",
+                        "observed_at": "<time>"
+                      }
+                    }
+                  },
+                  "revision": 1,
+                  "started_at": "<time>"
+                }
+              },
+              "completed_revision": 1,
+              "confirmed": {
+                "active": true,
+                "aliases": [],
+                "created": "<time>",
+                "display_name": "Sam Example",
+                "etag": "\"acct-2.1\"",
+                "external_id": "0a4550af-9b12-5cc1-841f-60ba20c50cfd",
+                "id": "acct-2",
+                "login": "sam@example.org",
+                "version": null
+              },
+              "desired": {
+                "Present": {
+                  "aliases": {},
+                  "display_name": "Sam Example",
+                  "login": "sam@example.org"
+                }
+              },
+              "person": "4ad544d0-46bb-4a62-82cb-1bc68bb9c27d",
+              "revision": 1,
+              "rule": "67c8ce9e-3668-4a84-9f9e-7164b0c877db",
+              "status": "Settled",
+              "suspension_due": false
+            },
+            "4347ac0b-1164-59d9-8a05-994c35263756": {
+              "changed_attempts": {
+                "1": {
+                  "alias_mappings": {},
+                  "config_revision": "<uuid>",
+                  "correlation_id": "<uuid>",
+                  "endpoint": "/scim/v2/pilot",
+                  "observed_at": "<time>",
+                  "outcome": {
+                    "Confirmed": {
+                      "active": true,
+                      "aliases": [],
+                      "created": "<time>",
+                      "display_name": "Kai Example",
+                      "etag": "\"acct-3.1\"",
+                      "external_id": "4347ac0b-1164-59d9-8a05-994c35263756",
+                      "id": "acct-3",
+                      "login": "kai@example.org",
+                      "version": null
+                    }
+                  },
+                  "recovery": null,
+                  "request": {
+                    "Create": {
+                      "aliases": [],
+                      "display_name": "Kai Example",
+                      "login": "kai@example.org",
+                      "preflight": {
+                        "by_external_id": {
+                          "complete": true,
+                          "matches": [],
+                          "provider_time": "<time>"
+                        },
+                        "by_login": {
+                          "complete": true,
+                          "matches": [],
+                          "provider_time": "<time>"
+                        },
+                        "login": "kai@example.org",
+                        "observed_at": "<time>"
+                      }
+                    }
+                  },
+                  "revision": 1,
+                  "started_at": "<time>"
+                }
+              },
+              "completed_revision": 1,
+              "confirmed": {
+                "active": true,
+                "aliases": [],
+                "created": "<time>",
+                "display_name": "Kai Example",
+                "etag": "\"acct-3.1\"",
+                "external_id": "4347ac0b-1164-59d9-8a05-994c35263756",
+                "id": "acct-3",
+                "login": "kai@example.org",
+                "version": null
+              },
+              "desired": {
+                "Present": {
+                  "aliases": {},
+                  "display_name": "Kai Example",
+                  "login": "kai@example.org"
+                }
+              },
+              "person": "00000001-0203-4405-8607-08090a0b0c0d",
+              "revision": 1,
+              "rule": "67c8ce9e-3668-4a84-9f9e-7164b0c877db",
+              "status": "Settled",
+              "suspension_due": false
+            }
+          },
+          "inventory_complete": true,
+          "stopped": null,
+          "unresolved": 0
+        },
+        "step": "create both"
+      },
+      {
+        "exchange": [
+          {
+            "delivery": "answered",
+            "request": {
+              "headers": {},
+              "method": "GET",
+              "payload": null,
+              "target": "/scim/v2/pilot/Users?startIndex=1&count=100"
+            },
+            "response": {
+              "body": {
+                "Resources": [
+                  {
+                    "active": true,
+                    "id": "acct-1",
+                    "meta": {
+                      "created": "<created>",
+                      "lastModified": "<modified>",
+                      "location": "<origin>/scim/v2/pilot/Users/acct-1",
+                      "resourceType": "User",
+                      "version": "\"acct-1.1\""
+                    },
+                    "schemas": [
+                      "urn:ietf:params:scim:schemas:core:2.0:User"
+                    ],
+                    "userName": "local@example.org"
+                  },
+                  {
+                    "active": true,
+                    "displayName": "Sam Example",
+                    "externalId": "0a4550af-9b12-5cc1-841f-60ba20c50cfd",
+                    "id": "acct-2",
+                    "meta": {
+                      "created": "<created>",
+                      "lastModified": "<modified>",
+                      "location": "<origin>/scim/v2/pilot/Users/acct-2",
+                      "resourceType": "User",
+                      "version": "\"acct-2.1\""
+                    },
+                    "schemas": [
+                      "urn:ietf:params:scim:schemas:core:2.0:User"
+                    ],
+                    "userName": "sam@example.org"
+                  },
+                  {
+                    "active": true,
+                    "displayName": "Kai Example",
+                    "externalId": "4347ac0b-1164-59d9-8a05-994c35263756",
+                    "id": "acct-3",
+                    "meta": {
+                      "created": "<created>",
+                      "lastModified": "<modified>",
+                      "location": "<origin>/scim/v2/pilot/Users/acct-3",
+                      "resourceType": "User",
+                      "version": "\"acct-3.1\""
+                    },
+                    "schemas": [
+                      "urn:ietf:params:scim:schemas:core:2.0:User"
+                    ],
+                    "userName": "kai@example.org"
+                  }
+                ],
+                "itemsPerPage": 3,
+                "schemas": [
+                  "urn:ietf:params:scim:api:messages:2.0:ListResponse"
+                ],
+                "startIndex": 1,
+                "totalResults": 3
+              },
+              "headers": {
+                "date": "IMF-fixdate"
+              },
+              "status": 200
+            }
+          }
+        ],
+        "exporter": {
+          "assignments": {
+            "0a4550af-9b12-5cc1-841f-60ba20c50cfd": {
+              "changed_attempts": {},
+              "completed_revision": 1,
+              "confirmed": {
+                "active": true,
+                "aliases": [],
+                "created": "<time>",
+                "display_name": "Sam Example",
+                "etag": "\"acct-2.1\"",
+                "external_id": "0a4550af-9b12-5cc1-841f-60ba20c50cfd",
+                "id": "acct-2",
+                "login": "sam@example.org",
+                "version": null
+              },
+              "desired": {
+                "Present": {
+                  "aliases": {},
+                  "display_name": "Sam Example",
+                  "login": "sam@example.org"
+                }
+              },
+              "person": "4ad544d0-46bb-4a62-82cb-1bc68bb9c27d",
+              "revision": 1,
+              "rule": "67c8ce9e-3668-4a84-9f9e-7164b0c877db",
+              "status": "Settled",
+              "suspension_due": false
+            },
+            "4347ac0b-1164-59d9-8a05-994c35263756": {
+              "changed_attempts": {},
+              "completed_revision": 1,
+              "confirmed": {
+                "active": true,
+                "aliases": [],
+                "created": "<time>",
+                "display_name": "Kai Example",
+                "etag": "\"acct-3.1\"",
+                "external_id": "4347ac0b-1164-59d9-8a05-994c35263756",
+                "id": "acct-3",
+                "login": "kai@example.org",
+                "version": null
+              },
+              "desired": {
+                "Present": {
+                  "aliases": {},
+                  "display_name": "Kai Example",
+                  "login": "kai@example.org"
+                }
+              },
+              "person": "00000001-0203-4405-8607-08090a0b0c0d",
+              "revision": 1,
+              "rule": "67c8ce9e-3668-4a84-9f9e-7164b0c877db",
+              "status": "Settled",
+              "suspension_due": false
+            }
+          },
+          "inventory_complete": true,
+          "stopped": null,
+          "unresolved": 0
+        },
+        "step": "nothing to do"
+      },
+      {
+        "exchange": [
+          {
+            "delivery": "answered",
+            "request": {
+              "headers": {},
+              "method": "GET",
+              "payload": null,
+              "target": "/scim/v2/pilot/Users?startIndex=1&count=100"
+            },
+            "response": {
+              "body": {
+                "Resources": [
+                  {
+                    "active": true,
+                    "id": "acct-1",
+                    "meta": {
+                      "created": "<created>",
+                      "lastModified": "<modified>",
+                      "location": "<origin>/scim/v2/pilot/Users/acct-1",
+                      "resourceType": "User",
+                      "version": "\"acct-1.1\""
+                    },
+                    "schemas": [
+                      "urn:ietf:params:scim:schemas:core:2.0:User"
+                    ],
+                    "userName": "local@example.org"
+                  },
+                  {
+                    "active": true,
+                    "displayName": "Sam Example",
+                    "externalId": "0a4550af-9b12-5cc1-841f-60ba20c50cfd",
+                    "id": "acct-2",
+                    "meta": {
+                      "created": "<created>",
+                      "lastModified": "<modified>",
+                      "location": "<origin>/scim/v2/pilot/Users/acct-2",
+                      "resourceType": "User",
+                      "version": "\"acct-2.1\""
+                    },
+                    "schemas": [
+                      "urn:ietf:params:scim:schemas:core:2.0:User"
+                    ],
+                    "userName": "sam@example.org"
+                  },
+                  {
+                    "active": true,
+                    "displayName": "Kai Example",
+                    "externalId": "4347ac0b-1164-59d9-8a05-994c35263756",
+                    "id": "acct-3",
+                    "meta": {
+                      "created": "<created>",
+                      "lastModified": "<modified>",
+                      "location": "<origin>/scim/v2/pilot/Users/acct-3",
+                      "resourceType": "User",
+                      "version": "\"acct-3.1\""
+                    },
+                    "schemas": [
+                      "urn:ietf:params:scim:schemas:core:2.0:User"
+                    ],
+                    "userName": "kai@example.org"
+                  }
+                ],
+                "itemsPerPage": 3,
+                "schemas": [
+                  "urn:ietf:params:scim:api:messages:2.0:ListResponse"
+                ],
+                "startIndex": 1,
+                "totalResults": 3
+              },
+              "headers": {
+                "date": "IMF-fixdate"
+              },
+              "status": 200
+            }
+          },
+          {
+            "delivery": "answered",
+            "request": {
+              "headers": {},
+              "method": "GET",
+              "payload": null,
+              "target": "/scim/v2/pilot/Users/acct-2"
+            },
+            "response": {
+              "body": {
+                "active": true,
+                "displayName": "Sam Example",
+                "externalId": "0a4550af-9b12-5cc1-841f-60ba20c50cfd",
+                "id": "acct-2",
+                "meta": {
+                  "created": "<created>",
+                  "lastModified": "<modified>",
+                  "location": "<origin>/scim/v2/pilot/Users/acct-2",
+                  "resourceType": "User",
+                  "version": "\"acct-2.1\""
+                },
+                "schemas": [
+                  "urn:ietf:params:scim:schemas:core:2.0:User"
+                ],
+                "userName": "sam@example.org"
+              },
+              "headers": {
+                "date": "IMF-fixdate",
+                "etag": "\"acct-2.1\""
+              },
+              "status": 200
+            }
+          },
+          {
+            "delivery": "answered",
+            "request": {
+              "headers": {
+                "content-length": [
+                  "136"
+                ],
+                "content-type": [
+                  "application/scim+json"
+                ],
+                "if-match": [
+                  "\"acct-2.1\""
+                ]
+              },
+              "method": "PATCH",
+              "payload": {
+                "Operations": [
+                  {
+                    "op": "replace",
+                    "path": "displayName",
+                    "value": "Sam Updated"
+                  }
+                ],
+                "schemas": [
+                  "urn:ietf:params:scim:api:messages:2.0:PatchOp"
+                ]
+              },
+              "target": "/scim/v2/pilot/Users/acct-2"
+            },
+            "response": {
+              "body": {
+                "active": true,
+                "displayName": "Sam Updated",
+                "externalId": "0a4550af-9b12-5cc1-841f-60ba20c50cfd",
+                "id": "acct-2",
+                "meta": {
+                  "created": "<created>",
+                  "lastModified": "<modified>",
+                  "location": "<origin>/scim/v2/pilot/Users/acct-2",
+                  "resourceType": "User",
+                  "version": "\"acct-2.2\""
+                },
+                "schemas": [
+                  "urn:ietf:params:scim:schemas:core:2.0:User"
+                ],
+                "userName": "sam@example.org"
+              },
+              "headers": {
+                "date": "IMF-fixdate",
+                "etag": "\"acct-2.2\""
+              },
+              "status": 200
+            }
+          },
+          {
+            "delivery": "answered",
+            "request": {
+              "headers": {},
+              "method": "GET",
+              "payload": null,
+              "target": "/scim/v2/pilot/Users/acct-2"
+            },
+            "response": {
+              "body": {
+                "active": true,
+                "displayName": "Sam Updated",
+                "externalId": "0a4550af-9b12-5cc1-841f-60ba20c50cfd",
+                "id": "acct-2",
+                "meta": {
+                  "created": "<created>",
+                  "lastModified": "<modified>",
+                  "location": "<origin>/scim/v2/pilot/Users/acct-2",
+                  "resourceType": "User",
+                  "version": "\"acct-2.2\""
+                },
+                "schemas": [
+                  "urn:ietf:params:scim:schemas:core:2.0:User"
+                ],
+                "userName": "sam@example.org"
+              },
+              "headers": {
+                "date": "IMF-fixdate",
+                "etag": "\"acct-2.2\""
+              },
+              "status": 200
+            }
+          }
+        ],
+        "exporter": {
+          "assignments": {
+            "0a4550af-9b12-5cc1-841f-60ba20c50cfd": {
+              "changed_attempts": {
+                "2": {
+                  "alias_mappings": {},
+                  "config_revision": "<uuid>",
+                  "correlation_id": "<uuid>",
+                  "endpoint": "/scim/v2/pilot",
+                  "observed_at": "<time>",
+                  "outcome": {
+                    "Confirmed": {
+                      "active": true,
+                      "aliases": [],
+                      "created": "<time>",
+                      "display_name": "Sam Updated",
+                      "etag": "\"acct-2.2\"",
+                      "external_id": "0a4550af-9b12-5cc1-841f-60ba20c50cfd",
+                      "id": "acct-2",
+                      "login": "sam@example.org",
+                      "version": null
+                    }
+                  },
+                  "recovery": null,
+                  "request": {
+                    "UpdateDisplayName": {
+                      "display_name": "Sam Updated",
+                      "etag": "\"acct-2.1\"",
+                      "id": "acct-2"
+                    }
+                  },
+                  "revision": 2,
+                  "started_at": "<time>"
+                }
+              },
+              "completed_revision": 2,
+              "confirmed": {
+                "active": true,
+                "aliases": [],
+                "created": "<time>",
+                "display_name": "Sam Updated",
+                "etag": "\"acct-2.2\"",
+                "external_id": "0a4550af-9b12-5cc1-841f-60ba20c50cfd",
+                "id": "acct-2",
+                "login": "sam@example.org",
+                "version": null
+              },
+              "desired": {
+                "Present": {
+                  "aliases": {},
+                  "display_name": "Sam Updated",
+                  "login": "sam@example.org"
+                }
+              },
+              "person": "4ad544d0-46bb-4a62-82cb-1bc68bb9c27d",
+              "revision": 2,
+              "rule": "67c8ce9e-3668-4a84-9f9e-7164b0c877db",
+              "status": "Settled",
+              "suspension_due": false
+            },
+            "4347ac0b-1164-59d9-8a05-994c35263756": {
+              "changed_attempts": {},
+              "completed_revision": 1,
+              "confirmed": {
+                "active": true,
+                "aliases": [],
+                "created": "<time>",
+                "display_name": "Kai Example",
+                "etag": "\"acct-3.1\"",
+                "external_id": "4347ac0b-1164-59d9-8a05-994c35263756",
+                "id": "acct-3",
+                "login": "kai@example.org",
+                "version": null
+              },
+              "desired": {
+                "Present": {
+                  "aliases": {},
+                  "display_name": "Kai Example",
+                  "login": "kai@example.org"
+                }
+              },
+              "person": "00000001-0203-4405-8607-08090a0b0c0d",
+              "revision": 1,
+              "rule": "67c8ce9e-3668-4a84-9f9e-7164b0c877db",
+              "status": "Settled",
+              "suspension_due": false
+            }
+          },
+          "inventory_complete": true,
+          "stopped": null,
+          "unresolved": 0
+        },
+        "step": "edit with a fresh version"
+      },
+      {
+        "exchange": [
+          {
+            "delivery": "answered",
+            "request": {
+              "headers": {},
+              "method": "GET",
+              "payload": null,
+              "target": "/scim/v2/pilot/Users/acct-2"
+            },
+            "response": {
+              "body": {
+                "active": true,
+                "displayName": "Sam Updated",
+                "externalId": "0a4550af-9b12-5cc1-841f-60ba20c50cfd",
+                "id": "acct-2",
+                "meta": {
+                  "created": "<created>",
+                  "lastModified": "<modified>",
+                  "location": "<origin>/scim/v2/pilot/Users/acct-2",
+                  "resourceType": "User",
+                  "version": "\"acct-2.2\""
+                },
+                "schemas": [
+                  "urn:ietf:params:scim:schemas:core:2.0:User"
+                ],
+                "userName": "sam@example.org"
+              },
+              "headers": {
+                "date": "IMF-fixdate",
+                "etag": "\"acct-2.2\""
+              },
+              "status": 200
+            }
+          },
+          {
+            "delivery": "answered",
+            "request": {
+              "headers": {
+                "content-length": [
+                  "123"
+                ],
+                "content-type": [
+                  "application/scim+json"
+                ]
+              },
+              "method": "PATCH",
+              "payload": {
+                "Operations": [
+                  {
+                    "op": "replace",
+                    "path": "active",
+                    "value": false
+                  }
+                ],
+                "schemas": [
+                  "urn:ietf:params:scim:api:messages:2.0:PatchOp"
+                ]
+              },
+              "target": "/scim/v2/pilot/Users/acct-2"
+            },
+            "response": {
+              "body": {
+                "active": false,
+                "displayName": "Sam Updated",
+                "externalId": "0a4550af-9b12-5cc1-841f-60ba20c50cfd",
+                "id": "acct-2",
+                "meta": {
+                  "created": "<created>",
+                  "lastModified": "<modified>",
+                  "location": "<origin>/scim/v2/pilot/Users/acct-2",
+                  "resourceType": "User",
+                  "version": "\"acct-2.3\""
+                },
+                "schemas": [
+                  "urn:ietf:params:scim:schemas:core:2.0:User"
+                ],
+                "userName": "sam@example.org"
+              },
+              "headers": {
+                "date": "IMF-fixdate",
+                "etag": "\"acct-2.3\""
+              },
+              "status": 200
+            }
+          },
+          {
+            "delivery": "answered",
+            "request": {
+              "headers": {},
+              "method": "GET",
+              "payload": null,
+              "target": "/scim/v2/pilot/Users/acct-2"
+            },
+            "response": {
+              "body": {
+                "active": false,
+                "displayName": "Sam Updated",
+                "externalId": "0a4550af-9b12-5cc1-841f-60ba20c50cfd",
+                "id": "acct-2",
+                "meta": {
+                  "created": "<created>",
+                  "lastModified": "<modified>",
+                  "location": "<origin>/scim/v2/pilot/Users/acct-2",
+                  "resourceType": "User",
+                  "version": "\"acct-2.3\""
+                },
+                "schemas": [
+                  "urn:ietf:params:scim:schemas:core:2.0:User"
+                ],
+                "userName": "sam@example.org"
+              },
+              "headers": {
+                "date": "IMF-fixdate",
+                "etag": "\"acct-2.3\""
+              },
+              "status": 200
+            }
+          },
+          {
+            "delivery": "answered",
+            "request": {
+              "headers": {},
+              "method": "GET",
+              "payload": null,
+              "target": "/scim/v2/pilot/Users?startIndex=1&count=100"
+            },
+            "response": {
+              "body": {
+                "Resources": [
+                  {
+                    "active": true,
+                    "id": "acct-1",
+                    "meta": {
+                      "created": "<created>",
+                      "lastModified": "<modified>",
+                      "location": "<origin>/scim/v2/pilot/Users/acct-1",
+                      "resourceType": "User",
+                      "version": "\"acct-1.1\""
+                    },
+                    "schemas": [
+                      "urn:ietf:params:scim:schemas:core:2.0:User"
+                    ],
+                    "userName": "local@example.org"
+                  },
+                  {
+                    "active": false,
+                    "displayName": "Sam Updated",
+                    "externalId": "0a4550af-9b12-5cc1-841f-60ba20c50cfd",
+                    "id": "acct-2",
+                    "meta": {
+                      "created": "<created>",
+                      "lastModified": "<modified>",
+                      "location": "<origin>/scim/v2/pilot/Users/acct-2",
+                      "resourceType": "User",
+                      "version": "\"acct-2.3\""
+                    },
+                    "schemas": [
+                      "urn:ietf:params:scim:schemas:core:2.0:User"
+                    ],
+                    "userName": "sam@example.org"
+                  },
+                  {
+                    "active": true,
+                    "displayName": "Kai Example",
+                    "externalId": "4347ac0b-1164-59d9-8a05-994c35263756",
+                    "id": "acct-3",
+                    "meta": {
+                      "created": "<created>",
+                      "lastModified": "<modified>",
+                      "location": "<origin>/scim/v2/pilot/Users/acct-3",
+                      "resourceType": "User",
+                      "version": "\"acct-3.1\""
+                    },
+                    "schemas": [
+                      "urn:ietf:params:scim:schemas:core:2.0:User"
+                    ],
+                    "userName": "kai@example.org"
+                  }
+                ],
+                "itemsPerPage": 3,
+                "schemas": [
+                  "urn:ietf:params:scim:api:messages:2.0:ListResponse"
+                ],
+                "startIndex": 1,
+                "totalResults": 3
+              },
+              "headers": {
+                "date": "IMF-fixdate"
+              },
+              "status": 200
+            }
+          }
+        ],
+        "exporter": {
+          "assignments": {
+            "0a4550af-9b12-5cc1-841f-60ba20c50cfd": {
+              "changed_attempts": {
+                "3": {
+                  "alias_mappings": {},
+                  "config_revision": "<uuid>",
+                  "correlation_id": "<uuid>",
+                  "endpoint": "/scim/v2/pilot",
+                  "observed_at": "<time>",
+                  "outcome": {
+                    "Confirmed": {
+                      "active": false,
+                      "aliases": [],
+                      "created": "<time>",
+                      "display_name": "Sam Updated",
+                      "etag": "\"acct-2.3\"",
+                      "external_id": "0a4550af-9b12-5cc1-841f-60ba20c50cfd",
+                      "id": "acct-2",
+                      "login": "sam@example.org",
+                      "version": null
+                    }
+                  },
+                  "recovery": null,
+                  "request": {
+                    "Suspend": {
+                      "id": "acct-2",
+                      "preflight": {
+                        "observed_at": "<time>",
+                        "user": {
+                          "active": true,
+                          "aliases": [],
+                          "created": "<time>",
+                          "display_name": "Sam Updated",
+                          "etag": "\"acct-2.2\"",
+                          "external_id": "0a4550af-9b12-5cc1-841f-60ba20c50cfd",
+                          "id": "acct-2",
+                          "login": "sam@example.org",
+                          "version": null
+                        }
+                      }
+                    }
+                  },
+                  "revision": 3,
+                  "started_at": "<time>"
+                }
+              },
+              "completed_revision": 3,
+              "confirmed": {
+                "active": false,
+                "aliases": [],
+                "created": "<time>",
+                "display_name": "Sam Updated",
+                "etag": "\"acct-2.3\"",
+                "external_id": "0a4550af-9b12-5cc1-841f-60ba20c50cfd",
+                "id": "acct-2",
+                "login": "sam@example.org",
+                "version": null
+              },
+              "desired": "Suspended",
+              "person": "4ad544d0-46bb-4a62-82cb-1bc68bb9c27d",
+              "revision": 3,
+              "rule": "67c8ce9e-3668-4a84-9f9e-7164b0c877db",
+              "status": "Settled",
+              "suspension_due": false
+            },
+            "4347ac0b-1164-59d9-8a05-994c35263756": {
+              "changed_attempts": {},
+              "completed_revision": 1,
+              "confirmed": {
+                "active": true,
+                "aliases": [],
+                "created": "<time>",
+                "display_name": "Kai Example",
+                "etag": "\"acct-3.1\"",
+                "external_id": "4347ac0b-1164-59d9-8a05-994c35263756",
+                "id": "acct-3",
+                "login": "kai@example.org",
+                "version": null
+              },
+              "desired": {
+                "Present": {
+                  "aliases": {},
+                  "display_name": "Kai Example",
+                  "login": "kai@example.org"
+                }
+              },
+              "person": "00000001-0203-4405-8607-08090a0b0c0d",
+              "revision": 1,
+              "rule": "67c8ce9e-3668-4a84-9f9e-7164b0c877db",
+              "status": "Settled",
+              "suspension_due": false
+            }
+          },
+          "inventory_complete": true,
+          "stopped": null,
+          "unresolved": 0
+        },
+        "step": "suspend one of them"
+      },
+      {
+        "exchange": [
+          {
+            "delivery": "answered",
+            "request": {
+              "headers": {},
+              "method": "GET",
+              "payload": null,
+              "target": "/scim/v2/pilot/Users?startIndex=1&count=100"
+            },
+            "response": {
+              "body": {
+                "Resources": [
+                  {
+                    "active": true,
+                    "id": "acct-1",
+                    "meta": {
+                      "created": "<created>",
+                      "lastModified": "<modified>",
+                      "location": "<origin>/scim/v2/pilot/Users/acct-1",
+                      "resourceType": "User",
+                      "version": "\"acct-1.1\""
+                    },
+                    "schemas": [
+                      "urn:ietf:params:scim:schemas:core:2.0:User"
+                    ],
+                    "userName": "local@example.org"
+                  },
+                  {
+                    "active": false,
+                    "displayName": "Sam Updated",
+                    "externalId": "0a4550af-9b12-5cc1-841f-60ba20c50cfd",
+                    "id": "acct-2",
+                    "meta": {
+                      "created": "<created>",
+                      "lastModified": "<modified>",
+                      "location": "<origin>/scim/v2/pilot/Users/acct-2",
+                      "resourceType": "User",
+                      "version": "\"acct-2.3\""
+                    },
+                    "schemas": [
+                      "urn:ietf:params:scim:schemas:core:2.0:User"
+                    ],
+                    "userName": "sam@example.org"
+                  },
+                  {
+                    "active": true,
+                    "displayName": "Kai Example",
+                    "externalId": "4347ac0b-1164-59d9-8a05-994c35263756",
+                    "id": "acct-3",
+                    "meta": {
+                      "created": "<created>",
+                      "lastModified": "<modified>",
+                      "location": "<origin>/scim/v2/pilot/Users/acct-3",
+                      "resourceType": "User",
+                      "version": "\"acct-3.1\""
+                    },
+                    "schemas": [
+                      "urn:ietf:params:scim:schemas:core:2.0:User"
+                    ],
+                    "userName": "kai@example.org"
+                  }
+                ],
+                "itemsPerPage": 3,
+                "schemas": [
+                  "urn:ietf:params:scim:api:messages:2.0:ListResponse"
+                ],
+                "startIndex": 1,
+                "totalResults": 3
+              },
+              "headers": {
+                "date": "IMF-fixdate"
+              },
+              "status": 200
+            }
+          }
+        ],
+        "exporter": {
+          "assignments": {
+            "0a4550af-9b12-5cc1-841f-60ba20c50cfd": {
+              "changed_attempts": {},
+              "completed_revision": 3,
+              "confirmed": {
+                "active": false,
+                "aliases": [],
+                "created": "<time>",
+                "display_name": "Sam Updated",
+                "etag": "\"acct-2.3\"",
+                "external_id": "0a4550af-9b12-5cc1-841f-60ba20c50cfd",
+                "id": "acct-2",
+                "login": "sam@example.org",
+                "version": null
+              },
+              "desired": "Suspended",
+              "person": "4ad544d0-46bb-4a62-82cb-1bc68bb9c27d",
+              "revision": 3,
+              "rule": "67c8ce9e-3668-4a84-9f9e-7164b0c877db",
+              "status": "PendingReinstatement",
+              "suspension_due": false
+            },
+            "4347ac0b-1164-59d9-8a05-994c35263756": {
+              "changed_attempts": {},
+              "completed_revision": 1,
+              "confirmed": {
+                "active": true,
+                "aliases": [],
+                "created": "<time>",
+                "display_name": "Kai Example",
+                "etag": "\"acct-3.1\"",
+                "external_id": "4347ac0b-1164-59d9-8a05-994c35263756",
+                "id": "acct-3",
+                "login": "kai@example.org",
+                "version": null
+              },
+              "desired": {
+                "Present": {
+                  "aliases": {},
+                  "display_name": "Kai Example",
+                  "login": "kai@example.org"
+                }
+              },
+              "person": "00000001-0203-4405-8607-08090a0b0c0d",
+              "revision": 1,
+              "rule": "67c8ce9e-3668-4a84-9f9e-7164b0c877db",
+              "status": "Settled",
+              "suspension_due": false
+            }
+          },
+          "inventory_complete": true,
+          "stopped": null,
+          "unresolved": 0
+        },
+        "step": "the person returns"
+      },
+      {
+        "exchange": [
+          {
+            "operator": {
+              "reinstates": "acct-2"
+            }
+          },
+          {
+            "delivery": "answered",
+            "request": {
+              "headers": {},
+              "method": "GET",
+              "payload": null,
+              "target": "/scim/v2/pilot/Users?startIndex=1&count=100"
+            },
+            "response": {
+              "body": {
+                "Resources": [
+                  {
+                    "active": true,
+                    "id": "acct-1",
+                    "meta": {
+                      "created": "<created>",
+                      "lastModified": "<modified>",
+                      "location": "<origin>/scim/v2/pilot/Users/acct-1",
+                      "resourceType": "User",
+                      "version": "\"acct-1.1\""
+                    },
+                    "schemas": [
+                      "urn:ietf:params:scim:schemas:core:2.0:User"
+                    ],
+                    "userName": "local@example.org"
+                  },
+                  {
+                    "active": true,
+                    "displayName": "Sam Updated",
+                    "externalId": "0a4550af-9b12-5cc1-841f-60ba20c50cfd",
+                    "id": "acct-2",
+                    "meta": {
+                      "created": "<created>",
+                      "lastModified": "<modified>",
+                      "location": "<origin>/scim/v2/pilot/Users/acct-2",
+                      "resourceType": "User",
+                      "version": "\"acct-2.4\""
+                    },
+                    "schemas": [
+                      "urn:ietf:params:scim:schemas:core:2.0:User"
+                    ],
+                    "userName": "sam@example.org"
+                  },
+                  {
+                    "active": true,
+                    "displayName": "Kai Example",
+                    "externalId": "4347ac0b-1164-59d9-8a05-994c35263756",
+                    "id": "acct-3",
+                    "meta": {
+                      "created": "<created>",
+                      "lastModified": "<modified>",
+                      "location": "<origin>/scim/v2/pilot/Users/acct-3",
+                      "resourceType": "User",
+                      "version": "\"acct-3.1\""
+                    },
+                    "schemas": [
+                      "urn:ietf:params:scim:schemas:core:2.0:User"
+                    ],
+                    "userName": "kai@example.org"
+                  }
+                ],
+                "itemsPerPage": 3,
+                "schemas": [
+                  "urn:ietf:params:scim:api:messages:2.0:ListResponse"
+                ],
+                "startIndex": 1,
+                "totalResults": 3
+              },
+              "headers": {
+                "date": "IMF-fixdate"
+              },
+              "status": 200
+            }
+          },
+          {
+            "delivery": "answered",
+            "request": {
+              "headers": {},
+              "method": "GET",
+              "payload": null,
+              "target": "/scim/v2/pilot/Users/acct-2"
+            },
+            "response": {
+              "body": {
+                "active": true,
+                "displayName": "Sam Updated",
+                "externalId": "0a4550af-9b12-5cc1-841f-60ba20c50cfd",
+                "id": "acct-2",
+                "meta": {
+                  "created": "<created>",
+                  "lastModified": "<modified>",
+                  "location": "<origin>/scim/v2/pilot/Users/acct-2",
+                  "resourceType": "User",
+                  "version": "\"acct-2.4\""
+                },
+                "schemas": [
+                  "urn:ietf:params:scim:schemas:core:2.0:User"
+                ],
+                "userName": "sam@example.org"
+              },
+              "headers": {
+                "date": "IMF-fixdate",
+                "etag": "\"acct-2.4\""
+              },
+              "status": 200
+            }
+          }
+        ],
+        "exporter": {
+          "assignments": {
+            "0a4550af-9b12-5cc1-841f-60ba20c50cfd": {
+              "changed_attempts": {},
+              "completed_revision": 4,
+              "confirmed": {
+                "active": true,
+                "aliases": [],
+                "created": "<time>",
+                "display_name": "Sam Updated",
+                "etag": "\"acct-2.4\"",
+                "external_id": "0a4550af-9b12-5cc1-841f-60ba20c50cfd",
+                "id": "acct-2",
+                "login": "sam@example.org",
+                "version": null
+              },
+              "desired": {
+                "Present": {
+                  "aliases": {},
+                  "display_name": "Sam Updated",
+                  "login": "sam@example.org"
+                }
+              },
+              "person": "4ad544d0-46bb-4a62-82cb-1bc68bb9c27d",
+              "revision": 4,
+              "rule": "67c8ce9e-3668-4a84-9f9e-7164b0c877db",
+              "status": "Settled",
+              "suspension_due": false
+            },
+            "4347ac0b-1164-59d9-8a05-994c35263756": {
+              "changed_attempts": {},
+              "completed_revision": 1,
+              "confirmed": {
+                "active": true,
+                "aliases": [],
+                "created": "<time>",
+                "display_name": "Kai Example",
+                "etag": "\"acct-3.1\"",
+                "external_id": "4347ac0b-1164-59d9-8a05-994c35263756",
+                "id": "acct-3",
+                "login": "kai@example.org",
+                "version": null
+              },
+              "desired": {
+                "Present": {
+                  "aliases": {},
+                  "display_name": "Kai Example",
+                  "login": "kai@example.org"
+                }
+              },
+              "person": "00000001-0203-4405-8607-08090a0b0c0d",
+              "revision": 1,
+              "rule": "67c8ce9e-3668-4a84-9f9e-7164b0c877db",
+              "status": "Settled",
+              "suspension_due": false
+            }
+          },
+          "inventory_complete": true,
+          "stopped": null,
+          "unresolved": 0
+        },
+        "step": "an operator reinstated the account"
+      }
+    ]
+  }
+}
