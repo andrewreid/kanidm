@@ -170,11 +170,16 @@ nothing will be, it returns 429, or 403 if somebody has to act first. 503 and 40
 
 ### Quarantine
 
-During a quarantine, Kanidm sends no change, and **no suspension**. It checks the provider after a minute, and then with
-growing intervals of up to an hour. A new configuration or a credential test also leads to a check. The check is a
-lookup with the destination's own UUID as `externalId`, and an empty list is a good answer. If the provider can't answer
-that, Kanidm reads one User that it knows by its `id`. Changes continue when either succeeds. A provider that wants this
-to work has to support both, and not only the list.
+During a quarantine, Kanidm sends no change, and **no suspension**. Either of these ends it:
+
+- **The scheduled check.** It runs after a minute, and then with growing intervals of up to an hour. It also runs after
+  the configuration changed. It is a lookup with the destination's own UUID as `externalId`, and an empty list is a good
+  answer. If the provider can't answer that, Kanidm reads one User that it knows by its `id`. Either answer is enough.
+- **Test Credential.** An administrator starts it, and it reads `GET /Users?startIndex=1&count=1`. If that succeeds, the
+  quarantine ends at once, without a scheduled check.
+
+A provider has to support the filtered lookup and the read by `id`, and not only the list. Otherwise the quarantine
+doesn't end by itself.
 
 For departures, a quarantine is like a pause. Kanidm records them and sends nothing, so deny access at the consumer as
 described in [Pause the exporter](#pause-the-exporter).
@@ -250,8 +255,10 @@ People who leave still lose their access.
 Kanidm sends nothing at all, so **it doesn't remove anybody's access**. Operators deny access at the consumer themselves
 for everybody who leaves during the pause.
 
-The writer keeps running and records who leaves. After **Resume**, the first pass suspends everybody whose suspension is
-still due, even if the person's Kanidm account has been deleted for good since.
+The writer keeps running and records who leaves, and keeps the record even if the person's Kanidm account is deleted for
+good. After **Resume**, it handles the suspensions that are due before anything else, and confirms each when it can. One
+can still stay due, for example because the provider refuses it or the destination is quarantined. The person then keeps
+the access.
 
 If somebody returns before the suspension was sent, Kanidm removes the record. The account stays active, and nobody is
 asked to review the return. An outage of the provider has the same result. If the User is already inactive at the
@@ -265,12 +272,15 @@ provider, it stays inactive until an operator reinstates it.
    the pause for somebody on the list.
 4. Find and correct the cause.
 5. Use **Resume**. Kanidm sends the suspensions that are due first, and then the creates.
-6. After the next complete pass, check in Kanidm that no suspension is pending. We recommend that you also compare the
-   list with the accounts at the consumer. This comparison is **required** if anything in
-   [When departures aren't recorded](#when-departures-arent-recorded) happened.
+6. After the next complete pass, check in Kanidm that no suspension is due. If one is, keep the access denied at the
+   consumer until it is confirmed. We recommend that you also compare the list with the accounts at the consumer. This
+   comparison is **required** if anything in [When departures aren't recorded](#when-departures-arent-recorded)
+   happened.
 
-A disabled destination works in the same way after its credential is cleared. It is different if the endpoint was
-changed.
+**A disabled destination** is different at step 5. Clearing the credential disables it, and its writer also keeps
+recording who leaves. **Resume** doesn't work there, and a new credential alone doesn't enable it. An operator sets the
+credential, reviews the destination and then enables it. Changing the endpoint also disables it, but then nobody records
+departures, as described below.
 
 ### When departures aren't recorded
 
@@ -286,10 +296,11 @@ Only a designated and activated writer records departures. These events leave a 
 
 The next pass of an activated writer still finds everybody who isn't eligible at that moment. It misses these:
 
-- **Somebody whose Kanidm account was deleted, if the directory has no trace of it left.** A deleted account is at least
-  7 days in the recycle bin, and then at least 7 days a tombstone. If the writer's first pass is later than that, the
-  assignment is held as `UnknownPerson`. No suspension is ever sent, and the account stays active. The time counts from
-  the deletion. Two such events without a pass in between act as one, so the last one can be short.
+- **Somebody whose Kanidm account was deleted, if both of these are true:** the directory has purged the entry, and no
+  earlier pass saved the removal. The assignment is then held as `UnknownPerson`. No suspension is sent, and the account
+  stays active. A deleted account is at least 7 days in the recycle bin, and then at least 7 days a tombstone, before it
+  is purged. The time counts from the deletion. Two such events without a pass in between act as one, so the last one
+  can be short.
 - **After a restore, everything that the backup doesn't have.** This includes departures that Kanidm had recorded, and
   the departures themselves. Somebody who left after the backup can be eligible again.
 

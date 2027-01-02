@@ -159,9 +159,9 @@ The cases below keep the observed behaviour. If the exporter changes, they fail 
 - `clean_ups_without_a_writer`: the same without a pass in between, as while the server is down. Nothing was recorded, so
   the account stays active.
 - `membership_changes_while_paused` and `membership_changes_while_disabled`: somebody leaves and returns, and keeps the
-  account without a review. The tests of FIX-01 show that an outage has the same result. `suspension_due` in the record is
-  the stored intent, which changes only in the next permitted pass. The test also checks that the due time is gone, as
-  the administration no longer reports the suspension.
+  account without a review. The tests of FIX-01 show that an outage has the same result. After the return,
+  `suspension_due` is false, and `desired` still has the stored intent, which changes only in the next permitted pass.
+  After every pass, the test compares the number of due suspensions with the status that an operator sees.
 - `create_arrives_after_departure`: a create that arrives late gives an active account to somebody who has left. The next
   successful pass suspends it.
 - `rfc850_date` and `asctime_date`: two valid forms of a date are refused.

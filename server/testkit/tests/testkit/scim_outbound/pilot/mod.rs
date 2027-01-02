@@ -398,7 +398,16 @@ impl Lab {
             .collect();
         let mut tx = self.server.read().await.unwrap();
         let rows = Config::assignments(&mut tx, DESTINATION).unwrap();
+        let now = duration_from_epoch_now();
+        let reply = admin::query(&mut tx, &self.operator, DESTINATION, Query::Status, now).unwrap();
         drop(tx);
+        // The record must say the same as the administration.
+        let is_due = |row: &Assignment| row.pending_suspension() && row.suspension_due_at.is_some();
+        let Reply::Status(status) = reply else {
+            panic!("No status");
+        };
+        let due = rows.values().filter(|row| is_due(row)).count();
+        assert_eq!(status.pending_suspensions, due);
 
         let mut assignments = Map::new();
         let mut attempted = Vec::new();
@@ -439,9 +448,9 @@ impl Lab {
                 "revision": row.revision,
                 "completed_revision": row.completed_revision,
                 "desired": row.desired,
-                // The last stored intent. It stays until the next permitted pass, also if the person
-                // returns. See `suspension_recorded`.
-                "suspension_due": row.pending_suspension(),
+                // What an operator sees. If the person returns while the destination is stopped, this is
+                // false, and `desired` has the stored intent until the next permitted pass.
+                "suspension_due": is_due(row),
                 "confirmed": row.confirmed,
             });
             normalise_record(&mut record);
@@ -479,11 +488,9 @@ impl Lab {
         &self.last()["exporter"]["assignments"][id]["status"]
     }
 
-    /// Whether the exporter has a record of a suspension that is due. The time goes away if the person
-    /// qualifies again.
+    /// Whether the exporter has a record of a suspension that is due.
     fn suspension_recorded(&self, id: &str) -> bool {
-        let row = &self.rows[&Uuid::parse_str(id).unwrap()];
-        row.pending_suspension() && row.suspension_due_at.is_some()
+        self.last()["exporter"]["assignments"][id]["suspension_due"] == true
     }
 
     /// The accounts with this `externalId` and whether each is active, as far as the exchange shows.

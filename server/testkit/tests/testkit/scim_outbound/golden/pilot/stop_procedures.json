@@ -1833,7 +1833,7 @@
               "revision": 2,
               "rule": "67c8ce9e-3668-4a84-9f9e-7164b0c877db",
               "status": null,
-              "suspension_due": true
+              "suspension_due": false
             }
           },
           "inventory_complete": false,
@@ -2260,7 +2260,7 @@
               "revision": 2,
               "rule": "67c8ce9e-3668-4a84-9f9e-7164b0c877db",
               "status": null,
-              "suspension_due": true
+              "suspension_due": false
             }
           },
           "inventory_complete": false,
